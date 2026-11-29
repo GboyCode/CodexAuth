@@ -71,7 +71,8 @@ const { translate, normalizeLanguage } = require("./ui/i18n");
 const t = (source, ...values) => translate(runtimeSettings?.language, source, ...values);
 const { createAutoRecovery, POLL_MS } = require("./auto-recovery");
 const { createGoalBridge } = require("./codex-goals");
-const { createAccountLogin, cleanupLoginHomes } = require("./account-login");
+const { createMacRecovery } = require("./mac-recovery");
+const { createAccountLogin, cleanupLoginHomes, resolveLoginExecutable } = require("./account-login");
 let accountLogin = null;
 let loginQuitPending = false;
 const { createRecoveryCountdown, DEFAULT_COUNTDOWN_SECONDS, normalizeCountdownSeconds,
@@ -1245,7 +1246,6 @@ async function updateSettings(patch) {
     const previous = JSON.stringify(normalizeSettings(index.settings));
     delete nextPatch.autoSwitchEnabledAt;
     if (Object.prototype.hasOwnProperty.call(nextPatch, "autoSwitchOnLimit")) {
-      if (nextPatch.autoSwitchOnLimit === true && !isWindows) throw new Error("自动续任务目前仅支持 Windows Codex 桌面版。");
       if (nextPatch.autoSwitchOnLimit === true && !index.settings.autoSwitchOnLimit) nextPatch.autoSwitchEnabledAt = Date.now();
       if (nextPatch.autoSwitchOnLimit !== true) nextPatch.autoSwitchEnabledAt = null;
     }
@@ -1256,7 +1256,8 @@ async function updateSettings(patch) {
   const resetPolicyChanged = runtimeSettings?.autoResetOnWeeklyLimit !== nextSettings?.autoResetOnWeeklyLimit;
   runtimeSettings = normalizeSettings(nextSettings ?? runtimeSettings);
   if (resetPolicyChanged) await autoRecovery?.invalidate();
-  configureAutoRecovery();
+  if (!autoRecovery && runtimeSettings.autoSwitchOnLimit) await startAutoRecovery();
+  else configureAutoRecovery();
   return currentState();
 }
 
@@ -1264,19 +1265,30 @@ function configureAutoRecovery() {
   if (!autoRecovery) return;
   autoRecovery.configure(runtimeSettings?.autoSwitchOnLimit === true, runtimeSettings?.autoSwitchEnabledAt);
   autoRecovery.tick().catch(() => {});
+  if (!runtimeSettings?.autoSwitchOnLimit) {
+    clearInterval(autoRecoveryTimer);
+    autoRecoveryTimer = null;
+  } else if (!autoRecoveryTimer) {
+    autoRecoveryTimer = setInterval(() => autoRecovery.tick().catch(() => {}), POLL_MS);
+    autoRecoveryTimer.unref?.();
+  }
 }
 
 async function startAutoRecovery() {
-  if (isMac) return;
+  if (autoRecovery || (isMac && !runtimeSettings?.autoSwitchOnLimit)) return;
   const journalPath = path.join(storeRoot(), "auto-recovery.json");
   recoveryCountdown = createRecoveryCountdown({ createWindow: createRecoveryCountdownWindow,
     getSeconds: () => runtimeSettings?.autoSwitchCountdownSeconds });
-  const recoveryBridge = createDesktopBridge({ goals: createGoalBridge({ codexHome: codexDir() }) });
+  const goals = createGoalBridge({ codexHome: codexDir(), ...(isMac ? { resolveExecutable: resolveLoginExecutable } : {}) });
+  const recoveryBridge = isMac
+    ? createMacRecovery({ home: codexDir(), goals, readAuth: readCurrentAuth })
+    : createDesktopBridge({ goals });
   autoRecovery = createAutoRecovery({
     isPaused: () => accountLogin?.isBusy() === true,
-    bridge: { ...recoveryBridge, readUsage: (anchor) => readRecoveryUsage(recoveryBridge, anchor) },
+    requireSourceLimit: isMac,
+    bridge: isMac ? recoveryBridge : { ...recoveryBridge, readUsage: (anchor) => readRecoveryUsage(recoveryBridge, anchor) },
     getAnchor: () => readLocalThreadAnchor(codexDir()),
-    getLocalThreads: () => readLocalThreadMetadata(codexDir()),
+    getLocalThreads: isMac ? undefined : () => readLocalThreadMetadata(codexDir()),
     loadJournal: async () => {
       try { return JSON.parse(await fs.readFile(journalPath, "utf8")); }
       catch (error) { if (error.code === "ENOENT") return null; throw new Error("无法读取自动恢复记录，请检查 auto-recovery.json。"); }
@@ -1285,7 +1297,7 @@ async function startAutoRecovery() {
     beforeSwitch: (details, signal) => recoveryCountdown.request(details, signal),
     runAccountOperation,
     checkCandidate: (id, allowed, force = false) => getOnlineAccounts().check(id, { allowed, force }),
-    resetEnabled: () => runtimeSettings?.autoResetOnWeeklyLimit === true,
+    resetEnabled: () => isWindows && runtimeSettings?.autoResetOnWeeklyLimit === true,
     readResetCandidate: (id, allowed) => runAccountOperation(() => getOnlineAccounts().readResetCreditLocked(id, { allowed })),
     resetCandidate: (id, sourceId, allowed, beforeConsume, expectedCredit) => runAccountOperation(async () => {
       const index = await readIndex();
@@ -1303,7 +1315,7 @@ async function startAutoRecovery() {
       const active = index.accounts.find((account) => identityKey(account.identity) === identityKey(current.identity));
       return { accounts: index.accounts, activeAccountId: active?.id ?? null, activeSince: Date.parse(active?.lastSwitchedAt) || 0 };
     },
-    switchAccount: (targetId, sourceId, allowed) => runAccountOperation(async () => {
+    switchAccount: (targetId, sourceId, allowed, checkJobs, threadId) => runAccountOperation(async () => {
       const index = await readIndex();
       const current = await readCurrentAuth();
       const source = index.accounts.find((account) => account.id === sourceId);
@@ -1320,15 +1332,13 @@ async function startAutoRecovery() {
         throw error;
       }
       if (!allowed()) throw new Error("自动恢复已关闭。");
-      await switchAccountLocked(targetId, { restartCodex: true, allowed });
+      await switchAccountLocked(targetId, { restartCodex: true, allowed,
+        beforeMacQuit: isMac ? () => recoveryBridge.beforeQuit(checkJobs) : undefined,
+        openMacThread: isMac ? () => recoveryBridge.openThread(threadId) : undefined });
     }),
     onStatus: () => broadcastStateChanged(),
   });
   configureAutoRecovery();
-  autoRecoveryTimer = setInterval(() => {
-    if (runtimeSettings?.autoSwitchOnLimit === true) autoRecovery.tick().catch(() => {});
-  }, POLL_MS);
-  autoRecoveryTimer.unref?.();
 }
 
 async function readRecoveryUsage(bridge, anchor) {
@@ -2009,7 +2019,14 @@ async function switchAccountLocked(accountId, options = {}) {
   if (!candidate) throw new Error("Account not found.");
   const candidateAuth = validateAuthJson(await loadAccountAuth(accountId));
   if (identityKey(candidateAuth.identity) !== identityKey(candidate.identity)) throw new Error("保存的凭证与账号不一致，请重新登录后保存。");
-  if (options.restartCodex === true && await stopCodexApp({ confirmConflicts: options.confirmConflicts }) === false) return { canceled: true };
+  let recoveryBundle;
+  if (options.beforeMacQuit) {
+    const { pid, bundle } = await options.beforeMacQuit();
+    if (!options.allowed()) throw new Error("自动恢复已关闭。");
+    process.kill(pid, "SIGTERM");
+    recoveryBundle = bundle;
+    await waitForMacCodexExit();
+  } else if (options.restartCodex === true && await stopCodexApp({ confirmConflicts: options.confirmConflicts }) === false) return { canceled: true };
   await assertCodexStopped();
   if (options.allowed && !options.allowed()) throw new Error("登录操作已改变，已取消自动切换。");
   await ensureCodexFileCredentialStore();
@@ -2057,7 +2074,11 @@ async function switchAccountLocked(accountId, options = {}) {
   });
 
   if (options.restartCodex === true) {
-    await startCodexApp();
+    if (recoveryBundle) {
+      try { await options.openMacThread(); }
+      catch { await runProcess("/usr/bin/open", ["-a", recoveryBundle]); }
+    }
+    else await startCodexApp();
   }
 
   if (reauthCheck) {
@@ -2210,15 +2231,22 @@ async function stopCodexAppMac() {
     }
   }
 
+  await waitForMacCodexExit();
+}
+
+async function waitForMacCodexExit() {
   const deadline = Date.now() + 10000;
+  // The desktop exits before its app-server finishes shutting down. Wait for
+  // credential writers too, without sending signals to independent CLI jobs.
+  const writers = [...MAC_CODEX_APP_NAMES, "codex"];
   while (Date.now() < deadline) {
-    const running = await Promise.all(MAC_CODEX_APP_NAMES.map(macProcessIsRunning));
+    const running = await Promise.all(writers.map(macProcessIsRunning));
     if (!running.some(Boolean)) break;
     await wait(150);
   }
-  const stillRunning = await Promise.all(MAC_CODEX_APP_NAMES.map(macProcessIsRunning));
+  const stillRunning = await Promise.all(writers.map(macProcessIsRunning));
   if (stillRunning.some(Boolean)) {
-    throw new Error("Codex App did not fully exit before restart.");
+    throw new Error("仍有 Codex 客户端运行，请等待后台退出，或手动关闭独立 CLI 后重试，凭证尚未切换。");
   }
 
 }
@@ -4706,7 +4734,7 @@ function scheduleWidgetBoundsSave(delayMs = 350) {
 }
 
 function createRecoveryCountdownWindow() {
-  const anchor = currentWidgetBoundsForPersistence()
+  const anchor = (isMac ? tray?.getBounds() : currentWidgetBoundsForPersistence())
     ?? clampWidgetBoundsToDisplay(normalizeWidgetBounds(runtimeSettings?.widgetBounds));
   const saved = normalizeCountdownPosition(runtimeSettings?.recoveryCountdownPosition);
   const area = screen.getDisplayMatching(saved ? { ...saved, width: 320, height: 112 } : anchor).workArea;
@@ -4718,6 +4746,7 @@ function createRecoveryCountdownWindow() {
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true,
       nodeIntegration: false, sandbox: true, webSecurity: true, backgroundThrottling: false },
   });
+  if (isMac) win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   recoveryCountdownWindow = win;
   let position = null, saveTimer = null;
   const savePosition = () => {

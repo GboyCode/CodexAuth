@@ -145,6 +145,10 @@ function recoveryJob(result, since = 0) {
   const turn = turns?.[0];
   if (thread?.kind !== "codex" || thread.hostId !== "local" || thread.status?.type === "active"
     || ["inProgress", "running"].includes(turn?.status)) return null;
+  if ((!goal || goal.status === "complete") && result.endedAtQuota && turn?.status === "completed" && Number.isFinite(turn.completedAt)
+    && turn.completedAt * 1000 >= since) {
+    return { threadId: thread.id, turnId: turn.id, phase: "waiting", switchOnly: true, completedAt: turn.completedAt };
+  }
   if (goal) {
     if (!["usageLimited", "active"].includes(goal.status)
       || (goal.tokenBudget !== null && goal.tokensUsed >= goal.tokenBudget)) return null;
@@ -159,7 +163,7 @@ function recoveryJob(result, since = 0) {
 
 function matchesJob(result, job, since = 0) {
   const fresh = recoveryJob(result, since);
-  return !!fresh && fresh.turnId === job.turnId && (job.goal
+  return !!fresh && fresh.turnId === job.turnId && !!fresh.switchOnly === !!job.switchOnly && (job.goal
     ? sameGoal(fresh.goal, job.goal) && fresh.goal.updatedAt === job.goal.updatedAt && fresh.goal.status === job.goal.status
     : !fresh.goal);
 }
@@ -186,12 +190,22 @@ function createAutoRecovery(deps) {
     status = { state, message, updatedAt: new Date(now()).toISOString() };
     deps.onStatus?.(status);
   };
+  let sourceRetry = null;
   let saveQueue = Promise.resolve();
   const save = () => {
     const snapshot = JSON.parse(JSON.stringify(journal));
     saveQueue = saveQueue.catch(() => {}).then(() => deps.saveJournal(snapshot));
     return saveQueue;
   };
+  // Store reason codes only. Duplicate polls must not grow the journal.
+  async function recordMacEvent(reason, job) {
+    if (!deps.bridge.historyCaughtUp || !job || !journal) return;
+    const events = journal.events ?? [];
+    const last = events.at(-1);
+    if (last?.reason === reason && last.threadId === job.threadId && last.turnId === job.turnId) return;
+    journal.events = [...events.slice(-31), { at: now(), reason, threadId: job.threadId, turnId: job.turnId }];
+    await save();
+  }
   const key = (id, turnId) => `${id}:${turnId}`;
   const jobKey = (job) => job.failureKey ?? key(job.threadId, job.turnId);
   const failure = (message) => setStatus("attention", message);
@@ -240,6 +254,11 @@ function createAutoRecovery(deps) {
   }
   async function approveSwitch(target, sourceId, jobs, anchor, allowed, cutoff = 0) {
     if (!allowed()) return null;
+    if (deps.bridge.historyCaughtUp && !deps.bridge.historyCaughtUp()) {
+      await recordMacEvent("history-not-synced", jobs[0]);
+      setStatus("waiting", "部分本地任务记录尚未同步，稍后重新检查。");
+      return null;
+    }
     const abort = new AbortController();
     warningAbort = abort;
     setStatus("countdown", "自动切换倒计时中，可在浮窗弹窗中取消本次。" );
@@ -247,10 +266,12 @@ function createAutoRecovery(deps) {
     try {
       decision = await deps.beforeSwitch({ targetLabel: (target.displayName || target.identity?.email || "候选账号")
         + (target.needsReset ? "（将使用 1 张重置卡）" : ""),
-        taskCount: jobs.length, usesReset: target.needsReset === true }, abort.signal);
+        taskCount: jobs.filter(job => !job.switchOnly).length, usesReset: target.needsReset === true }, abort.signal);
     } finally {
       if (warningAbort === abort) warningAbort = null;
     }
+    if (!allowed()) return null;
+    await recordMacEvent(decision === "elapsed" ? "countdown-elapsed" : decision === "cancelled" ? "countdown-cancelled" : "countdown-unavailable", jobs[0]);
     if (!allowed()) return null;
     if (decision !== "elapsed") {
       await dismissJobs(jobs, decision === "cancelled" ? "cancelled" : "attention", decision === "cancelled"
@@ -323,7 +344,7 @@ function createAutoRecovery(deps) {
     if (!allowed()) return false;
     const metadata = deps.getLocalThreads ? await deps.getLocalThreads() : null;
     if (!allowed()) return false;
-    if (!canRestart({ ...list, localCoverageComplete: metadata !== null })) {
+    if (!canRestart({ ...list, localCoverageComplete: metadata !== null || list.localCoverageComplete === true })) {
       setStatus("waiting", "仍有其他本地任务在运行，暂缓切换账号。" ); return false;
     }
     // Active goals can be idle briefly between their automatically scheduled
@@ -360,9 +381,19 @@ function createAutoRecovery(deps) {
     }
     return true;
   }
+  // Called inside the account-operation lock, after online checks and just
+  // before terminating the selected Mac process. Re-read the original turn.
+  const stillNeedsSwitch = (jobs, anchor, allowed) => async () => {
+    if (!allowed() || !await desktopIsIdle(anchor, allowed)) return false;
+    for (const job of jobs) {
+      if (!matchesJob(await deps.bridge.readThread(job.threadId), job)) return false;
+    }
+    return allowed();
+  };
   function configure(nextEnabled, nextSince) {
     const next = nextEnabled === true;
     if (enabled === next && since === nextSince) return;
+    sourceRetry = null;
     enabled = next; since = Number(nextSince) || now(); generation += 1;
     scanFailed = false;
     warningAbort?.abort();
@@ -370,6 +401,7 @@ function createAutoRecovery(deps) {
     setStatus(enabled ? "watching" : "disabled", enabled ? "正在监听额度耗尽的任务。" : "未开启自动切换与续任务。" );
   }
   function invalidate() {
+    sourceRetry = null;
     generation += 1;
     warningAbort?.abort();
     cache.clear();
@@ -432,11 +464,31 @@ function createAutoRecovery(deps) {
             : `已切换账号并确认恢复 ${done} 个任务。${navigationNote}`);
           return;
         }
+        if (job.switchOnly) {
+          const target = accounts.accounts.find(a => a.id === pending.targetId);
+          const live = await deps.bridge.readUsage(job.threadId);
+          if (!allowed()) return;
+          if (!target?.identity?.userId || live?.accountId !== target.identity.userId || live.ordinaryUsageAllowed !== true) {
+            failure("切换后尚未确认新账号可用，已暂停续任务，请在 Codex 中检查登录与额度。");
+            if (now() - pending.createdAt > 120000) { journal.pending = null; await save(); }
+            else { pending.nextAttemptAt = now() + 15000; await save(); }
+            return;
+          }
+          journal.pending = null; await save();
+          if (!allowed()) return;
+          try {
+            await deps.bridge.openThread(job.threadId);
+            setStatus("resumed", "已切换账号并打开已完成的原对话。");
+          } catch { failure("已切换账号，请在 Codex 中打开原对话。"); }
+          return;
+        }
         const result = await deps.bridge.readThread(job.threadId);
         if (!allowed()) return;
         const turn = result?.turns?.[0];
         if ((turn?.id ?? null) !== job.turnId) {
           job.phase = ["sending", "sent"].includes(job.phase) && turn?.id ? "done" : "skipped";
+          if (job.phase === "done" && deps.bridge.confirmContinuation
+            && !await deps.bridge.confirmContinuation(job.threadId, turn.id, job.goal ? GOAL_CONTINUE_PROMPT : CONTINUE_PROMPT)) job.phase = "uncertain";
           if (job.phase === "done" && job.goal && (!sameGoal(result.goal, job.goal)
             || !["active", "complete"].includes(result.goal.status))) job.phase = "uncertain";
           // Persist the attempt first: a restart must not keep stealing focus.
@@ -482,8 +534,14 @@ function createAutoRecovery(deps) {
             await assertAccount();
             if (job.goal?.status === "usageLimited") await deps.bridge.resumeGoal(job.threadId, job.goal, accountAllowed);
             await assertAccount();
-            await deps.bridge.continueThread(job.threadId, job.goal ? GOAL_CONTINUE_PROMPT : CONTINUE_PROMPT, assertAccount);
+            await deps.bridge.continueThread(job.threadId, job.goal ? GOAL_CONTINUE_PROMPT : CONTINUE_PROMPT, assertAccount, job.turnId);
             job.phase = "sent";
+            if (deps.bridge.navigateAfterQueue && !pending.navigationAttempted && allowed()) {
+              pending.navigationAttempted = true;
+              await save();
+              try { await deps.bridge.openThread(job.threadId); }
+              catch { pending.navigationAttempted = false; }
+            }
           } catch {
             job.phase = "uncertain";
           }
@@ -507,7 +565,7 @@ function createAutoRecovery(deps) {
           await save();
           if (!allowed()) return;
           setStatus("switching", "候选账号实际额度不可用，正在切换下一个账号。" );
-          await deps.switchAccount(next.id, target.id, allowed);
+          await deps.switchAccount(next.id, target.id, allowed, stillNeedsSwitch(pending.jobs.filter(item => item.phase === "waiting"), job.threadId, allowed), job.threadId);
           deps.bridge.reset(); pending.stage = "switched"; await save();
           if (allowed()) setStatus("resuming", "已切换下一账号，等待核验额度后继续原任务。" );
           return;
@@ -537,6 +595,7 @@ function createAutoRecovery(deps) {
           candidates.set(thread.id, { ...thread, kind: "codex", hostId: "local" });
       }
       const failures = [];
+      let finished = null;
       for (const thread of candidates.values()) {
         if ((thread.status?.type ?? thread.status) === "active") { cache.delete(thread.id); continue; }
         if (Math.max(Number(thread.updatedAt) * 1000 || 0, goalMap.get(thread.id)?.updatedAt ?? 0) < cutoff) continue;
@@ -551,8 +610,11 @@ function createAutoRecovery(deps) {
         const result = deps.bridge.listGoals ? { ...entry.result, goal: goalMap.get(thread.id) ?? null } : entry.result;
         const job = recoveryJob(result, cutoff);
         if (!job || journal.handled.includes(jobKey(job))) continue;
-        failures.push(job);
+        if (job.switchOnly) {
+          if (!finished || job.completedAt > finished.completedAt) finished = job;
+        } else failures.push(job);
       }
+      if (!failures.length && finished) failures.push(finished);
       if (cache.size > 200) cache.clear();
       const recoveredScan = scanFailed;
       scanFailed = false;
@@ -560,9 +622,30 @@ function createAutoRecovery(deps) {
         if (status.state === "waiting" || recoveredScan) setStatus("watching", "正在监听额度耗尽的任务。" );
         return;
       }
-      if (!canRestart({ ...list, localCoverageComplete: metadata !== null })) { setStatus("waiting", "检测到额度中断；等待其他任务结束后再切换，避免重启打断它们。" ); return; }
+      if (!canRestart({ ...list, localCoverageComplete: metadata !== null || list.localCoverageComplete === true })) {
+        await recordMacEvent("work-busy-or-unknown", failures[0]);
+        setStatus("waiting", "检测到额度中断；等待其他任务结束后再切换，避免重启打断它们。" ); return;
+      }
+      if (deps.requireSourceLimit) {
+        const sourceKey = `${accounts.activeAccountId}:${jobKey(failures[0])}`;
+        if (sourceRetry?.key === sourceKey && now() < sourceRetry.after) return;
+        const source = accounts.accounts.find(account => account.id === accounts.activeAccountId);
+        const live = await deps.runAccountOperation(() => deps.bridge.readUsage(anchor)).catch(() => null);
+        if (!allowed()) return;
+        if (!source?.identity?.userId || live?.accountId !== source.identity.userId || live.ordinaryUsageAllowed !== false
+          || (failures[0].switchOnly && live.exhausted !== true)) {
+          sourceRetry = { key: sourceKey, after: now() + 60000 };
+          await recordMacEvent("source-quota-unconfirmed", failures[0]);
+          setStatus("waiting", "当前账号的在线额度尚未确认耗尽，已暂缓切换。");
+          return;
+        }
+        sourceRetry = null;
+      }
       const target = await checkedCandidate(accounts.accounts, accounts.activeAccountId, allowed);
-      if (!target || !allowed()) return;
+      if (!target || !allowed()) {
+        if (!target && allowed()) await recordMacEvent("no-confirmed-backup", failures[0]);
+        return;
+      }
       // Recheck immediately before changing global authentication/restarting the app.
       if (!await desktopIsIdle(anchor, allowed)) return;
       const freshFailures = [];
@@ -581,6 +664,12 @@ function createAutoRecovery(deps) {
         catch { return null; } // A native quota failure remains evidence if this read is unavailable.
       });
       if (!allowed()) return;
+      if (deps.requireSourceLimit && (sourceUsage?.ordinaryUsageAllowed !== false ||
+        (approvedJobs[0].switchOnly && sourceUsage.exhausted !== true) ||
+        sourceUsage.accountId !== accounts.accounts.find(a => a.id === accounts.activeAccountId)?.identity?.userId)) {
+        setStatus("waiting", "当前账号的在线额度尚未确认耗尽，已暂缓切换。");
+        return;
+      }
       journal.pending = { stage: "switching", enabledAt: since, sourceId: accounts.activeAccountId,
         targetId: target.id, createdAt: now(), jobs: approvedJobs };
       journal.handled = [...journal.handled, ...approvedJobs.map(jobKey)].slice(-1000);
@@ -591,7 +680,7 @@ function createAutoRecovery(deps) {
       await save();
       if (!allowed()) return;
       setStatus("switching", "正在切换候选账号并重启 Codex，随后核验实际额度。" );
-      await deps.switchAccount(target.id, accounts.activeAccountId, allowed);
+      await deps.switchAccount(target.id, accounts.activeAccountId, allowed, stillNeedsSwitch(approvedJobs, anchor, allowed), approvedJobs[0].threadId);
       deps.bridge.reset();
       if (!allowed() || !journal.pending) return;
       journal.pending.stage = "switched";
@@ -599,6 +688,10 @@ function createAutoRecovery(deps) {
       if (allowed()) setStatus("resuming", "账号已切换，等待 Codex 就绪后继续原任务。" );
     } catch (error) {
       if (allowed()) {
+        if (journal?.pending?.stage === "switching") {
+          await recordMacEvent(error.reason === "history-not-synced" ? error.reason
+            : error.code === "ONLINE_PREFLIGHT" ? "switch-preflight-deferred" : "switch-unconfirmed", journal.pending.jobs[0]);
+        }
         if (error.code === "ONLINE_PREFLIGHT" && journal?.pending?.stage === "switching") {
           const jobs = new Set(journal.pending.jobs.map(jobKey));
           journal.handled = journal.handled.filter((item) => !jobs.has(item));

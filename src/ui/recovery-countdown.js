@@ -10,7 +10,8 @@ function render(state) {
   lastState = state;
   seconds.textContent = state.seconds;
   title.textContent = state.usesReset ? t("将使用 1 张重置卡") : t("自动切换账号");
-  card.title = t("切换到 {0}，重启 Codex 并继续 {1} 个任务", state.targetLabel, state.taskCount);
+  document.querySelector("#countdownAction").textContent = state.taskCount === 0 ? t("秒后切换账号") : t("秒后继续任务");
+  card.title = state.taskCount === 0 ? t("切换到 {0} 并打开原对话", state.targetLabel) : t("切换到 {0}，重启 Codex 并继续 {1} 个任务", state.targetLabel, state.taskCount);
 }
 async function cancelOnce() {
   if (cancel.disabled) return;

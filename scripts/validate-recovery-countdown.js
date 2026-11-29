@@ -17,6 +17,7 @@ function fixture(store) {
   let timerId = 0;
   class Window extends EventEmitter {
     constructor(options) { super(); this.options = options; this.bounds = options; this.destroyed = false; }
+    setVisibleOnAllWorkspaces(visible, options) { assert.equal(visible, true); assert.equal(options.visibleOnFullScreen, true); }
     loadFile() { return Promise.resolve(); }
     isDestroyed() { return this.destroyed; }
     getBounds() { assert.equal(this.destroyed, false); return this.bounds; }
@@ -46,7 +47,7 @@ function fixture(store) {
 }
 
 (async () => {
-  const elements = new Map(["#seconds", "main", "#cancelBtn", "#title"].map((id) => [id, { addEventListener() {} }]));
+  const elements = new Map(["#seconds", "#countdownAction", "main", "#cancelBtn", "#title"].map((id) => [id, { addEventListener() {} }]));
   let render;
   const renderer = vm.createContext({ document: { querySelector: (id) => elements.get(id), addEventListener() {} },
     window: { CodexI18n: require("../src/ui/i18n"), codexAuth: {

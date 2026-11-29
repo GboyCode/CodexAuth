@@ -23,15 +23,15 @@ function officialLoginUrl(value) {
   return url.href;
 }
 
-async function resolveLoginExecutable() {
-  if (process.platform === "win32") {
+async function resolveLoginExecutable({ platform = process.platform, home = os.homedir(), access = fs.access } = {}) {
+  if (platform === "win32") {
     try { return await resolveGoalExecutable(); } catch { /* Show a login-specific error. */ }
-  } else if (process.platform === "darwin") {
-    for (const base of ["/Applications", path.join(os.homedir(), "Applications")]) {
+  } else if (platform === "darwin") {
+    for (const base of ["/Applications", path.join(home, "Applications")]) {
       for (const app of ["Codex.app", "ChatGPT.app"]) {
-        for (const name of ["codex", "bin/codex"]) {
+        for (const name of ["codex-cli/CodexCLI.app/Contents/MacOS/codex", "codex-cli/bin/codex", "codex", "bin/codex"]) {
           const candidate = path.join(base, app, "Contents", "Resources", name);
-          try { await fs.access(candidate, fs.constants.X_OK); return candidate; } catch { /* Next supported location. */ }
+          try { await access(candidate, fs.constants.X_OK); return candidate; } catch { /* Next supported location. */ }
         }
       }
     }

@@ -281,6 +281,8 @@ function setUsageScope(scope) {
   });
 }
 
+const supportsRecovery = platform => ["darwin", "win32"].includes(platform);
+
 function renderCountdownSetting(snapshot) {
   const saved = snapshot?.settings?.autoSwitchCountdownSeconds ?? 15;
   const input = els.autoSwitchCountdownSeconds;
@@ -288,7 +290,7 @@ function renderCountdownSetting(snapshot) {
   input.value = state.countdownDraft ?? saved;
   const seconds = input.valueAsNumber;
   const dirty = state.countdownDraft !== null && seconds !== saved;
-  const disabled = state.savingCountdown || snapshot?.platform !== "win32" || snapshot?.settings?.autoSwitchOnLimit !== true;
+  const disabled = state.savingCountdown || !supportsRecovery(snapshot?.platform) || snapshot?.settings?.autoSwitchOnLimit !== true;
   input.disabled = disabled;
   els.countdownDecrease.disabled = disabled || seconds <= 1;
   els.countdownIncrease.disabled = disabled || seconds >= 300;
@@ -316,14 +318,14 @@ function renderSettings(snapshot) {
   }
   if (els.autoSwitchOnLimit) {
     els.autoSwitchOnLimit.checked = snapshot?.settings?.autoSwitchOnLimit === true;
-    els.autoSwitchOnLimit.disabled = snapshot?.platform !== "win32";
+    els.autoSwitchOnLimit.disabled = !supportsRecovery(snapshot?.platform);
   }
   if (els.autoResetOnWeeklyLimit) {
     els.autoResetOnWeeklyLimit.checked = snapshot?.settings?.autoResetOnWeeklyLimit === true;
     els.autoResetOnWeeklyLimit.disabled = snapshot?.platform !== "win32" || snapshot?.settings?.autoSwitchOnLimit !== true;
   }
   renderCountdownSetting(snapshot);
-  const supported = snapshot?.platform === "win32";
+  const supported = supportsRecovery(snapshot?.platform);
   const enabled = snapshot?.settings?.autoSwitchOnLimit === true;
   const recovery = snapshot?.autoRecovery;
   const labels = { checking: t("检查中"), countdown: t("即将切换"), waiting: t("等待中"), switching: t("切换中"), resuming: t("恢复中"), attention: t("需处理") };
@@ -1202,7 +1204,7 @@ function wireEvents() {
     } catch (error) {
       els.autoSwitchOnLimit.checked = !enabled;
       showToast(error.message);
-    } finally { els.autoSwitchOnLimit.disabled = state.snapshot?.platform !== "win32"; }
+    } finally { els.autoSwitchOnLimit.disabled = !supportsRecovery(state.snapshot?.platform); }
   });
   const editCountdown = () => {
     if (state.savingCountdown || els.autoSwitchCountdownSeconds.disabled) return;

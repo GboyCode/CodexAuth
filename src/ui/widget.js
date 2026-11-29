@@ -45,6 +45,7 @@ let latestSnapshot = null;
 let restartAfterSwitch = true;
 let expandedAccountId = null;
 let accountPopover = null;
+const refreshingAccountQuotas = new Set();
 let accountOrderDrag = null;
 let suppressAccountClickUntil = 0;
 
@@ -200,11 +201,38 @@ function createAccountQuotaDetails(account) {
   resets.className = "account-reset-credits";
   resets.textContent = q.resetCreditsLabel(snapshot?.resetCredits, { compact: true });
   resets.title = q.resetCreditsLabel(snapshot?.resetCredits);
+  let resetRow = resets;
+  if (isMacPanel && !account.isActive && !account.needsReauth) {
+    resetRow = document.createElement("div");
+    resetRow.className = "account-quota-line";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.action = "refresh-quota";
+    button.disabled = refreshingAccountQuotas.has(account.id);
+    button.textContent = t(button.disabled ? "正在刷新额度…" : "刷新额度");
+    button.addEventListener("click", async () => {
+      if (refreshingAccountQuotas.has(account.id)) return;
+      refreshingAccountQuotas.add(account.id);
+      button.disabled = true;
+      button.textContent = t("正在刷新额度…");
+      try {
+        const result = await api.checkAccountQuota(account.id);
+        showToast(result.reason || t("额度已刷新"));
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : String(error));
+      } finally {
+        refreshingAccountQuotas.delete(account.id);
+        updateAccountPopover(latestSnapshot);
+        await refresh(true, { queueIfBusy: true });
+      }
+    });
+    resetRow.append(resets, button);
+  }
   if (!snapshot) {
     const empty = document.createElement("p");
     empty.className = "account-quota-empty";
     empty.textContent = t("暂无数据");
-    details.append(empty, resets);
+    details.append(empty, resetRow);
     return details;
   }
 
@@ -226,7 +254,7 @@ function createAccountQuotaDetails(account) {
 
   details.append(
     summary,
-    resets,
+    resetRow,
     createAccountQuotaMetric("session", snapshot.session),
     createAccountQuotaMetric("weekly", snapshot.weekly)
   );
@@ -517,13 +545,13 @@ function render(snapshot, dashboard) {
   renderAccounts(snapshot);
 }
 
-async function refresh(silent = true) {
+async function refresh(silent = true, { queueIfBusy = !silent } = {}) {
   if (accountOrderDrag) {
-    if (!silent) refreshQueued = true;
+    if (queueIfBusy) refreshQueued = true;
     return;
   }
   if (loading) {
-    if (!silent) refreshQueued = true;
+    if (queueIfBusy) refreshQueued = true;
     return;
   }
   loading = true;

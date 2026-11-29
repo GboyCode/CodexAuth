@@ -6,7 +6,7 @@ const vm = require("node:vm");
 const { createRequire } = require("node:module");
 const { EventEmitter } = require("node:events");
 const { PassThrough } = require("node:stream");
-const { createAccountLogin, cleanupLoginHomes, officialLoginUrl, loginEnvironment } = require("../src/account-login");
+const { createAccountLogin, cleanupLoginHomes, officialLoginUrl, loginEnvironment, resolveLoginExecutable } = require("../src/account-login");
 const wait = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(check) {
   const deadline = Date.now() + 5000;
@@ -120,6 +120,17 @@ async function storage(root) {
 }
 
 (async () => {
+  for (const base of ["/Applications", "/Users/fixture/Applications"]) {
+    for (const app of ["Codex.app", "ChatGPT.app"]) {
+      for (const relative of ["codex-cli/CodexCLI.app/Contents/MacOS/codex", "codex-cli/bin/codex", "codex", "bin/codex"]) {
+        const expected = path.join(base, app, "Contents/Resources", relative);
+        assert.equal(await resolveLoginExecutable({ platform: "darwin", home: "/Users/fixture",
+          access: async (file, mode) => { assert.equal(mode, fs.constants.X_OK); if (file !== expected) throw new Error("missing"); },
+        }), expected);
+      }
+    }
+  }
+  await assert.rejects(resolveLoginExecutable({ platform: "darwin", access: async () => { throw new Error("missing"); } }), /未找到/);
   assert.equal(officialLoginUrl(url), url);
   for (const bad of ["http://auth.openai.com/login", "https://auth.openai.com.evil.test", "https://evil.test", "file:///tmp/login", "https://user:pass@chatgpt.com/login", "https://auth.openai.com/login?redirect_uri=https://evil.test/callback"]) assert.throws(() => officialLoginUrl(bad));
   assert.deepEqual(loginEnvironment("isolated", { PATH: "bin", CODEX_HOME: "real", CODEX_ACCESS_TOKEN: "secret", OPENAI_API_KEY: "secret", CODEX_APP_TOOLS_PIPE_PATH: "real-pipe", CHATGPT_TOKEN: "secret" }), { PATH: "bin", CODEX_HOME: "isolated" });

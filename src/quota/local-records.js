@@ -36,11 +36,16 @@ function normalizeWindow(raw, checkedAt) {
   return { usedPercent: used === null ? null : Math.max(0, Math.min(100, used)), windowMinutes: minutes, resetsAt, checkedAt, estimateBaseAt: checkedAt };
 }
 function normalizeResetCredits(raw, checkedAt) {
-  const count = numberOrNull(raw?.availableCount ?? raw?.available_count);
+  const value = raw?.availableCount ?? raw?.available_count;
+  const count = typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value) : value;
   if (!Number.isInteger(count) || count < 0) return null;
-  const credits = Array.isArray(raw.credits) ? raw.credits.map((c) => ({
-    expiresAt: numberOrNull(c.expiresAt ?? c.expires_at), status: typeof c.status === "string" ? c.status : null,
-  })) : null;
+  const credits = Array.isArray(raw.credits) ? raw.credits.filter((c) => c && typeof c === "object").map((c) => {
+    const rawExpiry = c.expiresAt ?? c.expires_at;
+    const numericExpiry = numberOrNull(rawExpiry);
+    const date = typeof rawExpiry === "string" ? Date.parse(rawExpiry) : NaN;
+    return { expiresAt: numericExpiry ?? (Number.isFinite(date) ? date / 1000 : null),
+      status: typeof c.status === "string" ? c.status : null };
+  }) : null;
   return { availableCount: count, credits, checkedAt, source: "local" };
 }
 function normalizeBucket(raw, checkedAt) {

@@ -177,7 +177,7 @@ function createOnlineAccounts(deps) {
         return { available: null, reason: attempt.reason };
       }
       const cached = context.account.quotaSnapshot;
-      if (!force && cached?.source === SOURCE && cached.authFingerprint === fingerprint
+      if (!force && !manual && cached?.source === SOURCE && cached.authFingerprint === fingerprint
         && cached.accountId === context.account.identity?.userId && Date.parse(cached.checkedAt) <= now()
         && now() - Date.parse(cached.checkedAt) < CACHE_MS && !shouldRenew(auth, now())) {
         return { available: availability(cached, now()), quota: cached };
@@ -234,6 +234,22 @@ function createOnlineAccounts(deps) {
       if (response.status === 401 && !renewed) { await renew(); response = await read(); }
       if (response.status !== 200) throw responseError(response, false, now());
       const quota = { ...parseUsage(response.data, context.account.identity.userId, now()), authFingerprint: fingerprint };
+      if (manual) {
+        // Usage and banked resets are separate balances. A manual refresh
+        // verifies the card count with the dedicated, read-only endpoint.
+        quota.resetCredits = null;
+        try {
+          const detail = await request(RESET_CREDITS_URL, { method: "GET", headers: {
+            Authorization: `Bearer ${auth.tokens.access_token}`, "ChatGPT-Account-Id": quota.accountId,
+          } });
+          const returnedId = detail.data?.account_id ?? detail.data?.accountId;
+          const count = detail.data?.available_count ?? detail.data?.availableCount;
+          if (detail.status === 200 && Number.isInteger(count) && (returnedId == null || returnedId === quota.accountId)) {
+            const reset = normalizeResetCredits(detail.data, new Date(now()).toISOString());
+            if (reset) quota.resetCredits = { ...reset, source: SOURCE };
+          }
+        } catch { /* Reset balance unknown; the usage response is still usable. */ }
+      }
       const fresh = await deps.readAccount(id);
       if (!allowed() || !fresh || fresh.active || fresh.content !== content) throw new OnlineError("changed", "账号状态已改变，请重新检查。");
       await deps.saveQuota(id, content, quota);
@@ -242,7 +258,8 @@ function createOnlineAccounts(deps) {
         await deps.saveResetAttempt(id, content, { ...fresh.account.autoResetAttempt, status: "verified" });
       }
       attempts.delete(id);
-      return { available: availability(quota, now()), quota };
+      return { available: availability(quota, now()), quota,
+        ...(manual && !quota.resetCredits ? { reason: "额度已刷新，暂时无法确认重置次数。" } : {}) };
     } catch (error) {
       const safe = error instanceof OnlineError ? error : new OnlineError("storage", "账号凭据读取或保存失败，请检查本机存储后重试。");
       const context = await deps.readAccount(id).catch(() => null);
@@ -351,7 +368,7 @@ function createOnlineAccounts(deps) {
     if (flights.has(id)) {
       const flight = flights.get(id);
       // A switch-time forced check cannot inherit a display-only cached read.
-      return options?.force ? flight.then(() => check(id, options)) : flight;
+      return options?.force || options?.manual ? flight.then(() => check(id, options)) : flight;
     }
     const promise = deps.runExclusive(() => checkLocked(id, options)).finally(() => flights.delete(id));
     flights.set(id, promise);

@@ -234,8 +234,8 @@ async function run() {
     await evaluate("panelFixture.snapshot.autoRecovery = {state: 'attention', message: '上次用卡结果未确认'}; panelFixture.notify({scope: 'accounts'})"); await settle();
     assert.equal(await evaluate("document.querySelector('#recoveryNotice').hidden"), false);
     await evaluate("panelFixture.snapshot.platform = 'darwin'; panelFixture.notify({scope: 'accounts'})"); await settle();
-    assert.equal(await evaluate("document.querySelector('#autoSwitchOnLimit').disabled && document.querySelector('#autoResetOnWeeklyLimit').disabled"), true);
-    assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').disabled"), true);
+    assert.equal(await evaluate("!document.querySelector('#autoSwitchOnLimit').disabled && document.querySelector('#autoResetOnWeeklyLimit').disabled"), true);
+    assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').disabled"), false);
     assert.equal(await evaluate("document.querySelector('#usageTab').checkVisibility()"), true);
     assert.equal(await evaluate("document.querySelector('#widgetBtn').checkVisibility()"), false);
     assert.equal(await evaluate("document.querySelectorAll('.account-quota-preview').length"), 4);
@@ -354,6 +354,16 @@ async function run() {
       for (const method of ["resizeWidget", "getWidgetTopmost", "widgetPointerEnter", "widgetPointerLeave", "startWidgetResize", "getAllUsage"]) {
         codexAuth[method] = async () => { throw new Error("Unexpected desktop/usage call: " + method); };
       }`);
+    await win.loadFile(path.resolve(__dirname, "../src/ui/index.html"));
+    await settle();
+    await click("#autoRecoverySummary");
+    assert.equal(await evaluate("document.querySelector('#settingsDialog').open"), true);
+    assert.equal(await evaluate("document.querySelector('#autoSwitchOnLimit').checkVisibility()"), true);
+    await click("#autoSwitchOnLimit");
+    assert.equal(await evaluate("panelFixture.snapshot.settings.autoSwitchOnLimit"), true);
+    assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').disabled"), false);
+    await click("#autoSwitchOnLimit");
+    assert.equal(await evaluate("panelFixture.snapshot.settings.autoSwitchOnLimit"), false);
     await win.loadFile(path.resolve(__dirname, "../src/ui/widget.html"));
     win.setContentSize(320, 560);
     await settle();
@@ -386,8 +396,23 @@ async function run() {
     }).map(row => row.dataset.accountId)`), [], "compact account actions do not overlap long names");
     await click('#refreshBtn');
     assert.equal(await evaluate("panelFixture.calls.some(c => c[0] === 'current-quota' && c[1]?.force)"), true);
+    await evaluate(`(() => {
+      const backup = panelFixture.snapshot.accounts.find(account => account.id === 'backup');
+      backup.quotaSnapshot.resetCredits = { availableCount: 1, checkedAt: new Date(Date.now() - 86400000).toISOString(), source: 'online-account' };
+      codexAuth.checkAccountQuota = async id => {
+        panelFixture.calls.push(['quota', id]);
+        backup.quotaSnapshot.resetCredits = { availableCount: 0, checkedAt: new Date().toISOString(), source: 'online-account' };
+        return { refreshed: true, reason: '已刷新' };
+      };
+      panelFixture.notify({scope: 'accounts'});
+    })()`);
+    await settle();
     await click('[data-account-id=backup]');
     assert.match(await evaluate("document.querySelector('.account-quota-popover').textContent"), /剩余 80%/);
+    assert.equal(await evaluate("document.querySelector('.account-quota-popover .account-reset-credits').textContent"), "重置待刷新");
+    await click('.account-quota-popover [data-action=refresh-quota]');
+    assert.deepEqual(await evaluate("panelFixture.calls.find(c => c[0] === 'quota')"), ["quota", "backup"]);
+    assert.equal(await evaluate("document.querySelector('.account-quota-popover .account-reset-credits').textContent"), "重置 0 次");
     await evaluate("window.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}))"); await settle();
     await click('[data-account-id=backup] [data-action=switch]');
     assert.deepEqual(await evaluate("panelFixture.calls.find(c => c[0] === 'switch')"), ['switch', 'backup', {restartCodex: true}]);

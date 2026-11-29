@@ -2,6 +2,7 @@
 const assert = require("node:assert/strict");
 const { createOnlineAccounts, parseUsage, availability, shouldRenew, requestJson, OnlineError,
   USAGE_URL, TOKEN_URL } = require("../src/quota/online-accounts");
+const { RESET_CREDITS_URL } = require("../src/quota/reset-credits");
 
 const NOW = 1800000000000;
 const clone = (v) => JSON.parse(JSON.stringify(v));
@@ -108,6 +109,34 @@ async function run() {
   await f.service.check("b", { force: true }); assert.equal(f.calls.length, 2);
   f.advance(61000); await f.service.check("b"); assert.equal(f.calls.length, 3);
   f.active(); await f.service.check("b", { force: true }); assert.equal(f.calls.length, 3, "never renew or query the active account");
+
+  for (const detail of [
+    { status: 200, data: { available_count: 0, credits: [] }, expected: 0 },
+    { status: 200, data: { available_count: 1, credits: [{ status: "available", expires_at: new Date(NOW + 60000).toISOString() }] }, expected: 1 },
+    { status: 503, data: null },
+    { status: 200, data: { available_count: false } },
+    { status: 200, data: { account_id: "other-workspace", available_count: 0 } },
+  ]) {
+    const manual = fixture({ request: async (url, init) => {
+      assert.equal(init.headers["ChatGPT-Account-Id"], "workspace");
+      if (url === RESET_CREDITS_URL) {
+        assert.equal(init.method, "GET");
+        assert.equal(init.body, undefined);
+        return detail;
+      }
+      assert.equal(url, USAGE_URL);
+      return { status: 200, data: { ...sample(), rate_limit_reset_credits: { available_count: 2 } } };
+    } });
+    await manual.service.check("b");
+    assert.equal(manual.account.quotaSnapshot.resetCredits.availableCount, 2);
+    const checked = await manual.service.check("b", { manual: true });
+    assert.equal(checked.available, true);
+    assert.equal(checked.quota.resetCredits?.availableCount, detail.expected);
+    assert.equal(manual.account.quotaSnapshot.resetCredits?.availableCount, detail.expected, "replace the old summary count");
+    if (detail.expected === 1) assert.equal(checked.quota.resetCredits.credits[0].expiresAt, NOW / 1000 + 60);
+    if (detail.expected === undefined) assert.match(checked.reason, /无法确认重置次数/);
+    assert.deepEqual(manual.calls.map(call => call.url), [USAGE_URL, USAGE_URL, RESET_CREDITS_URL]);
+  }
 
   const concurrent = fixture(); await concurrent.service.check("b");
   await Promise.all([concurrent.service.check("b"), concurrent.service.check("b", { force: true })]);
