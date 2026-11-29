@@ -17,10 +17,7 @@ async function run() {
       app: { requestSingleInstanceLock: () => false, quit() {}, on() {}, getVersion: () => "test",
         getLoginItemSettings: () => ({openAtLogin:false, status:"not-registered"}) },
       ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
-      nativeImage: {
-        createFromPath: file => { assert.match(file, /codex-trayTemplate\.png$/); return { setTemplateImage: value => { template = value; } }; },
-        createFromBitmap: () => ({ setTemplateImage() {} }),
-      },
+      nativeImage: { createFromPath: file => { assert.match(file, /codex-trayTemplate\.png$/); return { setTemplateImage: value => { template = value; } }; } },
       BrowserWindow: unexpected,
     } : name === "node:fs/promises" ? { readFile: async file => { assert.match(file, /config\.toml$/); return ""; } }
       : name === "node:fs" ? { watch: unexpected } : realRequire(name),
@@ -97,31 +94,19 @@ async function run() {
   finishRead();
   await nextRead;
 
-  const { formatQuotaTitle, remainingQuota, createQuotaRings } = require("../src/mac-tray-quota");
+  const { formatQuotaTitle, remainingQuota } = require("../src/mac-tray-quota");
   assert.equal(remainingQuota({ usedPercent: 0 }), 100);
   assert.equal(remainingQuota({ usedPercent: 100 }), 0);
   assert.equal(remainingQuota({ usedPercent: null }), null);
   assert.equal(remainingQuota({ usedPercent: 12, resetsAt: 1 }), null);
-  assert.equal(formatQuotaTitle(80, 60), "5h 80% · 7d 60%");
-  assert.equal(formatQuotaTitle(null, 60), "5h — · 7d 60%");
+  assert.equal(formatQuotaTitle(80, 60), "5h 80%\n7d 60%");
+  assert.equal(formatQuotaTitle(null, 60), "5h   —\n7d 60%");
   assert.equal(formatQuotaTitle(null, null), "");
-  const ring = (outer, inner) => {
-    let pixels;
-    createQuotaRings({ createFromBitmap(buffer, options) {
-      assert.equal(options.width / options.scaleFactor, 18);
-      pixels = buffer;
-      return { setTemplateImage: flag => assert.equal(flag, true) };
-    } }, outer, inner);
-    return pixels;
-  };
-  assert.notDeepEqual(ring(0, 100), ring(100, 0));
-  assert.notDeepEqual(ring(0, null), ring(null, null), "unknown and exhausted are distinct");
-
   const trayTitles = [];
   vm.runInContext("tray = { setImage() {}, setTitle: (title, options) => trayTitles.push({title, options}), setToolTip() {} }", context);
   context.trayTitles = trayTitles;
   context.updateMacTrayQuota({ quotaSnapshot: { session: { usedPercent: 20 }, weekly: { usedPercent: 40 } } }, "工作账号");
-  assert.equal(trayTitles.at(-1).title, "5h 80% · 7d 60%");
+  assert.equal(trayTitles.at(-1).title, "5h 80%\n7d 60%");
   assert.equal(trayTitles.at(-1).options.fontType, "monospacedDigit");
 
   let anchor = { x: 980, y: 0, width: 24, height: 24 };
@@ -180,6 +165,6 @@ async function run() {
   const secondary = panelBounds({ x: -1300, y: -500, width: 24, height: 24 }, { x: -1440, y: -476, width: 1440, height: 876 });
   assert.ok(secondary.x >= -1440 && secondary.x + secondary.width <= 0);
   assert.ok(secondary.y >= -476);
-  console.log("macOS switcher passed: quota display/refresh/cache, bounded fallback, background quota refresh and template rings, template icon and anchored menu panel.");
+  console.log("macOS switcher passed: quota display/refresh/cache, bounded fallback, background quota refresh, template icon and anchored menu panel.");
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });
