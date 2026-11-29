@@ -70,6 +70,7 @@
     "已从加密快照恢复 {0} 个账号，{1} 个未恢复。原文件保留于 {2}": "Recovered {0} accounts from encrypted snapshots; {1} not recovered. Original files: {2}",
     "暂无数据": "No data",
     "需要重新登录": "Sign-in required",
+    "官方已吊销此登录凭证，请在 Codex 中重新登录。": "OpenAI revoked this sign-in. Sign in again in Codex.",
     "登录凭证待刷新，使用时会尝试自动续期。": "Credentials need refreshing. Renewal will be attempted when used.",
     "最近同步 {0}": "Last synced {0}",
     "最近切换 {0}": "Last switched {0}",

@@ -66,6 +66,7 @@ const { createRecordCache, quotaFromRecords, normalizeBucket, combineBuckets, wi
 const { estimateLocalQuota } = require("./quota/local-estimate");
 const { readBrowserResetCredits } = require("./quota/browser-reset-cache");
 const { recoverAccountIndex } = require("./account-recovery");
+const { readAuthRevocation, AUTH_REVOKED_REASON } = require("./auth-revocation");
 const { encryptPortableCredentials, decryptPortableCredentials, validatePassword, MAX_BUNDLE_BYTES } = require("./portable-credentials");
 const { createUpdateChecker } = require("./github-updates");
 const { createMessageDialogs } = require("./message-dialog");
@@ -181,6 +182,9 @@ let widgetDockState = {
 let authWatcher;
 let authSyncTimer;
 let authSyncInterval;
+let authRevocationInterval = null;
+let authRevocationSignature = null;
+const AUTH_REVOCATION_POLL_MS = 90000;
 let localLogWatcher;
 let localLogRefreshTimer;
 let localLogRefreshInFlight = false;
@@ -1835,9 +1839,74 @@ function scheduleReauthCheck(accountId, expectedFingerprint, expectedLastRefresh
     } catch {
       // Reauth checks are best-effort and should not interrupt the app.
     }
+    checkActiveAuthRevocation({ force: true }).catch(() => {});
   }, 45000);
   timer.unref?.();
   reauthCheckTimers.set(accountId, timer);
+}
+
+async function fileSignature(filePath) {
+  try {
+    const stat = await fs.stat(filePath);
+    return `${stat.mtimeMs}:${stat.size}`;
+  } catch {
+    return "-";
+  }
+}
+
+// Codex logs a permanent refresh failure (for example `token_revoked`) when the
+// live sign-in is revoked, but auth.json keeps a JWT whose `exp` still looks
+// valid. Mark the active account so the UI asks for a new official sign-in.
+// Read-only: never rewrites auth.json or refreshes tokens.
+async function checkActiveAuthRevocation({ force = false } = {}) {
+  const dbPath = logsDbPath();
+  if (!(await pathExists(dbPath))) return false;
+  const signature = [await fileSignature(authPath()), await fileSignature(dbPath), await fileSignature(logsDbWalPath())].join("|");
+  if (!force && signature === authRevocationSignature) return false;
+  authRevocationSignature = signature;
+
+  let current, authStat;
+  try {
+    current = await readCurrentAuth();
+    authStat = await fs.stat(authPath());
+  } catch {
+    return false;
+  }
+  const currentKey = identityKey(current.identity);
+  if (!currentKey) return false;
+
+  let revoked;
+  try {
+    // Only failures logged after the current auth.json was written apply to it.
+    revoked = readAuthRevocation({ dbPath, sinceMs: authStat.mtimeMs });
+  } catch {
+    return false; // A locked or unreadable log never marks an account.
+  }
+  if (!revoked) return false;
+
+  const changed = await mutateIndex(async (index) => {
+    const account = index.accounts.find((item) => identityKey(item.identity ?? {}) === currentKey);
+    if (!account || account.needsReauth) return { value: false, write: false };
+    const latest = await fs.readFile(authPath(), "utf8").catch(() => null);
+    if (latest !== current.content) return { value: false, write: false };
+    account.needsReauth = true;
+    account.reauthReason = AUTH_REVOKED_REASON;
+    account.reauthMarkedAt = new Date(revoked.at).toISOString();
+    return { value: true };
+  });
+  if (changed) {
+    localDataCache.invalidate();
+    broadcastStateChanged();
+  }
+  return changed === true;
+}
+
+function startAuthRevocationPolling() {
+  if (authRevocationInterval) return;
+  const poll = () => { if (!isQuitting) checkActiveAuthRevocation().catch(() => {}); };
+  authRevocationInterval = setInterval(poll, AUTH_REVOCATION_POLL_MS);
+  authRevocationInterval.unref?.();
+  poll();
 }
 
 function scheduleAuthSync() {
@@ -5438,6 +5507,7 @@ if (hasSingleInstanceLock) {
     await startSessionsWatcher();
     await startSessionsPolling();
     startSubscriptionPolling();
+    startAuthRevocationPolling();
     await startAutoRecovery();
     scheduleStartupUpdateCheck();
 
@@ -5490,6 +5560,7 @@ app.on("before-quit", (event) => {
   if (localLogWatcher) localLogWatcher.close();
   if (sessionsWatcher) sessionsWatcher.close();
   if (sessionsPollingInterval) clearInterval(sessionsPollingInterval);
+  if (authRevocationInterval) clearInterval(authRevocationInterval);
   if (autoRecoveryTimer) clearInterval(autoRecoveryTimer);
   autoRecovery?.configure(false, null);
   clearWidgetDockTimers();

@@ -10,6 +10,7 @@ const CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
 const CACHE_MS = 60000;
 const TRANSIENT_RETRY_MS = 10000;
 const TRANSIENT_HTTP_STATUSES = new Set([408, 500, 502, 503, 504]);
+const REAUTH_ERROR_CODES = new Set(["invalid_grant", "refresh_token_expired", "refresh_token_reused", "refresh_token_invalidated", "token_revoked"]);
 const RENEW_AGE_MS = 7 * 86400000;
 const SOURCE = "online-account";
 const digest = (text) => crypto.createHash("sha256").update(text).digest("hex");
@@ -56,15 +57,18 @@ function requestJson(url, { method = "GET", headers = {}, body } = {}) {
 
 function responseError(response, refresh = false, now = Date.now()) {
   const code = typeof response.data?.error === "string" ? response.data.error : response.data?.error?.code;
-  const reauth = refresh && [400, 401, 403].includes(response.status)
-    && ["invalid_grant", "refresh_token_expired", "refresh_token_reused", "refresh_token_invalidated"].includes(code);
+  // A revoked access token cannot be fixed by retrying; only a new sign-in helps.
+  const reauth = refresh
+    ? [400, 401, 403].includes(response.status) && REAUTH_ERROR_CODES.has(code)
+    : response.status === 401 && code === "token_revoked";
   const retryAfter = response.retryAfter == null ? "" : String(response.retryAfter).trim();
   const retrySeconds = Number(retryAfter);
   const delay = retryAfter ? (Number.isFinite(retrySeconds) ? retrySeconds * 1000 : Date.parse(retryAfter) - now) : NaN;
   const serverDelay = Number.isFinite(delay) ? Math.max(0, delay) : null;
   const retryable = !refresh && TRANSIENT_HTTP_STATUSES.has(response.status) && serverDelay === null;
   const retryMs = retryable ? TRANSIENT_RETRY_MS : Math.max(CACHE_MS, serverDelay ?? 0);
-  return new OnlineError(reauth ? "reauth" : "http", reauth ? "官方拒绝续期，请重新登录此账号。"
+  return new OnlineError(reauth ? "reauth" : "http", reauth
+    ? (refresh ? "官方拒绝续期，请重新登录此账号。" : "官方已吊销此登录凭证，请在 Codex 中重新登录。")
     : `官方${refresh ? "续期" : "额度"}接口暂不可用（HTTP ${response.status}）。`, { status: response.status, reauth, retryMs, retryable });
 }
 
@@ -383,5 +387,5 @@ function createOnlineAccounts(deps) {
     }, resume: () => { stopping = false; } };
 }
 
-module.exports = { createOnlineAccounts, parseUsage, availability, shouldRenew, requestJson, OnlineError,
+module.exports = { createOnlineAccounts, parseUsage, availability, shouldRenew, requestJson, OnlineError, responseError,
   SOURCE, CACHE_MS, USAGE_URL, TOKEN_URL };
