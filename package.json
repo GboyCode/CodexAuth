@@ -1,6 +1,6 @@
 {
   "name": "codexauth-switch",
-  "version": "0.1.103",
+  "version": "0.1.104",
   "private": true,
   "description": "Local Windows and macOS account switcher for Codex App.",
   "author": "GboyCode",

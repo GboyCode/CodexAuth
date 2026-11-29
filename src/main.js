@@ -24,7 +24,7 @@ const { WINDOWS_DESKTOP_SCAN, WINDOWS_WRITERS_SCAN, WINDOWS_CONFLICT_OUTPUT,
   parseProcessRecords, canStopConflicts, stopConflictsScript } = require("./codex-process-guard");
 const { normalizeSubscription, subscriptionFromClaims, mergeSubscriptionClaims, accountSubscription } = require("./subscription");
 const { createSubscriptionReader } = require("./subscription-client");
-const { createQuotaRings, remainingQuota } = require("./mac-tray-quota");
+const { createQuotaRings, formatQuotaTitle, remainingQuota } = require("./mac-tray-quota");
 const { createMacTrayPanel } = require("./mac-tray-panel");
 const macLogin = require("./mac-login").createMacLogin(app);
 let macTrayPanel = null;
@@ -2551,6 +2551,7 @@ function updateMacTrayQuota(account, currentLabel) {
     tray.setImage(icon);
     macRingKey = key;
   }
+  tray.setTitle(formatQuotaTitle(session, weekly), { fontType: "monospacedDigit" });
   const percent = value => value === null ? "—" : `${value}%`;
   const lines = [APP_NAME, account?.displayName || currentLabel];
   for (const [label, value] of [[t("会话额度"), session], [t("周额度"), weekly]]) {

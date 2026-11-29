@@ -6,6 +6,12 @@ function remainingQuota(window, now = Date.now()) {
   return Math.round(100 - used);
 }
 
+function formatQuotaTitle(session, weekly) {
+  if (session === null && weekly === null) return "";
+  const value = percent => percent === null ? "—" : `${percent}%`;
+  return `5h ${value(session)} · 7d ${value(weekly)}`;
+}
+
 function createQuotaRings(nativeImage, session, weekly) {
   const size = 36; // 18 points at Retina resolution.
   const bitmap = Buffer.alloc(size * size * 4);
@@ -29,4 +35,4 @@ function createQuotaRings(nativeImage, session, weekly) {
   image.setTemplateImage(true);
   return image;
 }
-module.exports = { remainingQuota, createQuotaRings };
+module.exports = { remainingQuota, formatQuotaTitle, createQuotaRings };
