@@ -24,7 +24,7 @@ const { WINDOWS_DESKTOP_SCAN, WINDOWS_WRITERS_SCAN, WINDOWS_CONFLICT_OUTPUT,
   parseProcessRecords, canStopConflicts, stopConflictsScript } = require("./codex-process-guard");
 const { normalizeSubscription, subscriptionFromClaims, mergeSubscriptionClaims, accountSubscription } = require("./subscription");
 const { createSubscriptionReader } = require("./subscription-client");
-const { formatQuotaTitle, remainingQuota } = require("./mac-tray-quota");
+const { createQuotaIconRenderer, remainingQuota } = require("./mac-tray-quota");
 const { createMacTrayPanel } = require("./mac-tray-panel");
 const macLogin = require("./mac-login").createMacLogin(app);
 let macTrayPanel = null;
@@ -156,6 +156,7 @@ const desktopQuotaReader = createDesktopQuotaReader({
 let mainWindow;
 let widgetWindow;
 let tray;
+let renderMacTrayQuotaIcon;
 let isQuitting = false;
 let widgetAlwaysOnTop = false;
 let widgetManualSize = false;
@@ -2544,7 +2545,7 @@ function updateMacTrayQuota(account, currentLabel) {
   const snapshot = account?.quotaSnapshot;
   const session = remainingQuota(snapshot?.session);
   const weekly = remainingQuota(snapshot?.weekly);
-  tray.setTitle(formatQuotaTitle(session, weekly), { fontType: "monospacedDigit" });
+  tray.setImage(renderMacTrayQuotaIcon(session, weekly));
   const percent = value => value === null ? "—" : `${value}%`;
   const lines = [APP_NAME, account?.displayName || currentLabel];
   for (const [label, value] of [[t("会话额度"), session], [t("周额度"), weekly]]) {
@@ -2556,7 +2557,9 @@ function updateMacTrayQuota(account, currentLabel) {
 
 function createTray() {
   if (tray) return;
-  tray = new Tray(trayIcon());
+  const logo = trayIcon();
+  if (isMac) renderMacTrayQuotaIcon = createQuotaIconRenderer(nativeImage, logo);
+  tray = new Tray(logo);
   tray.setToolTip(APP_NAME);
   tray.on("click", () => toggleWidgetWindow());
   if (isMac) {

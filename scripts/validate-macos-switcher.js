@@ -94,20 +94,18 @@ async function run() {
   finishRead();
   await nextRead;
 
-  const { formatQuotaTitle, remainingQuota } = require("../src/mac-tray-quota");
+  const { remainingQuota } = require("../src/mac-tray-quota");
   assert.equal(remainingQuota({ usedPercent: 0 }), 100);
   assert.equal(remainingQuota({ usedPercent: 100 }), 0);
   assert.equal(remainingQuota({ usedPercent: null }), null);
   assert.equal(remainingQuota({ usedPercent: 12, resetsAt: 1 }), null);
-  assert.equal(formatQuotaTitle(80, 60), "5h 80%\n7d 60%");
-  assert.equal(formatQuotaTitle(null, 60), "5h   —\n7d 60%");
-  assert.equal(formatQuotaTitle(null, null), "");
-  const trayTitles = [];
-  vm.runInContext("tray = { setImage() {}, setTitle: (title, options) => trayTitles.push({title, options}), setToolTip() {} }", context);
-  context.trayTitles = trayTitles;
-  context.updateMacTrayQuota({ quotaSnapshot: { session: { usedPercent: 20 }, weekly: { usedPercent: 40 } } }, "工作账号");
-  assert.equal(trayTitles.at(-1).title, "5h 80%\n7d 60%");
-  assert.equal(trayTitles.at(-1).options.fontType, "monospacedDigit");
+  context.renderFixtureIcon = (session, weekly) => ({ session, weekly });
+  const images = [];
+  context.captureImage = image => images.push(image);
+  vm.runInContext("renderMacTrayQuotaIcon = renderFixtureIcon; tray = { setImage: captureImage, setToolTip() {} }", context);
+  context.updateMacTrayQuota({ quotaSnapshot: quota }, "工作账号");
+  context.updateMacTrayQuota(null, "工作账号");
+  assert.deepEqual(images, [{ session: 80, weekly: 60 }, { session: null, weekly: null }]);
 
   let anchor = { x: 980, y: 0, width: 24, height: 24 };
   let point = { x: 200, y: 200 };
