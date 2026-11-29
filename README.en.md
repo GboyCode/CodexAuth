@@ -6,27 +6,25 @@ English README | [中文说明](README.md)
 
 CodexAuth Switch is a local Windows and macOS desktop utility for quickly switching between multiple Codex App login accounts.
 
-It is designed for people who use more than one OpenAI / Codex App account. Start official sign-in from the panel or save the current login, then switch accounts. Credentials are encrypted locally and usage statistics come from local logs. Windows active-account quota comes through Codex; standby quota and token renewal use direct requests to fixed OpenAI endpoints. Credentials and conversation history are never uploaded to the project author or third parties.
+It is designed for people who use more than one OpenAI / Codex App account. Start official sign-in from the panel or save the current login, then switch accounts. Credentials are encrypted locally. Windows active-account quota comes through Codex; standby quota and token renewal use direct requests to fixed OpenAI endpoints. Credentials and conversation history are never uploaded to the project author or third parties.
 
-One-line positioning: **CodexAuth Switch is a local-first Codex App multi-account switcher with `auth.json` snapshot management, Windows DPAPI / macOS Keychain encryption, quota display, and token usage statistics.**
+One-line positioning: **CodexAuth Switch is a local-first Codex App multi-account switcher with `auth.json` snapshot management, Windows DPAPI / macOS Keychain encryption, quota snapshots, and an all-account overview.**
 
 > This is an unofficial project and is not affiliated with OpenAI.
 
-**Latest: [v0.1.77](https://github.com/GboyCode/CodexAuth/releases/tag/v0.1.77)** · [Release notes](docs/releases/v0.1.77.md) · [Issues](https://github.com/GboyCode/CodexAuth/issues)
-
-v0.1.77 supports the local app-tools interface in newer Codex versions, restoring automatic switching after quota exhaustion and live widget quota updates while retaining compatibility with older versions.
+[Published versions](https://github.com/GboyCode/CodexAuth/releases) · [Release workflow](docs/releases/channels.md) · [Report an issue](https://github.com/GboyCode/CodexAuth/issues)
 
 ## Who It Is For
 
 - Users who manage multiple Codex App login accounts on Windows or macOS.
 - Users who want to switch the active OpenAI Codex / Codex App account quickly.
 - Users who want to safely save and restore local `~/.codex/auth.json` login snapshots.
-- Users who want to view local session quota, weekly quota, remaining resets, token usage, and project/model statistics.
-- Users who want local usage statistics and a live quota check before switching to a standby account.
+- Users who want to view local session quota, weekly quota, remaining resets.
+- Users who want a live quota check before switching to a standby account.
 
 ## Search Keywords
 
-Codex account switcher, Codex multi account, Codex App account manager, OpenAI Codex account switcher, Codex auth.json switcher, Codex local login manager, Codex quota viewer, Codex token usage dashboard, Codex Windows macOS desktop app, Codex DPAPI Keychain encryption, Codex local quota estimate, Codex local quota tracking, Codex local history read-only.
+Codex account switcher, Codex multi account, Codex App account manager, OpenAI Codex account switcher, Codex auth.json switcher, Codex local login manager, Codex quota viewer, Codex Windows macOS desktop app, Codex DPAPI Keychain encryption, Codex local quota tracking, Codex local history read-only.
 
 ## Features
 
@@ -34,11 +32,11 @@ Codex account switcher, Codex multi account, Codex App account manager, OpenAI C
 - **Credential protection and migration**: Windows DPAPI / macOS Keychain snapshots, backups before changes, password-encrypted `.codexauth` import/export, and stale-credential warnings.
 - **Automatic recovery (Windows, opt-in)**: native quota-failure detection, a customizable cancellable countdown (15 seconds by default), idle-task and live-quota checks, and continuation of eligible tasks and goals.
 - **Account selection**: Plus, five-hour Business, then weekly-only Business; skip unreset windows with at most 2% remaining, and try Business with unknown quota last.
-- **Local quota and usage**: quota windows, reset counts, project/model statistics, incremental log reads and shared refreshes. Data timestamps and scopes are explicit; local totals are not official lifetime totals.
+- **Quota overview** shows session and weekly balances, reset times and saved account snapshots.
 - **Widget and privacy display**: main window, tray and quick-switch widget; hide emails in the quota overview and expand credential-storage or compatibility details.
 - **Updates and project links**: checks on startup and prompts when a newer release is available, with manual checks, GitHub and developer WeChat links.
 
-Windows provides quotas, usage statistics, the desktop widget and automatic task recovery. macOS provides account management, switching, remaining-quota views, credential migration and optional automatic recovery. Click the monochrome menu bar icon to open an anchored account panel; click outside or press Escape to dismiss it. macOS removes only local token usage statistics, keeps current/all-account quota views, and offers automatic recovery under Settings. Enabling it watches paginated Codex turns for quota failures. A compatible desktop with thread queue support is required. The cancellable countdown defaults to 15 seconds. Recovery reopens the original chat and brings it forward after queueing the continuation. If a completed turn uses the last of the five-hour or weekly allowance, a live quota check precedes the countdown. The switcher then returns to the completed chat without submitting another message. Quota views use a 60-second cache with immediate manual refresh; when SQLite has no quota snapshot, at most five recent session files are read. Native macOS sign-in, Keychain, Tahoe icons and menu bar interactions still require end-to-end testing.
+Windows keeps its desktop widget. On macOS the outer menu bar ring shows the remaining session quota and the inner ring shows the remaining weekly quota. Hover for percentages, account and snapshot time, or click to open the account panel. Both platforms support optional automatic recovery. Enabling it watches paginated Codex turns for quota failures. A compatible desktop with thread queue support is required. The cancellable countdown defaults to 15 seconds. Recovery reopens the original chat and brings it forward after queueing the continuation. If a completed turn uses the last of the five-hour or weekly allowance, a live quota check precedes the countdown. The switcher then returns to the completed chat without submitting another message. The macOS menu bar refreshes the current account’s local snapshot every minute with immediate manual refresh; when SQLite has no quota snapshot, at most five recent session files are read. Native macOS sign-in, Keychain, Tahoe icons and menu bar interactions still require end-to-end testing.
 
 ## Screenshots
 
@@ -172,32 +170,9 @@ The cancellable warning uses the configured duration (15 seconds by default) and
 
 According to [OpenAI's reset documentation](https://help.openai.com/en/articles/20001498-how-banked-codex-resets-work), a full reset changes the weekly reset date. Requests use the machine's current network route; there is no per-account IP isolation or new periodic polling. Redemption requires a running Codex recovery flow. The signed-in account remains managed by Codex; this feature redeems only standby Plus / Business accounts. Tokens are sent only to the fixed official `wham/rate-limit-reset-credits` and `/consume` endpoints on `https://chatgpt.com/backend-api/`.
 
-### Local Quota And Usage
+### Quota snapshots
 
-The all-account overview includes a refresh-all button with progress and success counts. It queries the active account through Codex and standby accounts online, bypassing successful snapshot caches while respecting failure backoff. Individual failures do not stop the batch; affected cards retain the previous snapshot and show the reason.
-
-Successive official snapshots calibrate estimates between queries for the active account. Samples are isolated by account, plan, pool, window duration, model and service tier, and retained for seven days. Training requires at least a two-percentage-point change attributable to local records; prediction requires three stable samples with similar input/output and cache proportions. Actual official percentages remain intact, estimates are labeled, and each new official reading replaces the forecast. Missing logs, mixed-model training intervals, counter rollbacks, account-switch boundaries and reset crossings do not train the model. Predictions stop after two minutes without a fresh official snapshot or when the projected increment exceeds five percentage points. Usage from other devices cannot be fully attributed locally, so this remains a conservative estimate. Automatic switching still uses actual quota only.
-
-When logs omit the speed tier, samples are restricted to the same thread and turn. Missing metadata is never treated as the default tier or reused across turns.
-
-Usage increments used for training or prediction must lie entirely after the corresponding official snapshot. Crossing intervals, unknown starts and reversed timestamps retain the official value; older calibration samples are rebuilt. Malformed quota windows remain unknown and block automatic switching even when another window is valid.
-
-Local estimate mode reads:
-
-- `codex.rate_limits` records in session JSONL files.
-- `codex.rate_limits` and usage-limit records in the latest automatically discovered `logs_N.sqlite`.
-- `token_count` events in session files.
-- Complete log events, cached by file size and modification time and deduplicated across files. Account metadata stores quota snapshots and calibration samples isolated by model and service tier. The legacy `local-token-ledger.json` no longer participates in statistics.
-
-The app watches local log file changes with a short debounce and uses a low-frequency SQLite modification-time polling fallback to avoid missed filesystem events.
-
-Quota snapshots are saved only into this app's own account metadata. They are not written back to Codex log files.
-
-Multi-account statistics use the most recent account-switch time as their boundary. A session that continues across a switch is attributed through adjacent token-snapshot deltas, and quota calibration combines only post-switch events with that account's own saved learning so same-plan accounts do not leak into each other.
-
-### Quota Display
-
-Quota details show used and remaining percentages and reset times, with estimates marked as approximate. The interface does not rate consumption pace or predict whether quota will run out early.
+The quota page shows the active and saved accounts, snapshot times and reset times. Refresh All checks each account and retains the last snapshot if a check fails. Both platforms read quota and reset records without aggregating local token totals or deriving quota estimates from token counts.
 
 ### Network Isolation
 
@@ -275,7 +250,6 @@ Use reauth when Codex reports that a refresh token can no longer be refreshed, o
 
 Stale accounts show a Reauth button directly; other accounts offer it in the row's More menu. Automatic switching, reset credits and restart after switching are managed in Settings at the top of the panel.
 
-The Usage page separates current account quota from local token statistics. Current session covers local records since the active account took effect; All local includes local history. Expand the statistics explanation for scope details.
 
 The app clears the current local login and restarts Codex App. You then complete the official login inside Codex App. After Codex writes a new `auth.json`, CodexAuth Switch captures and saves it.
 

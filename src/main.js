@@ -24,10 +24,14 @@ const { WINDOWS_DESKTOP_SCAN, WINDOWS_WRITERS_SCAN, WINDOWS_CONFLICT_OUTPUT,
   parseProcessRecords, canStopConflicts, stopConflictsScript } = require("./codex-process-guard");
 const { normalizeSubscription, subscriptionFromClaims, mergeSubscriptionClaims, accountSubscription } = require("./subscription");
 const { createSubscriptionReader } = require("./subscription-client");
+const { createQuotaRings, remainingQuota } = require("./mac-tray-quota");
 const { createMacTrayPanel } = require("./mac-tray-panel");
 const macLogin = require("./mac-login").createMacLogin(app);
 let macTrayPanel = null;
 let macTrayMenu = null;
+let trayMenuRevision = 0;
+let macRingKey = "";
+let macQuotaPolling = false;
 const { preserveProjectState } = require("./codex-project-state");
 const {
   QUOTA_CONFLICT_WINDOW_MS,
@@ -59,9 +63,8 @@ const {
   isReasonableQuotaCoefficient,
 } = require("./quota/token-math");
 const { scopedTokenDelta } = require("./quota/usage-math");
-const { createRecordCache, aggregateUsage, quotaFromRecords, normalizeBucket, combineBuckets, windowFor, normalizeResetCredits, numberOrNull } = require("./quota/local-records");
+const { createRecordCache, quotaFromRecords, normalizeBucket, combineBuckets, windowFor, normalizeResetCredits, numberOrNull } = require("./quota/local-records");
 const { estimateLocalQuota } = require("./quota/local-estimate");
-const { observeOfficialQuota, estimateOfficialQuota, OFFICIAL_SOURCES } = require("./quota/official-estimate");
 const { readBrowserResetCredits } = require("./quota/browser-reset-cache");
 const { recoverAccountIndex } = require("./account-recovery");
 const { encryptPortableCredentials, decryptPortableCredentials, validatePassword, MAX_BUNDLE_BYTES } = require("./portable-credentials");
@@ -92,7 +95,7 @@ let updateChecker = null;
 let updateDialogPending = false;
 let updateCheckRequested = false;
 let messageDialogs = null;
-const readRecordFile = createRecordCache();
+const readRecordFile = createRecordCache({ quotaOnly: true });
 let detectedCodexVersion = null;
 let selectedLogsDb = null;
 let selectedLogsDbAt = 0;
@@ -226,10 +229,6 @@ function codexConfigPath() {
 
 function sessionsDir() {
   return path.join(codexDir(), "sessions");
-}
-
-function sessionIndexPath() {
-  return path.join(codexDir(), "session_index.jsonl");
 }
 
 function logsDbPath() {
@@ -881,19 +880,11 @@ async function localDiagnostics(index, current) {
     })();
   }
   const config=await fs.readFile(codexConfigPath(),"utf8").catch(()=>"");
-  const files=isMac ? [] : await localDataCache.getSessionFiles(sessionsDir(),walkSessionFiles);
-  let dbReadable=false;
-  if (!isMac) try {
-    const {DatabaseSync}=require("node:sqlite");const db=new DatabaseSync(logsDbPath(),{readOnly:true});
-    try { const columns=db.prepare("pragma table_info(logs)").all().map((c)=>c.name);dbReadable=columns.includes("ts")&&columns.includes("feedback_log_body"); } finally {db.close();}
-  } catch { /* sessions remain available without SQLite */ }
   const matching=index.accounts.find((a)=>a.authFingerprint===current?.fingerprint);
   return {version:app.getVersion(),codexVersion:await detectedCodexVersion,
     fileCredentials:!fileCredentialStoreConfig(config).changed,
     authRecognized:!!current?.exists&&!current?.error, authSynchronized:!!matching,
-    accountCount:index.accounts.length,logDatabase:isMac ? null : path.basename(logsDbPath()),dbReadable,
-    sessionFiles:files.length,latestLogAt:files[0]?.mtimeMs?new Date(files[0].mtimeMs).toISOString():null,
-    recovery:index.recovery??null, mode:isMac ? "quota-without-local-usage" : "local-usage-and-online-standby-quota"};
+    accountCount:index.accounts.length, recovery:index.recovery??null, mode:"quota-snapshots"};
 }
 
 async function readLocalResetCredits(scope, records) {
@@ -1140,18 +1131,9 @@ function stripWindowEstimate(window) {
 function normalizePublicQuotaSnapshot(snapshot) {
   const stored = localStoredQuotaSnapshot(snapshot);
   if (!stored) return null;
-  const { authFingerprint, identityKey: snapshotIdentity, ...localSnapshot } = stored;
-  if (!localSnapshot.estimate || localSnapshot.estimate.algorithm === QUOTA_ESTIMATE_ALGORITHM) return localSnapshot;
-  return {
-    ...localSnapshot,
-    session: stripWindowEstimate(localSnapshot.session),
-    weekly: stripWindowEstimate(localSnapshot.weekly),
-    estimate: {
-      ...localSnapshot.estimate,
-      available: false,
-      reason: "等待新算法快照",
-    },
-  };
+  const { authFingerprint, identityKey: snapshotIdentity, estimate, ...snapshotData } = stored;
+  // Older accounts can have token-based estimates alongside the measured percentages.
+  return { ...snapshotData, session: stripWindowEstimate(stored.session), weekly: stripWindowEstimate(stored.weekly) };
 }
 
 function normalizePublicAccount(account, activeId, currentIdentityKey) {
@@ -1969,8 +1951,25 @@ async function startSessionsWatcher() {
 // Runs every 15 seconds — low enough frequency to avoid any risk of triggering
 // rate-limiting or appearing as automated API access.
 async function startSessionsPolling() {
-  if (isMac) return;
   if (sessionsPollingInterval) return;
+  if (isMac) {
+    const refresh = async () => {
+      if (macQuotaPolling || isQuitting) return;
+      macQuotaPolling = true;
+      try {
+        await getQuota({ force: true });
+        if (!isQuitting) broadcastStateChanged({ scope: "quota" });
+      } catch {
+        // A transient auth or log read failure is retried on the next tick.
+      } finally {
+        macQuotaPolling = false;
+      }
+    };
+    sessionsPollingInterval = setInterval(refresh, 60000);
+    sessionsPollingInterval.unref?.();
+    void refresh();
+    return;
+  }
   sessionsPollingInterval = setInterval(async () => {
     try {
       // Continued pre-switch threads can keep writing the old plan's bucket.
@@ -2477,12 +2476,14 @@ function broadcastStateChanged(payload = { scope: "accounts" }) {
 
 async function rebuildTrayMenu() {
   if (!tray) return;
+  const revision = ++trayMenuRevision;
   let snapshot = null;
   try {
     snapshot = await currentState();
   } catch {
     snapshot = null;
   }
+  if (revision !== trayMenuRevision || isQuitting) return;
   const accounts = snapshot?.accounts ?? [];
   const currentLabel = snapshot?.current?.exists ? identityLabel(snapshot.current) : t("未检测到登录");
   const launchAtLogin = snapshot?.settings?.launchAtLogin === true;
@@ -2532,8 +2533,31 @@ async function rebuildTrayMenu() {
     ]);
   // A native status-item menu consumes left clicks on macOS. Keep it on
   // right click so left click can open our anchored account panel.
-  if (isMac) macTrayMenu = menu;
-  else tray.setContextMenu(menu);
+  if (isMac) {
+    macTrayMenu = menu;
+    const currentKey = identityKey(snapshot?.current ?? {});
+    const account = currentKey && accounts.find(item => identityKey(item) === currentKey);
+    updateMacTrayQuota(account, currentLabel);
+  } else tray.setContextMenu(menu);
+}
+
+function updateMacTrayQuota(account, currentLabel) {
+  const snapshot = account?.quotaSnapshot;
+  const session = remainingQuota(snapshot?.session);
+  const weekly = remainingQuota(snapshot?.weekly);
+  const key = JSON.stringify([session, weekly]);
+  if (key !== macRingKey) {
+    const icon = session === null && weekly === null ? trayIcon() : createQuotaRings(nativeImage, session, weekly);
+    tray.setImage(icon);
+    macRingKey = key;
+  }
+  const percent = value => value === null ? "—" : `${value}%`;
+  const lines = [APP_NAME, account?.displayName || currentLabel];
+  for (const [label, value] of [[t("会话额度"), session], [t("周额度"), weekly]]) {
+    lines.push(t("{0} · 剩余 {1} / 已用 {2}", label, percent(value), percent(value === null ? null : 100 - value)));
+  }
+  if (snapshot?.checkedAt) lines.push(t("快照时间：{0}", new Date(snapshot.checkedAt).toLocaleString(runtimeSettings?.language || "zh-CN")));
+  tray.setToolTip(lines.join("\n"));
 }
 
 function createTray() {
@@ -2689,25 +2713,6 @@ async function walkSessionFiles(dir) {
   await walk(dir);
   if (path.resolve(dir) === path.resolve(sessionsDir())) await walk(path.join(codexDir(), "archived_sessions"));
   return result.sort((a, b) => b.mtimeMs - a.mtimeMs);
-}
-
-async function readSessionIndexMap() {
-  const map = new Map();
-  try {
-    const content = await fs.readFile(sessionIndexPath(), "utf8");
-    for (const line of content.split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      try {
-        const entry = JSON.parse(line);
-        if (entry.id) map.set(entry.id, entry);
-      } catch {
-        // Skip partial or old index lines.
-      }
-    }
-  } catch {
-    return map;
-  }
-  return map;
 }
 
 async function fileCachePart(filePath) {
@@ -4198,34 +4203,6 @@ async function readLatestLocalQuota(options = {}) {
   return quotaFromRecords(records, options.since);
 }
 
-async function readLocalUsage(options = {}) {
-  if (isMac) return { ...emptyLocalUsage(null), available: false };
-  const files = options.files ?? await localDataCache.getSessionFiles(sessionsDir(), walkSessionFiles);
-  const cutoff = Date.parse(options.since);
-  // Unchanged files from before this account boundary cannot contain new usage.
-  const candidates = Number.isFinite(cutoff)
-    ? files.filter((file) => !Number.isFinite(file.mtimeMs) || file.mtimeMs <= 0 || file.mtimeMs >= cutoff) : files;
-  const records = await readLocalRecords(candidates);
-  const usage = aggregateUsage(records, {...options, indexMap:await readSessionIndexMap()});
-  return {...usage, scannedFiles:candidates.length, totalFiles:files.length, failedFiles:candidates.length-records.length, latestQuota:null};
-}
-
-function emptyLocalUsage(since = null) {
-  return {
-    source: "local",
-    scannedFiles: 0,
-    totalFiles: 0,
-    sessionsAnalyzed: 0,
-    tokenUsage: emptyTokenUsage(),
-    models: [],
-    daily: [],
-    recentSessions: [],
-    latestQuota: null,
-    since,
-    checkedAt: new Date().toISOString(),
-  };
-}
-
 function localStoredQuotaSnapshot(snapshot) {
   if (!snapshot || snapshot.source === QUOTA_MODE_ONLINE || snapshot.schemaVersion !== 2) return null;
   if (snapshot.source === ONLINE_ACCOUNT_SOURCE && (!snapshot.identityKey || !snapshot.authFingerprint || !snapshot.accountId)) return null;
@@ -4299,20 +4276,6 @@ async function saveAccountQuotaSnapshot(accountId, quota, expectedSince) {
     account.quotaSnapshot = nextSnapshot;
     account.quotaSnapshotUpdatedAt = new Date().toISOString();
     return { value: true };
-  });
-}
-
-async function recordOfficialCalibration(scope, quota, records) {
-  if (!scope.hasCurrentAuth || !scope.accountId || !scope.since) return null;
-  return mutateIndex(async (index) => {
-    const account = index.accounts.find((item) => item.id === scope.accountId);
-    if (index.activeAccountId !== scope.accountId || !account || account.lastSwitchedAt !== scope.since
-      || !quotaMatchesAccount(account, quota)) return { write: false, value: null };
-    const previous = account.officialQuotaCalibration ?? null;
-    const next = observeOfficialQuota(previous, quota, records, scope, Date.now());
-    if (next === previous || JSON.stringify(previous) === JSON.stringify(next)) return { write: false, value: previous };
-    account.officialQuotaCalibration = next;
-    return { value: next };
   });
 }
 
@@ -4517,20 +4480,11 @@ async function resolveQuotaWithMode(scope, files) {
   const latestQuota = await readBestLocalQuota(scope, files);
   const baseQuota = resolveQuota(scope, latestQuota);
   const records = await readLocalRecords(files, scope.since);
-  let estimated = baseQuota;
-  if (latestQuota && OFFICIAL_SOURCES.has(latestQuota.source)) {
-    const calibration = await recordOfficialCalibration(scope, latestQuota, records);
-    estimated = estimateOfficialQuota(baseQuota, records, calibration, scope, Date.now());
-  } else if (latestQuota) {
-    estimated = estimateLocalQuota(baseQuota, records, {since:scope.since, calibration:scope.accountQuotaCalibration});
-  }
   const reset = await readLocalResetCredits(scope, records);
-  const savedReset = scope.accountQuotaSnapshot?.resetCredits;
-  estimated.resetCredits = newestResetCredits(estimated.resetCredits, reset, savedReset);
-  if (latestQuota && scope.accountId) await saveAccountQuotaSnapshot(scope.accountId, estimated, scope.since);
+  const quota = { ...baseQuota, resetCredits: newestResetCredits(baseQuota.resetCredits, reset, scope.accountQuotaSnapshot?.resetCredits) };
+  if (latestQuota && scope.accountId) await saveAccountQuotaSnapshot(scope.accountId, quota, scope.since);
   else if (reset && scope.accountId) await saveAccountResetCredits(scope.accountId, reset);
-  const {calibration, ...publicQuota} = estimated;
-  return publicQuota;
+  return quota;
 }
 
 async function getQuota(options = {}) {
@@ -4539,8 +4493,7 @@ async function getQuota(options = {}) {
     if (!scope.hasCurrentAuth || !scope.accountId) return { quota: resolveQuota(scope, null), scope };
     if (options?.force === true) macQuotaCache.invalidate();
     return macQuotaCache.cached(macQuotaCache.buildQuotaKey(scope), async () => {
-      // On-demand quota snapshots only: no token aggregation, calibration or
-      // idle log watchers. Prefer the bounded SQLite query; inspect at most
+      // The menu bar and open panels share this cache. Prefer the bounded SQLite query; inspect at most
       // five recent session files when no structured SQLite snapshot exists.
       let latest = await readLatestSqliteRateLimitQuota({ since: scope.since, accountIdentity: scope.account });
       if (!latest && Number.isFinite(Date.parse(scope.since))) {
@@ -4555,6 +4508,7 @@ async function getQuota(options = {}) {
   if (!scope.hasCurrentAuth) {
     return { quota: resolveQuota(scope, null), scope, checkedAt: new Date().toISOString() };
   }
+  if (options?.force === true) localDataCache.invalidate();
   return localDataCache.cached(localDataCache.buildQuotaKey(scope), async () => {
     const files = await localDataCache.getSessionFiles(sessionsDir(), walkSessionFiles);
     const resolvedQuota = await resolveQuotaWithMode(scope, files);
@@ -4567,20 +4521,7 @@ async function getQuota(options = {}) {
 }
 
 async function getDashboard() {
-  if (isMac) return { ...await getQuota(), usage: { available: false } };
-  const scope = await dashboardScope();
-  if (!scope.hasCurrentAuth) {
-    return { quota: resolveQuota(scope, null), usage: { ...emptyLocalUsage(scope.since), available: false }, scope };
-  }
-  return localDataCache.cached(localDataCache.buildDashboardKey(scope), async () => {
-    const files = await localDataCache.getSessionFiles(sessionsDir(), walkSessionFiles);
-    // An untracked current account must never inherit all accounts' local history.
-    const usage = scope.accountId && Number.isFinite(Date.parse(scope.since))
-      ? await readLocalUsage({ since: scope.since, files })
-      : { ...emptyLocalUsage(scope.since), available: false };
-    const quota = await resolveQuotaWithMode(scope, files, usage);
-    return { quota, usage, scope };
-  });
+  return { ...await getQuota(), usage: { available: false } };
 }
 
 async function getAllAccountsQuotaSummary() {
@@ -5433,11 +5374,7 @@ function registerIpc() {
   ipcMain.handle("quota:get", (_event, options) => getQuota(options));
   ipcMain.handle("dashboard:get", () => getDashboard());
   ipcMain.handle("dashboard:all-accounts", () => getAllAccountsQuotaSummary());
-  ipcMain.handle("dashboard:all-usage", () =>
-    localDataCache.cached(localDataCache.buildUsageKey({ since: null, scanLimit: 200 }), () =>
-      readLocalUsage({ since: null })
-    )
-  );
+  ipcMain.handle("dashboard:all-usage", () => ({ available: false }));
   ipcMain.handle("path:open", (_event, targetPath) => openPath(targetPath));
   ipcMain.handle("window:show-main", () => {
     showMainWindow();

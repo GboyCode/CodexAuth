@@ -113,45 +113,6 @@ async function validateCache() {
   assert.equal(await cache.cached("retry",()=>"ok"),"ok");
 }
 
-async function validateScopeRace() {
-  const source=await fs.readFile(path.join(__dirname,"../src/ui/app.js"),"utf8");
-  const dashboard=deferred(), all=deferred(), rendered=[];let currentCalls=0,allCalls=0;
-  const sandbox=vm.createContext({ window:{ codexAuth:{getDashboard:()=>{currentCalls++;return dashboard.promise;},
-    getAllUsage:()=>{allCalls++;return all.promise;}},CodexQuotaUI:{},CodexI18n:require("../src/ui/i18n") }, document:{documentElement:{classList:{toggle(){}}},querySelector:()=>null,querySelectorAll:()=>[]}, console });
-  // Only suppress startup wiring; exercise the actual UI request coordinator.
-  vm.runInContext(source.replace(/wireEvents\(\);\s*refresh\(true\)\.catch\([^\n]+\);\s*$/,""),sandbox);
-  sandbox.renderDashboard=(value)=>rendered.push(value);
-  const first=sandbox.readDashboard(true);
-  await Promise.resolve();assert.equal(currentCalls,1);
-  vm.runInContext('state.usageScope="all"',sandbox);
-  const second=sandbox.readDashboard(true);
-  assert.equal(first,second,"scope buttons wait for the same complete refresh");
-  dashboard.resolve({usage:{marker:"stale-current"}});
-  await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(allCalls,1);assert.equal(rendered.length,0,"stale scope response is never displayed");
-  all.resolve({marker:"latest-all"});await second;
-  assert.equal(rendered.length,1);assert.equal(rendered[0].usage.marker,"latest-all");
-  assert.equal(vm.runInContext("state.dashboardLoading",sandbox),false);
-}
-
-async function validateScopeLabels() {
-  const source=await fs.readFile(path.join(__dirname,"../src/ui/app.js"),"utf8");
-  const elements=new Map();
-  const sandbox=vm.createContext({window:{codexAuth:{},CodexQuotaUI:{},CodexI18n:require("../src/ui/i18n")},document:{documentElement:{classList:{toggle(){}}},querySelector:(key)=>{
-    if(!elements.has(key))elements.set(key,{});return elements.get(key);
-  }},console});
-  vm.runInContext(source.replace(/wireEvents\(\);\s*refresh\(true\)\.catch\([^\n]+\);\s*$/,""),sandbox);
-  for(const name of ["renderQuotaPanel","renderAllAccountsQuota"])sandbox[name]=()=>{};
-  sandbox.renderDashboard({scope:{since:stamp(0)},usage:{tokenUsage:{totalTokens:100}}});
-  assert.match(elements.get("#localUsageScope").textContent,/最近切换后的本地用量/);
-  sandbox.renderDashboard({usage:{available:false}});
-  assert.equal(elements.get("#totalTokens").textContent,"--","unattributed usage stays unknown, not zero");
-  vm.runInContext('state.usageScope="all"',sandbox);
-  sandbox.renderDashboard({usage:{tokenUsage:{totalTokens:200}}});
-  assert.match(elements.get("#localUsageScope").textContent,/包含不同账号/);
-  assert.equal(elements.get("#totalTokens").textContent,"200");
-}
-
 async function validateOverviewRefresh() {
   const source = await fs.readFile(path.join(__dirname, "../src/ui/app.js"), "utf8");
   const first = deferred(), elements = new Map(), calls = [];
@@ -199,8 +160,8 @@ async function validateOverviewRefresh() {
 
 (async()=>{
   const root=await fs.mkdtemp(path.join(os.tmpdir(),"codexauth-usage-reading-"));
-  try{await validateRecords(root);await validateCache();await validateScopeRace();await validateScopeLabels();await validateOverviewRefresh();
-    console.log("Usage reading validation passed: incremental bytes, UTF-8/partial tails, immutable snapshots, rewrite/truncate/replacement, compressed logs, concurrent cache invalidation, session deduplication, project attribution and UI scope races.");
+  try{await validateRecords(root);await validateCache();await validateOverviewRefresh();
+    console.log("Usage reading validation passed: incremental bytes, UTF-8/partial tails, immutable snapshots, rewrite/truncate/replacement, compressed logs, concurrent cache invalidation, session deduplication, project attribution and account overview refreshes.");
   }finally{
     assert.ok(path.resolve(root).startsWith(path.join(path.resolve(os.tmpdir()),"codexauth-usage-reading-")));
     await fs.rm(root,{recursive:true,force:true});

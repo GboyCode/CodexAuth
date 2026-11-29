@@ -6,10 +6,6 @@ const q = window.CodexQuotaUI;
 const DASHBOARD_AUTO_REFRESH_MS = 8000;
 const OVERVIEW_PRIVACY_KEY = "codexauth.overview.hideEmails";
 
-function supportsLocalUsage() {
-  return (state.snapshot?.platform || api.platform) !== "darwin";
-}
-
 function readOverviewPrivacy() {
   try { return window.localStorage?.getItem(OVERVIEW_PRIVACY_KEY) === "true"; }
   catch { return false; }
@@ -22,8 +18,6 @@ const state = {
   activePage: "accounts",
   expandedAccountId: null,
   dashboardLoaded: false,
-  dashboardLoading: false,
-  dashboardPromise: null,
   quotaLoading: false,
   quotaRefreshQueued: false,
   dashboardRefreshTimer: null,
@@ -32,7 +26,6 @@ const state = {
   overviewNames: [],
   overviewRefreshing: false,
   overviewRefreshFailures: new Map(),
-  usageScope: "current", // "current" or "all"
   menuAccountId: null,
   accountLoginState: "idle",
   accountsRenderDeferred: false,
@@ -57,7 +50,6 @@ const els = {
   renameAccountBtn: document.querySelector("#renameAccountBtn"),
   reauthAccountBtn: document.querySelector("#reauthAccountBtn"),
   deleteAccountBtn: document.querySelector("#deleteAccountBtn"),
-  usageWarning: document.querySelector("#usageWarning"),
   accountsTab: document.querySelector("#accountsTab"),
   usageTab: document.querySelector("#usageTab"),
   accountsPage: document.querySelector("#accountsPage"),
@@ -74,9 +66,6 @@ const els = {
   diagnosticsInfo: document.querySelector("#diagnosticsInfo"),
   recoveryInfo: document.querySelector("#recoveryInfo"),
   resetCreditsInfo: document.querySelector("#resetCreditsInfo"),
-  tokenBreakdown: document.querySelector("#tokenBreakdown"),
-  usageCoverage: document.querySelector("#usageCoverage"),
-  localUsageScope: document.querySelector("#localUsageScope"),
   displayNameInput: document.querySelector("#displayNameInput"),
   importBtn: document.querySelector("#importBtn"),
   loginAccountBtn: document.querySelector("#loginAccountBtn"),
@@ -107,8 +96,6 @@ const els = {
   autoResetOnWeeklyLimit: document.querySelector("#autoResetOnWeeklyLimit"),
   autoRecoveryStatus: document.querySelector("#autoRecoveryStatus"),
   statsRefreshBtn: document.querySelector("#statsRefreshBtn"),
-  scopeCurrentBtn: document.querySelector("#scopeCurrentBtn"),
-  scopeAllBtn: document.querySelector("#scopeAllBtn"),
   quotaModeHint: document.querySelector("#quotaModeHint"),
   sessionWindowTitle: document.querySelector("#sessionWindowTitle"),
   sessionPercent: document.querySelector("#sessionPercent"),
@@ -121,10 +108,6 @@ const els = {
   planType: document.querySelector("#planType"),
   quotaSource: document.querySelector("#quotaSource"),
   creditsInfo: document.querySelector("#creditsInfo"),
-  totalTokens: document.querySelector("#totalTokens"),
-  inputTokens: document.querySelector("#inputTokens"),
-  outputTokens: document.querySelector("#outputTokens"),
-  sessionCount: document.querySelector("#sessionCount"),
   allAccountsGrid: document.querySelector("#allAccountsGrid"),
   overviewPrivacyBtn: document.querySelector("#overviewPrivacyBtn"),
   overviewRefreshBtn: document.querySelector("#overviewRefreshBtn"),
@@ -223,9 +206,9 @@ async function withAction(element, busyText, task) {
 function startDashboardAutoRefresh() {
   if (!state.dashboardRefreshTimer) {
     state.dashboardRefreshTimer = window.setInterval(() => {
-      if (state.activePage !== "usage" || (!supportsLocalUsage() && document.hidden)) return;
+      if (state.activePage !== "usage" || document.hidden) return;
       loadDashboard(true, { busy: false }).catch((error) => showToast(error.message));
-    }, supportsLocalUsage() ? DASHBOARD_AUTO_REFRESH_MS : 60000);
+    }, api.platform === "darwin" ? 60000 : DASHBOARD_AUTO_REFRESH_MS);
   }
 }
 
@@ -258,27 +241,6 @@ function setActivePage(page) {
   } else if (isUsage) {
     loadDashboard(true, { busy: false }).catch((error) => showToast(error.message));
   }
-}
-
-function setUsageScope(scope) {
-  state.usageScope = scope;
-  const isCurrent = scope === "current";
-  els.scopeCurrentBtn.classList.toggle("active", isCurrent);
-  els.scopeAllBtn.classList.toggle("active", !isCurrent);
-  els.scopeCurrentBtn.setAttribute("aria-selected", String(isCurrent));
-  els.scopeAllBtn.setAttribute("aria-selected", String(!isCurrent));
-  els.scopeCurrentBtn.disabled = true;
-  els.scopeAllBtn.disabled = true;
-  // Show loading state immediately
-  els.totalTokens.textContent = "...";
-  els.inputTokens.textContent = "...";
-  els.outputTokens.textContent = "...";
-  els.sessionCount.textContent = "...";
-  state.dashboardLoaded = false;
-  loadDashboard(true, { busy: false }).catch((error) => showToast(error.message)).finally(() => {
-    els.scopeCurrentBtn.disabled = false;
-    els.scopeAllBtn.disabled = false;
-  });
 }
 
 const supportsRecovery = platform => ["darwin", "win32"].includes(platform);
@@ -360,10 +322,6 @@ function renderStatus(snapshot) {
     els.diagnosticsInfo.textContent = [
       `CodexAuth ${d.version} · Codex ${d.codexVersion ?? t("版本未知")}`,
       t("文件凭据：{0} · 账号同步：{1}", d.fileCredentials?t("正常"):t("需检查"), d.authSynchronized?t("一致"):t("待同步")),
-      ...(supportsLocalUsage() ? [
-        t("{0} 个本地日志 · {1} {2}", d.sessionFiles, d.logDatabase, d.dbReadable?t("可读"):t("暂不可读")),
-        t("日志更新：{0} · 用量统计来自本机", d.latestLogAt?formatDate(d.latestLogAt):t("未知")),
-      ] : []),
     ].join("\n");
     els.recoveryInfo.hidden=!d.recovery;
     if(d.recovery)els.recoveryInfo.textContent=t("已从加密快照恢复 {0} 个账号，{1} 个未恢复。原文件保留于 {2}", d.recovery.recovered, d.recovery.skipped, d.recovery.path);
@@ -657,42 +615,6 @@ function renderQuotaPanel(dashboard) {
   els.resetCreditsInfo.title=q.resetCreditsLabel(quota?.resetCredits);
 }
 
-function renderDashboard(dashboard) {
-  state.lastDashboard = dashboard;
-  state.dashboardLoaded = true;
-  // Local usage scope never clears or replaces the current account's quota.
-  if (state.usageScope !== "all") renderQuotaPanel(dashboard);
-
-  const usage = dashboard?.usage;
-  const tokenUsage = usage?.tokenUsage || {};
-  const exact=(n)=>usage?.available === false ? "--" : new Intl.NumberFormat(window.CodexI18n.locale()).format(Number(n??0));
-  els.localUsageScope.textContent = state.usageScope === "all"
-    ? t("本机全部日志用量（包含不同账号）")
-    : usage?.available === false ? t("尚无可归属的本次本地用量")
-      : t("最近切换后的本地用量 · 自 {0} 起", formatDate(dashboard?.scope?.since));
-  els.totalTokens.textContent = exact(tokenUsage.totalTokens);
-  els.inputTokens.textContent = exact(tokenUsage.inputTokens);
-  els.outputTokens.textContent = exact(tokenUsage.outputTokens);
-  els.tokenBreakdown.textContent=t("缓存输入 {0} · 推理输出 {1}（均为已包含的子项）", exact(tokenUsage.cachedInputTokens), exact(tokenUsage.reasoningOutputTokens));
-  const c=usage?.coverage??{};
-  els.usageWarning.hidden = !(usage?.available === false || usage?.failedFiles || c.invalidLines || c.boundaryIntervals || c.missingBaselines);
-  els.usageWarning.textContent = usage?.available === false ? t("暂无可归属的本次用量") : t("部分日志未计入，查看统计详情");
-  els.usageCoverage.textContent=[t("已扫描 {0}/{1} 个日志文件", usage?.scannedFiles??0, usage?.totalFiles??0),
-    t("重复事件去重 {0} 条", c.duplicates??0),
-    usage?.failedFiles?t("{0} 个文件暂不可读", usage.failedFiles):null,
-    c.invalidLines?t("{0} 行损坏或尚未写完", c.invalidLines):null,
-    c.counterResets?t("{0} 次计数回退已重新设定基准", c.counterResets):null,
-    (c.boundaryIntervals||c.missingBaselines)?t("存在缺失基准的区间，未推算用量"):null,
-  ].filter(Boolean).join(" · ");
-  els.sessionCount.textContent = usage?.available === false ? "--" : String(usage?.sessionsAnalyzed ?? 0);
-  if (usage?.totalFiles && usage.totalFiles > usage.scannedFiles) {
-    els.sessionCount.title = t("已读取当前统计范围内 {0} 个会话文件，本机共 {1} 个", usage.scannedFiles, usage.totalFiles);
-  } else {
-    els.sessionCount.title = "";
-  }
-  renderAllAccountsQuota();
-}
-
 function createAllAccountQuotaMeter(kind, quotaWindow) {
   const row = document.createElement("div");
   row.className = "all-account-meter-row";
@@ -858,13 +780,12 @@ function render(snapshot) {
   const languageChanged = window.CodexI18n.setLanguage(snapshot?.settings?.language);
   renderAccountLogin(snapshot.accountLogin);
   state.snapshot = snapshot;
-  document.documentElement.classList.toggle("mac-platform", !supportsLocalUsage());
+  document.documentElement.classList.toggle("mac-platform", (snapshot.platform || api.platform) === "darwin");
   renderSettings(snapshot);
   renderStatus(snapshot);
   renderAccounts(snapshot);
   if (languageChanged) {
     const quotaDashboard = state.quotaDashboard;
-    if (state.lastDashboard) renderDashboard(state.lastDashboard);
     if (quotaDashboard) renderQuotaPanel(quotaDashboard);
     renderOverviewPrivacy();
   }
@@ -895,52 +816,19 @@ async function readQuota(silent = true) {
     state.quotaLoading = false;
     if (state.quotaRefreshQueued) {
       state.quotaRefreshQueued = false;
-      window.setTimeout(() => readQuota(true), 0);
+      window.setTimeout(() => readQuota(false).catch(error => showToast(error.message)), 0);
     }
   }
-}
-
-function readDashboard(silent) {
-  if (state.dashboardPromise) return state.dashboardPromise;
-  state.dashboardLoading = true;
-  state.dashboardPromise = Promise.resolve().then(async () => {
-    for (;;) {
-      const scope = state.usageScope;
-      let dashboard;
-      try {
-        dashboard = scope === "all"
-          ? { quota: null, usage: await api.getAllUsage(), scope: null }
-          : await api.getDashboard();
-      } catch (error) {
-        if (scope !== state.usageScope) continue;
-        throw error;
-      }
-      // A slow response must not overwrite a newly selected statistics scope.
-      if (scope !== state.usageScope) continue;
-      renderDashboard(dashboard);
-      if (!silent) showToast(t("已刷新"));
-      break;
-    }
-  }).finally(() => {
-    state.dashboardLoading = false;
-    state.dashboardPromise = null;
-  });
-  return state.dashboardPromise;
 }
 
 async function loadDashboard(silent = false, options = {}) {
-  if (!supportsLocalUsage()) {
-    await readQuota(silent);
-    state.dashboardLoaded = true;
-    await renderAllAccountsQuota();
-    return;
-  }
   const read = async () => {
-    const requests = [readDashboard(silent)];
-    if (state.usageScope === "all") requests.push(readQuota(true));
-    const results = await Promise.allSettled(requests);
-    if (results[0].status === "rejected") throw results[0].reason;
-    if (results[1]?.status === "rejected") showToast(t("额度刷新失败，本地用量已更新"));
+    try {
+      await readQuota(silent);
+    } finally {
+      await renderAllAccountsQuota();
+    }
+    state.dashboardLoaded = true;
   };
   if (options.busy === false) {
     await read();
@@ -1181,8 +1069,6 @@ function wireEvents() {
   els.refreshBtn.addEventListener("click", () => refresh(false).catch((error) => showToast(error.message)));
   els.widgetBtn.addEventListener("click", () => api.showWidget().catch((error) => showToast(error.message)));
   els.statsRefreshBtn.addEventListener("click", () => loadDashboard(false).catch((error) => showToast(error.message)));
-  els.scopeCurrentBtn.addEventListener("click", () => setUsageScope("current"));
-  els.scopeAllBtn.addEventListener("click", () => setUsageScope("all"));
   els.overviewPrivacyBtn.addEventListener("click", toggleOverviewPrivacy);
   els.overviewRefreshBtn.addEventListener("click", refreshAllAccountsQuota);
   renderOverviewPrivacy();

@@ -242,7 +242,7 @@ async function run() {
     await evaluate("panelFixture.calls = []");
     await click('#usageTab');
     assert.equal(await evaluate("document.querySelector('#usagePage').classList.contains('active')"), true);
-    assert.equal(await evaluate("document.querySelector('.local-usage-section').checkVisibility()"), false);
+    assert.equal(await evaluate("!!document.querySelector('.local-usage-section')"), false);
     assert.equal(await evaluate("document.querySelector('#sessionPercent').textContent"), "剩余 80%");
     assert.equal(await evaluate("document.querySelector('#allAccountsSection').checkVisibility()"), true);
     assert.equal(await evaluate("panelFixture.calls.some(c => ['dashboard','local-usage'].includes(c[0]))"), false);
@@ -253,10 +253,8 @@ async function run() {
 
     await click('#usageTab');
     assert.equal(await evaluate("document.querySelector('#sessionPercent').textContent"), "剩余 80%");
-    await click('#scopeAllBtn');
-    assert.equal(await evaluate("document.querySelector('#totalTokens').textContent"), "9,999");
-    assert.equal(await evaluate("document.querySelector('#sessionPercent').textContent"), "剩余 80%", "local scope preserves account quota");
-    assert.match(await evaluate("document.querySelector('#localUsageScope').textContent"), /包含不同账号/);
+    assert.equal(await evaluate("!!document.querySelector('#totalTokens')"), false);
+    assert.equal(await evaluate("panelFixture.calls.some(c => c[0] === 'local-usage')"), false);
     await capture('usage');
     await click('#settingsBtn');
     await click('input[name="language"][value="en"]');
@@ -266,7 +264,6 @@ async function run() {
     assert.equal(await evaluate("document.querySelector('label[for=autoSwitchCountdownSeconds]').textContent"), "Switch countdown");
     assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').value"), "30", "language changes preserve duration");
     assert.equal(await evaluate("document.querySelector('#sessionPercent').textContent"), "Remaining 80%", "language switch preserves known quota");
-    assert.equal(await evaluate("document.querySelector('#totalTokens').textContent"), "9,999", "language switch preserves local usage");
     assert.equal(await evaluate("document.querySelector('#appVersion').textContent"), `v${require('../package.json').version}`);
     assert.equal(await evaluate("document.querySelector('[data-account-id=backup] .account-name').textContent"), "备用工作账号", "user-provided names are not translated");
     assert.match(await evaluate("document.querySelector('#autoRecoverySummary').textContent"), /^Auto-switch:/);
@@ -326,11 +323,8 @@ async function run() {
     await click('[data-close-dialog="settingsDialog"]');
     await click('#usageTab');
     await evaluate("panelFixture.failQuota = true; panelFixture.allTotalTokens = 5432"); await click('#statsRefreshBtn');
-    assert.equal(await evaluate("document.querySelector('#totalTokens').textContent"), "5,432", "quota failure must not block local usage");
     assert.equal(await evaluate("document.querySelector('#sessionPercent').textContent"), "剩余 80%", "quota failure preserves last known quota");
     await evaluate("panelFixture.failQuota = false");
-    await evaluate("panelFixture.usage.coverage = {invalidLines: 1}"); await click('#statsRefreshBtn');
-    assert.equal(await evaluate("document.querySelector('#usageWarning').hidden"), false);
     await click('#accountsTab');
     await evaluate("panelFixture.snapshot.accounts = []; panelFixture.notify({scope: 'accounts'})"); await settle();
     assert.match(await evaluate("document.querySelector('.empty-state').textContent"), /添加账号/);

@@ -30,9 +30,9 @@ async function run() {
   context.walkSessionFiles = unexpected;
   context.trayIcon();
   assert.equal(template, true, "menu bar uses native adaptive template rendering");
-  for (const name of ["startLocalLogWatcher", "startSessionsWatcher", "startSessionsPolling", "startSubscriptionPolling", "scheduleLocalLogRefresh", "startAutoRecovery"]) await context[name]();
+  for (const name of ["startLocalLogWatcher", "startSessionsWatcher", "startSubscriptionPolling", "scheduleLocalLogRefresh", "startAutoRecovery"]) await context[name]();
   const diagnostics = await context.localDiagnostics({ accounts: [] }, null);
-  assert.equal(diagnostics.sessionFiles, 0);
+  assert.equal(diagnostics.mode, "quota-snapshots");
   const identity = { userId: "account", subject: "user", planType: "plus" };
   let scope = { hasCurrentAuth: true, accountId: "account", account: identity, accountPlanType: "plus", since: "2026-11-15T00:00:00Z" };
   const quota = { source: "local", checkedAt: "2026-11-15T01:00:00Z", planType: "plus", session: { usedPercent: 20 }, weekly: { usedPercent: 40 } };
@@ -52,7 +52,6 @@ async function run() {
   context.readIndex = async () => ({ activeAccountId: "account", accounts: [{ id: "account", identity, quotaSnapshot: quota }] });
   context.readCurrentAuth = async () => ({ identity });
   assert.equal((await context.getAllAccountsQuotaSummary()).accounts.length, 1);
-  assert.equal((await context.readLocalUsage()).available, false);
   context.broadcastStateChanged = () => {};
   assert.equal((await context.checkAccountQuota("account")).refreshed, true);
   context.getOnlineAccounts = () => ({ check: async id => { assert.equal(id, "standby"); onlineReads++; return { quota, available: true }; } });
@@ -71,6 +70,46 @@ async function run() {
   assert.throws(() => context.createWidgetWindow(), /menu bar/);
   context.registerIpc();
   assert.equal((await handlers.get("dashboard:all-usage")()).available, false);
+
+  // No renderer or menu panel is opened by the background reader.
+  let ticks = 0, interval, finishRead;
+  context.getQuota = async options => {
+    assert.equal(options.force, true);
+    ticks++;
+    await new Promise(resolve => { finishRead = resolve; });
+  };
+  context.setInterval = (fn, delay) => {
+    assert.equal(delay, 60000);
+    interval = fn;
+    return { unref() {} };
+  };
+  await context.startSessionsPolling();
+  await context.startSessionsPolling();
+  await interval();
+  assert.equal(ticks, 1, "slow reads cannot overlap");
+  finishRead();
+  await new Promise(resolve => setImmediate(resolve));
+  const nextRead = interval();
+  assert.equal(ticks, 2);
+  finishRead();
+  await nextRead;
+
+  const { remainingQuota, createQuotaRings } = require("../src/mac-tray-quota");
+  assert.equal(remainingQuota({ usedPercent: 0 }), 100);
+  assert.equal(remainingQuota({ usedPercent: 100 }), 0);
+  assert.equal(remainingQuota({ usedPercent: null }), null);
+  assert.equal(remainingQuota({ usedPercent: 12, resetsAt: 1 }), null);
+  const ring = (outer, inner) => {
+    let pixels;
+    createQuotaRings({ createFromBitmap(buffer, options) {
+      assert.equal(options.width / options.scaleFactor, 18);
+      pixels = buffer;
+      return { setTemplateImage: flag => assert.equal(flag, true) };
+    } }, outer, inner);
+    return pixels;
+  };
+  assert.notDeepEqual(ring(0, 100), ring(100, 0));
+  assert.notDeepEqual(ring(0, null), ring(null, null), "unknown and exhausted are distinct");
 
   let anchor = { x: 980, y: 0, width: 24, height: 24 };
   let point = { x: 200, y: 200 };
@@ -128,6 +167,6 @@ async function run() {
   const secondary = panelBounds({ x: -1300, y: -500, width: 24, height: 24 }, { x: -1440, y: -476, width: 1440, height: 876 });
   assert.ok(secondary.x >= -1440 && secondary.x + secondary.width <= 0);
   assert.ok(secondary.y >= -476);
-  console.log("macOS switcher passed: quota display/refresh/cache, bounded fallback, no token statistics or idle polling, template icon and anchored menu panel.");
+  console.log("macOS switcher passed: quota display/refresh/cache, bounded fallback, background quota refresh and template rings, template icon and anchored menu panel.");
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

@@ -3,7 +3,6 @@ name: Release
 on:
   push:
     tags:
-      - "macos-v*"
       - "[0-9]*"
 
 permissions:
@@ -11,30 +10,20 @@ permissions:
 
 jobs:
   release-config:
-    name: Select release platforms
+    name: Verify release tag on main
     runs-on: ubuntu-latest
-    outputs:
-      windows: ${{ steps.platforms.outputs.windows }}
-      macos: ${{ steps.platforms.outputs.macos }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - id: platforms
-        shell: bash
+      - shell: bash
         run: |
-          node <<'NODE'
-          const fs = require('node:fs');
-          const match = /^(macos-v)?(\d+\.\d+\.\d+)$/.exec(process.env.GITHUB_REF_NAME);
-          if (!match || match[2] !== require('./package.json').version) throw new Error('Tag and package version must match');
-          const platform = match[1] ? 'macos' : 'windows';
-          require('node:child_process').execFileSync('git', ['merge-base', '--is-ancestor', 'HEAD', 'origin/' + platform]);
-          fs.appendFileSync(process.env.GITHUB_OUTPUT, `windows=${platform === 'windows'}\nmacos=${platform === 'macos'}\n`);
-          NODE
+          node -e "const v = process.env.GITHUB_REF_NAME; if (!/^\d+\.\d+\.\d+$/.test(v) || v !== require('./package.json').version) process.exit(1)"
+          git merge-base --is-ancestor HEAD origin/main
+          test -f "docs/releases/$GITHUB_REF_NAME.md"
 
   build-windows:
     needs: release-config
-    if: needs.release-config.outputs.windows == 'true'
     name: Build Windows installer
     runs-on: windows-latest
 
@@ -71,7 +60,6 @@ jobs:
 
   build-macos:
     needs: release-config
-    if: needs.release-config.outputs.macos == 'true'
     name: Build macOS installers
     runs-on: macos-latest
 
@@ -134,11 +122,7 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    if: always() && needs.release-config.result == 'success' && (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped') && (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped')
-    needs:
-      - release-config
-      - build-windows
-      - build-macos
+    needs: [build-windows, build-macos]
     runs-on: ubuntu-latest
 
     steps:
@@ -150,12 +134,23 @@ jobs:
         with:
           path: release-assets
           pattern: '*-installer*'
-          merge-multiple: true
 
-      - name: Publish GitHub Release
+      - name: Publish macOS update
         uses: softprops/action-gh-release@v2
         with:
-          name: CodexAuth Switch · ${{ needs.release-config.outputs.windows == 'true' && 'Windows' || 'macOS' }} · ${{ github.ref_name }}
-          make_latest: ${{ needs.release-config.outputs.windows }}
+          tag_name: macos-v${{ github.ref_name }}
+          target_commitish: ${{ github.sha }}
+          name: CodexAuth Switch · macOS · ${{ github.ref_name }}
+          make_latest: false
+          fail_on_unmatched_files: true
           body_path: docs/releases/${{ github.ref_name }}.md
-          files: release-assets/**
+          files: release-assets/macos-installers/*
+
+      - name: Publish Windows update
+        uses: softprops/action-gh-release@v2
+        with:
+          name: CodexAuth Switch · Windows · ${{ github.ref_name }}
+          make_latest: true
+          fail_on_unmatched_files: true
+          body_path: docs/releases/${{ github.ref_name }}.md
+          files: release-assets/windows-installer/*

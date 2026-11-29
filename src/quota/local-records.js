@@ -90,7 +90,7 @@ function createRecordState(previous) {
     result: { id:null, forkedFrom:null, cwd:null, startedAt:null, model:null, segments:[], events:[], resets:[], invalidLines:0, counterResets:0, missingBaselines:0 } };
 }
 
-function consumeRecordLine(state, file, line) {
+function consumeRecordLine(state, file, line, quotaOnly) {
   const result = state.result;
   if (!line.trim()) return;
   let entry;
@@ -114,6 +114,17 @@ function consumeRecordLine(state, file, line) {
   if (entry.type !== "event_msg" || p?.type !== "token_count") return;
   const timestamp = entry.timestamp, ms = Date.parse(timestamp);
   if (!Number.isFinite(ms)) return;
+  const rates = bucketsFromRecord(p);
+  for (const raw of rates) {
+    const reset = normalizeResetCredits(raw.rateLimitResetCredits ?? raw.rate_limit_reset_credits, timestamp);
+    if (reset) result.resets.push(reset);
+  }
+  const reset = normalizeResetCredits(p.rateLimitResetCredits ?? p.rate_limit_reset_credits, timestamp);
+  if (reset) result.resets.push(reset);
+  if (quotaOnly) {
+    if (rates.length) result.events.push({ timestamp, ms, rates });
+    return;
+  }
   const rawUsage = p.info?.total_token_usage ?? p.info?.totalTokenUsage;
   const usage = rawUsage ? normalizeTokenUsage(rawUsage) : null;
   const eventModel = p.model ?? state.model;
@@ -136,13 +147,6 @@ function consumeRecordLine(state, file, line) {
   const eventKey = crypto.createHash("sha256").update(JSON.stringify([timestamp, state.turnId, usage])).digest("hex");
   if (delta && tokenUsageTotal(delta) > 0) result.segments.push({ timestamp, ms, model:eventModel, cwd:result.cwd,
     serviceTier:eventTier, tokenUsage:delta, key:eventKey, first:boundary, startedAt:result.startedAt });
-  const rates = bucketsFromRecord(p);
-  for (const raw of rates) {
-    const reset = normalizeResetCredits(raw.rateLimitResetCredits ?? raw.rate_limit_reset_credits, timestamp);
-    if (reset) result.resets.push(reset);
-  }
-  const reset = normalizeResetCredits(p.rateLimitResetCredits ?? p.rate_limit_reset_credits, timestamp);
-  if (reset) result.resets.push(reset);
   result.events.push({ timestamp, ms, model:eventModel, serviceTier:eventTier, tokenUsage:usage, delta,
     intervalStartMs, firstUsage, missingBaseline, counterReset, turnId: state.turnId,
     sessionId:result.id ?? file.path, key:eventKey, rates });
@@ -152,7 +156,7 @@ function recordValue(state, file) {
   return { ...state.result, model:state.model, id:state.result.id ?? file.path };
 }
 
-async function parseRecordFile(file) {
+async function parseRecordFile(file, quotaOnly = false) {
   const state = createRecordState();
   const source = fs.createReadStream(file.path);
   let input = source;
@@ -164,7 +168,7 @@ async function parseRecordFile(file) {
   if(input!==source)source.on("error",(error)=>input.destroy(error));
   const lines = readline.createInterface({ input, crlfDelay:Infinity });
   try {
-    for await (const line of lines) consumeRecordLine(state, file, line);
+    for await (const line of lines) consumeRecordLine(state, file, line, quotaOnly);
   } finally { lines.close(); input.destroy(); source.destroy(); }
   return recordValue(state, file);
 }
@@ -175,12 +179,12 @@ async function fingerprintRange(handle, start, length) {
   return { start, length, hash:crypto.createHash("sha256").update(buffer.subarray(0, bytesRead)).digest("hex") };
 }
 
-async function readRecordUpdate(file, hit, onRead) {
+async function readRecordUpdate(file, hit, onRead, quotaOnly) {
   const handle = await fs.promises.open(file.path, "r");
   try {
     const stat = await handle.stat(), signature = `${stat.size}:${stat.mtimeMs}`;
     if (hit?.signature === signature && hit.stat.ino === stat.ino && hit.stat.birthtimeMs === stat.birthtimeMs) return hit;
-    if (/\.(gz|zst)$/.test(file.path)) return { signature, stat, value:await parseRecordFile(file) };
+    if (/\.(gz|zst)$/.test(file.path)) return { signature, stat, value:await parseRecordFile(file, quotaOnly) };
     let append = !!hit?.state && stat.size > hit.stat.size && stat.ino === hit.stat.ino
       && stat.dev === hit.stat.dev && stat.birthtimeMs === hit.stat.birthtimeMs;
     if (append) {
@@ -199,7 +203,7 @@ async function readRecordUpdate(file, hit, onRead) {
         while ((newline = chunk.indexOf(10, cursor)) !== -1) {
           const part = chunk.subarray(cursor, newline);
           const line = parts.length ? Buffer.concat([...parts, part]) : part;
-          consumeRecordLine(state, file, line.toString("utf8"));
+          consumeRecordLine(state, file, line.toString("utf8"), quotaOnly);
           offset += pendingBytes + part.length + 1;
           parts = []; pendingBytes = 0; cursor = newline + 1;
         }
@@ -211,7 +215,7 @@ async function readRecordUpdate(file, hit, onRead) {
     let value = recordValue(state, file);
     if (pendingBytes) {
       const preview = createRecordState(state);
-      consumeRecordLine(preview, file, Buffer.concat(parts).toString("utf8"));
+      consumeRecordLine(preview, file, Buffer.concat(parts).toString("utf8"), quotaOnly);
       value = recordValue(preview, file);
     }
     const headLength = Math.min(stat.size, 4096), tailStart = Math.max(0, offset - 4096);
@@ -221,14 +225,14 @@ async function readRecordUpdate(file, hit, onRead) {
   } finally { await handle.close(); }
 }
 
-function createRecordCache({ onRead, maxEntries = 512 } = {}) {
+function createRecordCache({ onRead, maxEntries = 512, quotaOnly = false } = {}) {
   const cache = new Map(), pending = new Map();
   return async function read(file) {
     if (pending.has(file.path)) { await pending.get(file.path); return read(file); }
     const signature = `${file.size}:${file.mtimeMs}`;
     const hit = cache.get(file.path);
     if (hit?.signature === signature) return hit.value;
-    const job = readRecordUpdate(file, hit, onRead).then((next) => {
+    const job = readRecordUpdate(file, hit, onRead, quotaOnly).then((next) => {
       cache.delete(file.path); cache.set(file.path, next);
       if (cache.size > maxEntries) cache.delete(cache.keys().next().value);
       return next.value;

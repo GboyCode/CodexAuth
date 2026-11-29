@@ -29,8 +29,8 @@
             <button id="accountsTab" class="page-tab active" type="button" role="tab" aria-selected="true" data-i18n="账号">
               账号
             </button>
-            <button id="usageTab" class="page-tab" type="button" role="tab" aria-selected="false" data-i18n="用量">
-              用量
+            <button id="usageTab" class="page-tab" type="button" role="tab" aria-selected="false" data-i18n="额度">
+              额度
             </button>
           </div>
           <button id="refreshBtn" class="icon-btn" title="刷新" data-i18n-title="刷新" aria-label="刷新" data-i18n-aria-label="刷新">↻</button>
@@ -102,44 +102,6 @@
               <p id="resetCreditsInfo" class="muted" data-i18n="重置 --">重置 --</p>
             </article>
           </div>
-
-          <section data-local-usage class="local-usage-section" aria-labelledby="localUsageTitle">
-          <div class="section-head">
-            <h2 id="localUsageTitle" data-i18n="本地用量">本地用量</h2>
-            <div class="section-head-actions">
-              <div class="scope-tabs" role="tablist" aria-label="本地用量范围" data-i18n-aria-label="本地用量范围">
-                <button id="scopeCurrentBtn" class="scope-tab active" type="button" role="tab" aria-selected="true" data-i18n="本次使用">本次使用</button>
-                <button id="scopeAllBtn" class="scope-tab" type="button" role="tab" aria-selected="false" data-i18n="本机全部">本机全部</button>
-              </div>
-            </div>
-          </div>
-          <p id="localUsageScope" class="usage-note" data-i18n="最近切换后的本地用量">最近切换后的本地用量</p>
-          <div class="usage-grid">
-            <article class="metric-card">
-              <span data-i18n="本地总用量">本地总用量</span>
-              <strong id="totalTokens">--</strong>
-            </article>
-            <article class="metric-card">
-              <span data-i18n="输入用量">输入用量</span>
-              <strong id="inputTokens">--</strong>
-            </article>
-            <article class="metric-card">
-              <span data-i18n="输出用量">输出用量</span>
-              <strong id="outputTokens">--</strong>
-            </article>
-            <article class="metric-card">
-              <span data-i18n="会话数">会话数</span>
-              <strong id="sessionCount">--</strong>
-            </article>
-          </div>
-          <p id="usageWarning" class="inline-notice" role="status" hidden></p>
-          <details class="local-diagnostics usage-details">
-            <summary data-i18n="统计详情">统计详情</summary>
-            <p id="tokenBreakdown" class="usage-note"></p>
-            <p id="usageCoverage" class="usage-note"></p>
-            <p class="usage-note" data-i18n="本地日志统计不等于官方账号累计。缓存输入和推理输出已包含在各自总数中。">本地日志统计不等于官方账号累计。缓存输入和推理输出已包含在各自总数中。</p>
-          </details>
-          </section>
 
           <section class="all-accounts-section" id="allAccountsSection">
             <div class="all-accounts-heading">
@@ -249,7 +211,7 @@
         <details data-windows-only class="local-diagnostics settings-section">
           <summary data-i18n="数据说明">数据说明</summary>
           <p id="quotaModeHint" class="small-copy" data-i18n="当前账号读取在线额度与本地日志；备用账号仅在手动刷新或自动切换前查询。">当前账号读取在线额度与本地日志；备用账号仅在手动刷新或自动切换前查询。</p>
-          <p class="small-copy" data-i18n="缓存与预估均标注来源和时间。重置后需刷新确认额度。本地用量仅统计本机，不代表账号总用量。">缓存与预估均标注来源和时间。重置后需刷新确认额度。本地用量仅统计本机，不代表账号总用量。</p>
+
         </details>
         <section class="app-about settings-section" aria-label="关于" data-i18n-aria-label="关于">
           <div class="about-heading"><h3 data-i18n="关于 CodexAuth">关于 CodexAuth</h3><span id="appVersion" class="about-version" data-i18n="版本…">版本…</span></div>

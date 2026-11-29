@@ -151,10 +151,10 @@ function desktopPid(output, bundle) {
     processes.set(Number(m[1]), { parent: Number(m[2]), exe: m[3] });
   }
   const apps = [...processes].filter(([, p]) => /\/(?:ChatGPT|Codex)$/.test(p.exe));
-  if (apps.length !== 1 || apps[0][1].exe !== path.join(bundle, "Contents", "MacOS", path.basename(bundle, ".app"))) throw busyError();
+  if (apps.length !== 1 || apps[0][1].exe !== path.posix.join(bundle, "Contents", "MacOS", path.posix.basename(bundle, ".app"))) throw busyError();
   const [pid] = apps[0];
   for (const [id, p] of processes) {
-    if (path.basename(p.exe) !== "codex") continue;
+    if (path.posix.basename(p.exe) !== "codex") continue;
     let parent = id;
     const seen = new Set();
     while (parent && parent !== pid && !seen.has(parent)) {

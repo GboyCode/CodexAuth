@@ -1,5 +1,8 @@
 (function (root) {
   const messages = {
+    "额度": "Quota",
+    "{0} · 剩余 {1} / 已用 {2}": "{0} · {1} remaining / {2} used",
+    "快照时间：{0}": "Snapshot: {0}",
     "秒后切换账号": "seconds until account switch",
     "切换到 {0} 并打开原对话": "Switch to {0} and open the original chat",
     "已切换账号并打开已完成的原对话。": "Switched accounts and opened the completed chat.",

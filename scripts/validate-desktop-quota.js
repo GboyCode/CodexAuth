@@ -183,8 +183,8 @@ async function validateIntegration() {
   const resolved = await sandbox.resolveQuotaWithMode(scope, []);
   assert.equal(resolved.session.usedPercent, 100, "desktop replaces the stuck 67% remaining snapshot");
   assert.equal(resolved.weekly.usedPercent, 16);
-  assert.equal(resolved.estimate.available, false, "do not estimate without matching official samples");
-  assert.equal(account.officialQuotaCalibration.latestAt, NOW, "persist the official observation for future correction");
+  assert.equal(resolved.session.estimatedUsedPercent, undefined);
+  assert.equal(account.officialQuotaCalibration, undefined, "reading quota must not start token calibration");
   assert.equal(account.quotaSnapshot.session.usedPercent, 100);
   assert.equal(account.quotaSnapshot.resetCredits.availableCount, 0);
   assert.equal(await sandbox.saveAccountQuotaSnapshot(scope.accountId, old, scope.since), false, "in-flight older log cannot roll back native snapshot");
@@ -215,37 +215,12 @@ async function validateIntegration() {
   await sandbox.readRecoveryUsage({ readUsage: async () => usage(25) }, "old-thread");
   assert.equal(account.quotaSnapshot.session.usedPercent, 100, "a recovery response crossing a switch cannot overwrite the snapshot");
 
-  // Exercise persisted official learning through the actual display pipeline.
-  account.quotaSnapshot = null; account.officialQuotaCalibration = null;
-  const record = { startedAt: stamp(), events: [] };
-  sandbox.readLocalRecords = async () => [record];
-  const addUsage = (ms, units) => record.events.push({ ms, key: `fixture-${ms}`, model: "model-a", serviceTier: "default",
-    rates: [{ limit_id: "codex" }], tokenUsage: { totalTokens: units },
-    delta: { totalTokens: units, inputTokens: units * 0.8, outputTokens: units * 0.2, cachedInputTokens: 0 }, intervalStartMs: ms - 5000 });
-  for (let i = 0; i <= 3; i++) {
-    clock = NOW + i * 30000;
-    if (i) addUsage(clock - 5000, 2000);
-    native = quotaFromDesktopUsage(usage(20 + i * 2), scope, stamp(i * 30000));
-    await sandbox.resolveQuotaWithMode(scope, []);
-  }
-  clock += 10000; addUsage(clock - 5000, 1000);
-  const interim = await sandbox.resolveQuotaWithMode(scope, []);
-  assert.equal(interim.session.usedPercent, 26);
-  assert.equal(interim.session.estimatedUsedPercent, 27);
-  assert.equal(interim.estimate.confidence, "official-calibrated");
-  assert.equal(account.quotaSnapshot.session.estimatedUsedPercent, 27, "account cards share the calibrated display");
-  record.events.at(-1).intervalStartMs = NOW + 85000;
-  const crossed = await sandbox.resolveQuotaWithMode(scope, []);
-  assert.equal(crossed.session.estimatedUsedPercent, undefined, "a delta crossing the official reading cannot inflate account cards");
-  assert.equal(crossed.session.usedPercent, 26);
-  clock += 20000; native = quotaFromDesktopUsage(usage(29), scope, stamp(clock - NOW));
-  const correction = await sandbox.resolveQuotaWithMode(scope, []);
-  assert.equal(correction.session.usedPercent, 29);
-  assert.equal(correction.session.estimatedUsedPercent, undefined, "the next official value corrects the rendered forecast");
-  account.lastSwitchedAt = stamp(clock - NOW);
-  const unchanged = JSON.stringify(account.officialQuotaCalibration);
-  assert.equal(await sandbox.recordOfficialCalibration(scope, native, [record]), null);
-  assert.equal(JSON.stringify(account.officialQuotaCalibration), unchanged, "old-account work cannot mutate calibration after switching");
+  const oldSnapshot = { ...account.quotaSnapshot, estimate: { algorithm: "legacy" },
+    session: { usedPercent: 50, estimatedUsedPercent: 60, estimatedRemainingPercent: 40, estimatedDeltaPercent: 10 } };
+  const migrated = sandbox.normalizePublicQuotaSnapshot(oldSnapshot);
+  assert.equal(migrated.session.usedPercent, 50);
+  assert.equal(migrated.session.estimatedUsedPercent, undefined);
+  assert.equal(migrated.estimate, undefined);
 }
 
 (async () => {
