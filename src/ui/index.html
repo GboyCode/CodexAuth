@@ -49,7 +49,7 @@
         </section>
         <p id="recoveryNotice" class="inline-notice" role="status" hidden></p>
         <section class="account-toolbar">
-          <h2><span data-i18n="已保存账号">已保存账号</span> <span id="accountCount" class="count-label">0</span></h2>
+          <h2><span id="savedAccountsTitle" data-i18n="已保存账号">已保存账号</span> <span id="accountCount" class="count-label">0</span></h2>
           <div class="toolbar-actions">
             <button id="addAccountBtn" class="primary-btn" aria-haspopup="dialog" data-i18n="添加账号">添加账号</button>
             <button class="ghost-btn" popovertarget="transferMenu" data-i18n="更多">更多</button>
@@ -61,7 +61,7 @@
           <button id="cancelAccountLoginBtn" class="ghost-btn" type="button" hidden data-i18n="取消登录">取消登录</button>
         </section>
         <p id="switchEffect" class="action-hint" data-i18n="切换账号将重启 Codex">切换账号将重启 Codex</p>
-        <div class="account-list" id="accountList"></div>
+        <div class="account-list scrolling-cards" id="accountList" role="region" aria-labelledby="savedAccountsTitle" tabindex="0"></div>
       </section>
 
       <section id="usagePage" class="page">
@@ -71,7 +71,7 @@
               <h2 data-i18n="当前账号额度">当前账号额度</h2>
             </div>
             <div class="section-head-actions">
-              <button id="statsRefreshBtn" class="ghost-btn" data-i18n="刷新">刷新</button>
+              <button id="statsRefreshBtn" class="ghost-btn quota-refresh" data-i18n="刷新">刷新</button>
             </div>
           </div>
 
@@ -105,15 +105,15 @@
 
           <section class="all-accounts-section" id="allAccountsSection">
             <div class="all-accounts-heading">
-              <p class="usage-title" data-i18n="全部账号额度总览">全部账号额度总览</p>
+              <p id="overviewTitle" class="usage-title" data-i18n="全部账号额度总览">全部账号额度总览</p>
               <button id="overviewPrivacyBtn" class="privacy-toggle" type="button" aria-label="隐藏邮箱" data-i18n-aria-label="隐藏邮箱" aria-pressed="false" title="隐藏邮箱" data-i18n-title="隐藏邮箱">
                 <svg class="eye-open" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
                 <svg class="eye-closed" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 3 18 18M10.6 5.1A12 12 0 0 1 12 5c6.5 0 10 7 10 7a20 20 0 0 1-3.1 4M6.2 6.2A21 21 0 0 0 2 12s3.5 7 10 7a12 12 0 0 0 5.1-1.2M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>
               </button>
-              <button id="overviewRefreshBtn" class="ghost-btn overview-refresh" type="button" data-i18n="刷新全部">刷新全部</button>
+              <button id="overviewRefreshBtn" class="ghost-btn quota-refresh overview-refresh" type="button" data-i18n="刷新">刷新</button>
             </div>
             <p id="overviewRefreshStatus" class="overview-refresh-status" role="status" hidden></p>
-            <div class="all-accounts-grid" id="allAccountsGrid"></div>
+            <div class="all-accounts-grid scrolling-cards" id="allAccountsGrid" role="region" aria-labelledby="overviewTitle" tabindex="0"></div>
           </section>
         </section>
       </section>

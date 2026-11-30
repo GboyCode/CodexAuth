@@ -146,7 +146,7 @@ async function validateOverviewRefresh() {
   assert.equal(paints, 4, "each completed account updates the overview");
   assert.match(status.textContent, /已刷新 2\/4 个账号 · 2 个失败/);
   assert.equal(button.disabled, false); assert.equal(button["aria-busy"], undefined);
-  assert.equal(button.textContent, "刷新全部");
+  assert.equal(button.textContent, "刷新");
   assert.match(sandbox.overviewQuotaFailure({ id: "reauth" }), /重新登录/);
   assert.equal(sandbox.overviewQuotaFailure({ id: "reauth", quotaSnapshot: { checkedAt: new Date(Date.now() + 1000).toISOString() } }), null,
     "a newer successful background update clears the batch failure display");

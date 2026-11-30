@@ -350,6 +350,47 @@ async function run() {
       }`);
     await win.loadFile(path.resolve(__dirname, "../src/ui/index.html"));
     await settle();
+    win.setContentSize(860, 620);
+    await evaluate("panelFixture.originalAccounts = panelFixture.snapshot.accounts;");
+    const showAccounts = async (count) => {
+      await evaluate(`panelFixture.snapshot.accounts = Array.from({length: ${count}}, (_, i) => ({
+        ...panelFixture.originalAccounts[i % panelFixture.originalAccounts.length], id: 'layout-' + i, isActive: i === 0,
+      })); panelFixture.notify({ scope: 'accounts' });`);
+      await settle();
+    };
+    for (const [tab, list, summary] of [
+      ['#accountsTab', '#accountList', '.current-account-bar'],
+      ['#usageTab', '#allAccountsGrid', '.quota-grid'],
+    ]) {
+      await click(tab);
+      await evaluate("Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => {})))");
+      const layout = () => evaluate(`(() => {
+        const list = document.querySelector('${list}');
+        return {
+          topbarY: document.querySelector('.topbar').getBoundingClientRect().top,
+          summaryY: document.querySelector('${summary}').getBoundingClientRect().top,
+          pageOverflow: document.documentElement.scrollHeight - innerHeight,
+          height: list.clientHeight, contentHeight: list.scrollHeight, scrollTop: list.scrollTop,
+        };
+      })()`);
+      await showAccounts(3);
+      const short = await layout();
+      assert.equal(short.height, short.contentHeight, `${tab}: three accounts fit naturally`);
+      await showAccounts(24);
+      const before = await layout();
+      assert.ok(before.height > short.height && before.height < before.contentHeight, `${tab}: many accounts fill the available height and scroll`);
+      if (tab === '#accountsTab') await click('[data-account-id=layout-0] .account-more');
+      await evaluate(`document.querySelector('${list}').scrollTop = document.querySelector('${list}').scrollHeight`);
+      await settle();
+      const after = await layout();
+      assert.ok(after.scrollTop > 0, `${tab}: can reach the last row`);
+      assert.equal(after.pageOverflow, 0, `${tab}: the document does not scroll`);
+      assert.equal(after.topbarY, before.topbarY, `${tab}: tabs stay in place`);
+      assert.equal(after.summaryY, before.summaryY, `${tab}: summary stays in place`);
+      assert.equal(await evaluate("document.querySelector('#accountMenu').matches(':popover-open')"), false);
+    }
+    await evaluate("panelFixture.snapshot.accounts = panelFixture.originalAccounts; panelFixture.notify({ scope: 'accounts' });");
+    await click('#accountsTab');
     await click("#autoRecoverySummary");
     assert.equal(await evaluate("document.querySelector('#settingsDialog').open"), true);
     assert.equal(await evaluate("document.querySelector('#autoSwitchOnLimit').checkVisibility()"), true);

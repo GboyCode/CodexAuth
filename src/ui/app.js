@@ -700,7 +700,7 @@ async function refreshAllAccountsQuota() {
     state.overviewRefreshing = false;
     els.overviewRefreshBtn.disabled = false;
     els.overviewRefreshBtn.removeAttribute("aria-busy");
-    els.overviewRefreshBtn.textContent = t("刷新全部");
+    els.overviewRefreshBtn.textContent = t("刷新");
   }
 }
 
@@ -1057,6 +1057,9 @@ function wireEvents() {
       menu.querySelector("button:not([hidden])")?.focus();
     });
   }
+  els.accountList.addEventListener("scroll", () => {
+    if (els.accountMenu.matches(":popover-open")) els.accountMenu.hidePopover();
+  });
   els.accountDetailsBtn.addEventListener("click", () => withMenuAccount((account) => {
     toggleAccountDetails(account.id);
     [...els.accountList.children].find((item) => item.dataset.accountId === account.id)?.querySelector(".account-expand-cue")?.focus();

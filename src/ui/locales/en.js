@@ -121,7 +121,6 @@
     " · {0} 个失败": " · {0} failed",
     "暂无账号": "No accounts",
     "批量刷新失败，请稍后重试。": "Refresh failed. Try again later.",
-    "刷新全部": "Refresh all",
     "在线查询失败。": "Online check failed.",
     "Codex 本地接口连接失败，请稍后重试。": "Could not connect to Codex. Try again shortly.",
     "Codex 本地接口已断开，请稍后重试。": "The Codex connection closed. Try again shortly.",
