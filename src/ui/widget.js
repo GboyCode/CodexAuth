@@ -256,7 +256,11 @@ function createAccountQuotaDetails(account) {
     summary,
     resetRow,
     createAccountQuotaMetric("session", snapshot.session),
-    createAccountQuotaMetric("weekly", snapshot.weekly)
+    createAccountQuotaMetric("weekly", snapshot.weekly),
+    ...((snapshot.additional ?? []).flatMap((bucket) => [
+      bucket.session ? createAccountQuotaMetric("session", { ...bucket.session, label: bucket.label }) : null,
+      bucket.weekly ? createAccountQuotaMetric("weekly", { ...bucket.weekly, label: bucket.label }) : null,
+    ]).filter(Boolean))
   );
   return details;
 }
@@ -276,12 +280,16 @@ function positionAccountPopover(popover, row) {
   const width = Math.min(window.innerWidth - margin * 2, Math.max(330, window.innerWidth - 48));
   const left = Math.round((window.innerWidth - width) / 2);
   const availableAbove = Math.max(128, rect.top - margin - gap);
+  const availableBelow = Math.max(128, window.innerHeight - rect.bottom - margin - gap);
 
   popover.style.width = `${width}px`;
-  popover.style.maxHeight = `${Math.min(340, availableAbove)}px`;
+  popover.style.maxHeight = `${Math.min(340, Math.max(availableAbove, availableBelow))}px`;
   const height = popover.offsetHeight;
+  const placeBelow = availableAbove < height && availableBelow > availableAbove;
   popover.style.left = `${left}px`;
-  popover.style.top = `${Math.max(margin, rect.top - height - gap)}px`;
+  popover.style.top = placeBelow
+    ? `${Math.min(window.innerHeight - height - margin, rect.bottom + gap)}px`
+    : `${Math.max(margin, rect.top - height - gap)}px`;
 }
 
 function showAccountPopover(account, row) {
@@ -398,6 +406,8 @@ async function saveDraggedAccountOrder() {
   }
 }
 
+let lastResizedAccountCount = null;
+
 function renderAccounts(snapshot) {
   // A refresh that started before a drag must not replace or reorder its targets.
   if (accountOrderDrag) return;
@@ -406,7 +416,10 @@ function renderAccounts(snapshot) {
   const existingRows = new Map(Array.from(els.accountList.querySelectorAll(".account-row"),
     (row) => [row.dataset.accountId, row]));
   els.accountList.querySelector(".empty")?.remove();
-  if (!isMacPanel) api.resizeWidget?.(snapshot.accounts.length).catch(() => {});
+  if (!isMacPanel && snapshot.accounts.length !== lastResizedAccountCount) {
+    lastResizedAccountCount = snapshot.accounts.length;
+    api.resizeWidget?.(snapshot.accounts.length).catch(() => {});
+  }
   if (!snapshot.accounts.length) {
     destroyAccountPopover();
     els.accountList.replaceChildren();
@@ -728,13 +741,9 @@ function wireEvents() {
   });
   if (!isMacPanel) api.onWidgetDockHint?.(setDockHint);
   api.onStateChanged((payload) => {
-    if (isMacPanel && document.hidden) return;
-    if (payload?.scope === "accounts") {
-      refresh(true);
-      return;
-    }
-    if (payload?.scope === "quota") {
-      refresh(true);
+    if (document.hidden) return;
+    if (payload?.scope === "accounts" || payload?.scope === "quota") {
+      refresh(true, { queueIfBusy: true });
     }
   });
 }
@@ -789,14 +798,14 @@ loadWidgetOpacity();
 if (!isMacPanel) loadPinState();
 let refreshTimer = null;
 function syncRefreshTimer() {
-  if (isMacPanel && document.hidden) {
+  if (document.hidden) {
     if (refreshTimer !== null) window.clearInterval(refreshTimer);
     refreshTimer = null;
   } else if (refreshTimer === null) {
-    refreshTimer = window.setInterval(() => { if (!isMacPanel || !document.hidden) refresh(true); }, REFRESH_MS);
+    refreshTimer = window.setInterval(() => { if (!document.hidden) refresh(true); }, REFRESH_MS);
   }
 }
-if (!isMacPanel || !document.hidden) refresh(true);
+if (!document.hidden) refresh(true);
 syncRefreshTimer();
 document.addEventListener("visibilitychange", () => {
   syncRefreshTimer();

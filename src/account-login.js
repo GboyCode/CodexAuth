@@ -164,8 +164,12 @@ function createAccountLogin({ root, importAccount, openExternal, onChange = () =
           : ["error", "登录或保存未完成，请重试。请确认 Codex 已安装，并关闭其他尚未完成的 Codex 登录流程。"];
     } finally {
       clearTimeout(timer);
-      try { await stop(); if (home) await removeLoginHome(root, home); }
-      catch { outcome = ["error", "临时登录数据清理未完成，请退出并重新打开 CodexAuth。"]; }
+      let cleanupFailed = false;
+      try { await stop(); } catch { cleanupFailed = true; }
+      if (home) {
+        try { await removeLoginHome(root, home); } catch { cleanupFailed = true; }
+      }
+      if (cleanupFailed) outcome = ["error", "临时登录数据清理未完成，请退出并重新打开 CodexAuth。"];
       failRequests(); job.url = null;
       if (active === job) active = null;
       publish(...outcome);

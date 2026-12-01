@@ -37,11 +37,14 @@ function projectStateForSwitch(content, sourceIdentity, targetIdentity) {
   }
   if (!record(scoped) || !record(scoped.inactive)
       || (scoped.owner !== null && !/^[a-f0-9]{64}$/.test(scoped.owner))) throw failure(STATE_ERROR);
+  // Signed-out or missing auth.json should not block switching into a saved account.
+  if (!sourceIdentity) return null;
   const sourceOwner = rendererOwner(sourceIdentity), targetOwner = rendererOwner(targetIdentity);
   if (sourceOwner === targetOwner) return null;
   if (scoped.owner !== sourceOwner && scoped.owner !== null) throw failure(OWNER_ERROR);
   const source = scoped.owner === sourceOwner
     ? { globals: state, atoms: state[ATOMS_KEY] ?? {} } : scoped.inactive[sourceOwner];
+  if (scoped.owner === null && !source) return null;
   const previous = scoped.inactive[targetOwner] ?? { globals: {}, atoms: {} };
   if (!record(source?.globals) || !record(source.atoms) || !record(previous.globals) || !record(previous.atoms)) throw failure(STATE_ERROR);
   const sourceGlobals = source.globals;

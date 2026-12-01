@@ -697,6 +697,15 @@ function createAutoRecovery(deps) {
           journal.handled = journal.handled.filter((item) => !jobs.has(item));
           journal.pending = null;
           await save();
+        } else if (journal?.pending?.stage === "switched") {
+          if (now() - journal.pending.createdAt > 120000) {
+            journal.pending = null;
+          } else {
+            const retries = (Number(journal.pending.retryCount) || 0) + 1;
+            journal.pending.retryCount = retries;
+            journal.pending.nextAttemptAt = now() + Math.min(30000, 5000 * retries);
+          }
+          await save();
         }
         scanFailed = !journal?.pending;
         failure(error.message || "自动恢复失败，请检查 Codex 状态。" );

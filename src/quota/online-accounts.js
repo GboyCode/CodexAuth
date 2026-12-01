@@ -26,12 +26,18 @@ class OnlineError extends Error {
 
 // Main process only. No redirects, configurable destinations, raw error bodies,
 // cookies or renderer network permissions. Bound both elapsed time and size.
-function requestJson(url, { method = "GET", headers = {}, body } = {}) {
+function requestJson(url, { method = "GET", headers = {}, body, signal, timeoutMs } = {}) {
   if (![USAGE_URL, TOKEN_URL, RESET_CREDITS_URL, CONSUME_RESET_URL].includes(url)
     && !(method === "GET" && body === undefined && isSubscriptionUrl(url))) return Promise.reject(new OnlineError("destination", "不支持的服务地址。"));
+  if (signal?.aborted) return Promise.reject(new OnlineError("cancelled", "检查已取消。"));
   return new Promise((resolve, reject) => {
     const data = body === undefined ? undefined : JSON.stringify(body);
     let timer;
+    const onAbort = () => req.destroy(new OnlineError("cancelled", "检查已取消。"));
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener?.("abort", onAbort);
+    };
     const req = https.request(url, { method, headers: { Accept: "application/json", ...headers,
       ...(data ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data) } : {}) } }, (res) => {
       const chunks = []; let size = 0;
@@ -42,21 +48,25 @@ function requestJson(url, { method = "GET", headers = {}, body } = {}) {
       });
       res.on("error", () => req.destroy(new OnlineError("network", "官方接口连接中断，请稍后重试。")));
       res.on("end", () => {
-        clearTimeout(timer);
+        cleanup();
         let json;
         try { json = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { json = null; }
         resolve({ status: res.statusCode, data: json, retryAfter: res.headers["retry-after"] });
       });
     });
-    timer = setTimeout(() => req.destroy(new OnlineError("timeout", "官方接口请求超时，请稍后重试。")), 15000);
-    req.on("error", (error) => { clearTimeout(timer); reject(error instanceof OnlineError ? error
+    signal?.addEventListener?.("abort", onAbort, { once: true });
+    const effectiveTimeout = timeoutMs ?? (url === TOKEN_URL ? 30000 : 15000);
+    timer = setTimeout(() => req.destroy(new OnlineError("timeout", "官方接口请求超时，请稍后重试。")), effectiveTimeout);
+    req.on("error", (error) => { cleanup(); reject(error instanceof OnlineError ? error
       : new OnlineError("network", "无法连接官方接口，请检查网络后重试。")); });
     req.end(data);
   });
 }
 
 function responseError(response, refresh = false, now = Date.now()) {
-  const code = typeof response.data?.error === "string" ? response.data.error : response.data?.error?.code;
+  const code = typeof response.data?.error === "string"
+    ? response.data.error
+    : response.data?.error?.code ?? (typeof response.data?.detail === "string" ? response.data.detail : response.data?.detail?.code);
   // A revoked access token cannot be fixed by retrying; only a new sign-in helps.
   const reauth = refresh
     ? [400, 401, 403].includes(response.status) && REAUTH_ERROR_CODES.has(code)
@@ -164,8 +174,16 @@ function createOnlineAccounts(deps) {
   async function commit(id) {
     const pending = pendingWrites.get(id);
     if (!pending) return;
-    await deps.saveAuth(id, pending.previous, pending.next);
-    pendingWrites.delete(id);
+    try {
+      await deps.saveAuth(id, pending.previous, pending.next);
+      pendingWrites.delete(id);
+    } catch (error) {
+      if (error?.code === "TERMINAL_SAVE_AUTH") {
+        pendingWrites.delete(id);
+        return;
+      }
+      throw error;
+    }
   }
   async function checkLocked(id, { force = false, manual = false, allowed = () => true } = {}) {
     if (stopping || !allowed()) return { available: null, reason: "检查已取消。" };
@@ -378,8 +396,52 @@ function createOnlineAccounts(deps) {
     flights.set(id, promise);
     return promise;
   }
-  const flushPending = async () => { for (const id of pendingWrites.keys()) await commit(id); };
-  return { check, checkLocked, readResetCreditLocked, consumeResetLocked, flushPending, hasPendingWork: () => flights.size > 0 || pendingWrites.size > 0,
+  async function renewOnlyLocked(id) {
+    if (stopping) return { renewed: false, reason: "程序正在退出。" };
+    try {
+      await commit(id);
+      const context = await deps.readAccount(id);
+      if (!context || context.active || context.account.needsReauth) return { renewed: false };
+      const content = context.content, auth = JSON.parse(content), fp = digest(content);
+      const attempt = attempts.get(id);
+      if (attempt?.fingerprint === fp && attempt.retryAt > now()) return { renewed: false };
+      if (!shouldRenew(auth, now())) return { renewed: false };
+      const response = await request(TOKEN_URL, { method: "POST", body: { client_id: CLIENT_ID,
+        grant_type: "refresh_token", refresh_token: auth.tokens.refresh_token, scope: "openid profile email" } });
+      if (response.status !== 200) throw responseError(response, true, now());
+      const tokens = response.data;
+      if (typeof tokens?.access_token !== "string" || !tokens.access_token) throw new OnlineError("schema", "官方续期响应缺少有效凭据。");
+      const next = { ...auth, tokens: { ...auth.tokens }, last_refresh: new Date(now()).toISOString() };
+      for (const key of ["access_token", "refresh_token", "id_token"]) {
+        if (typeof tokens[key] === "string" && tokens[key]) next.tokens[key] = tokens[key];
+      }
+      const nextContent = JSON.stringify(next, null, 2);
+      try { deps.validateRenewal(content, nextContent); }
+      catch { throw new OnlineError("identity", "续期返回的身份与保存账号不一致，请重新登录。", { reauth: true }); }
+      pendingWrites.set(id, { previous: content, next: nextContent });
+      await commit(id);
+      attempts.delete(id);
+      return { renewed: true };
+    } catch (error) {
+      if (error instanceof OnlineError && error.reauth) {
+        const context = await deps.readAccount(id).catch(() => null);
+        if (context && !context.active && context.content) {
+          const checkedAt = new Date(now()).toISOString();
+          await deps.saveStatus(id, context.content, { checkedAt, error: error.message, code: error.code,
+            httpStatus: error.status || null, retryAt: null, needsReauth: true, source: SOURCE }).catch(() => {});
+        }
+      }
+      return { renewed: false, error: error?.message };
+    }
+  }
+  function keepAlive(id) {
+    if (stopping || flights.has(id)) return Promise.resolve({ renewed: false });
+    const promise = deps.runExclusive(() => renewOnlyLocked(id)).finally(() => flights.delete(id));
+    flights.set(id, promise);
+    return promise;
+  }
+  const flushPending = async () => { for (const id of [...pendingWrites.keys()]) await commit(id); };
+  return { check, checkLocked, keepAlive, readResetCreditLocked, consumeResetLocked, flushPending, hasPendingWork: () => flights.size > 0 || pendingWrites.size > 0,
     async shutdown() {
       stopping = true;
       await Promise.allSettled([...flights.values()]);

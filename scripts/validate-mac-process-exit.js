@@ -20,16 +20,18 @@ async function scenario({ exitAt = 450, scanError = false } = {}) {
   vm.runInContext(fs.readFileSync(filename, 'utf8'), context);
   context.wait = async ms => { now += ms; };
   context.runProcess = async (command, args) => {
-    assert.equal(args[0], '-x');
+    const xIdx = args.indexOf('-x');
+    assert.ok(xIdx >= 0, 'pgrep/pkill must pass -x');
+    const processName = args[xIdx + 1];
     if (command === '/usr/bin/pkill') {
-      signals.push(args[1]);
-      assert.equal(args[1], 'ChatGPT');
+      signals.push(processName);
+      assert.equal(processName, 'ChatGPT');
       desktop = false;
       return '';
     }
     assert.equal(command, '/usr/bin/pgrep');
     if (scanError) throw Object.assign(new Error('scan failed'), { exitCode: 2 });
-    const running = args[1] === 'ChatGPT' ? desktop : args[1] === 'codex' && now < exitAt;
+    const running = processName === 'ChatGPT' ? desktop : processName === 'codex' && now < exitAt;
     if (!running) throw Object.assign(new Error('not found'), { exitCode: 1 });
     return '123';
   };

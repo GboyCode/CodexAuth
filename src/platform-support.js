@@ -1,5 +1,5 @@
 const SUPPORTED_PLATFORMS = new Set(["win32", "darwin"]);
-const MAC_CODEX_APP_NAMES = Object.freeze(["ChatGPT", "Codex"]);
+const MAC_CODEX_APP_NAMES = Object.freeze(["Codex", "ChatGPT"]);
 
 function assertSupportedPlatform(platform = process.platform) {
   if (!SUPPORTED_PLATFORMS.has(platform)) {

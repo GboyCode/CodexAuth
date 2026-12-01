@@ -20,7 +20,7 @@ assert.equal(platformDisplayName("darwin"), "macOS");
 assert.equal(isEncryptedCredentialBackup("auth-before-switch.json.dpapi"), true);
 assert.equal(isEncryptedCredentialBackup("auth-before-switch.json.keychain"), true);
 assert.equal(isEncryptedCredentialBackup("auth-before-switch.json"), false);
-assert.deepEqual(MAC_CODEX_APP_NAMES, ["ChatGPT", "Codex"]);
+assert.deepEqual(MAC_CODEX_APP_NAMES, ["Codex", "ChatGPT"]);
 
 const { build } = require("../package.json");
 for (const platform of ["win", "mac"]) {

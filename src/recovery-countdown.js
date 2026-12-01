@@ -87,8 +87,8 @@ function createRecoveryCountdown({ createWindow, getSeconds = () => DEFAULT_COUN
       if (entry.deadline === null) {
         entry.deadline = now() + entry.durationSeconds * 1000;
         entry.lastTick = now();
-        entry.win.show();
-        entry.win.focus();
+        if (typeof entry.win.showInactive === "function") entry.win.showInactive();
+        else entry.win.show();
       }
       return publish(entry);
     } catch { finish("unavailable"); return null; }

@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
     />
     <title>Codex Quick View</title>
     <link rel="icon" href="./assets/codex-color.ico" sizes="any" />
@@ -59,7 +59,7 @@
           <span data-i18n="背景不透明度">背景不透明度</span>
           <strong id="opacityValue">98%</strong>
         </label>
-        <input id="opacityRange" type="range" min="0" max="100" value="98" />
+        <input id="opacityRange" type="range" min="40" max="100" value="98" />
       </div>
 
       <section class="quota-card">
@@ -103,7 +103,7 @@
     <div class="resize-handle resize-se" data-resize-edge="se" aria-hidden="true"></div>
     <div class="resize-handle resize-sw" data-resize-edge="sw" aria-hidden="true"></div>
     <div class="resize-handle resize-nw" data-resize-edge="nw" aria-hidden="true"></div>
-    <div id="toast" class="toast"></div>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
     <script src="./locales/en.js"></script>
     <script src="./i18n.js"></script>
     <script src="./shared-quota.js"></script>

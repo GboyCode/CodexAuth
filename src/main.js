@@ -8,6 +8,7 @@ const {
   safeStorage,
   screen,
   systemPreferences,
+  powerMonitor,
   shell,
   session: electronSession,
   dialog,
@@ -182,6 +183,11 @@ let widgetDockState = {
 let authWatcher;
 let authSyncTimer;
 let authSyncInterval;
+let authSyncInFlight = false;
+let authSyncPending = false;
+let tokenKeepAliveInterval = null;
+let lastStoppedMacAppName = null;
+let lastMacTrayQuotaKey = null;
 let authRevocationInterval = null;
 let authRevocationSignature = null;
 const AUTH_REVOCATION_POLL_MS = 90000;
@@ -326,8 +332,8 @@ function normalizeWidgetBounds(bounds) {
 }
 
 async function ensureStoreDirs() {
-  await fs.mkdir(accountsDir(), { recursive: true });
-  await fs.mkdir(backupsDir(), { recursive: true });
+  await fs.mkdir(accountsDir(), { recursive: true, mode: 0o700 });
+  await fs.mkdir(backupsDir(), { recursive: true, mode: 0o700 });
 }
 
 async function pruneAuthBackups() {
@@ -423,24 +429,49 @@ async function readJson(filePath, fallback) {
   }
 }
 
+async function renameWithRetry(temp, target) {
+  const maxAttempts = isWindows ? 5 : 1;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      await fs.rename(temp, target);
+      return;
+    } catch (error) {
+      if (!isWindows || attempt === maxAttempts || !["EPERM", "EBUSY", "EACCES"].includes(error?.code)) {
+        throw error;
+      }
+      await wait(attempt * 40);
+    }
+  }
+}
+
+async function writeFileDurable(temp, content) {
+  const handle = await fs.open(temp, "w", 0o600);
+  try {
+    await handle.writeFile(content, "utf8");
+    await handle.sync().catch(() => {});
+  } finally {
+    await handle.close();
+  }
+}
+
 async function writeJsonAtomic(filePath, value, options = {}) {
-  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  await fs.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const temp = `${filePath}.tmp-${crypto.randomUUID()}`;
   const content = `${options.pretty === false ? JSON.stringify(value) : JSON.stringify(value, null, 2)}\n`;
   try {
-    await fs.writeFile(temp, content, { encoding: "utf8", mode: 0o600 });
-    await fs.rename(temp, filePath);
+    await writeFileDurable(temp, content);
+    await renameWithRetry(temp, filePath);
   } finally {
     await fs.rm(temp, { force: true }).catch(() => {});
   }
 }
 
 async function writeTextAtomic(filePath, content) {
-  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  await fs.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const temp = `${filePath}.tmp-${crypto.randomUUID()}`;
   try {
-    await fs.writeFile(temp, content, { encoding: "utf8", mode: 0o600 });
-    await fs.rename(temp, filePath);
+    await writeFileDurable(temp, content);
+    await renameWithRetry(temp, filePath);
   } finally {
     await fs.rm(temp, { force: true }).catch(() => {});
   }
@@ -631,26 +662,48 @@ async function runTokenLedgerOperation(task) {
   }
 }
 
-function runProcess(command, args = [], stdinText = "") {
+function runProcess(command, args = [], stdinText = "", { timeoutMs = 30000, sanitizeError = false } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { windowsHide: true });
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     let stdout = "";
     let stderr = "";
+    let settled = false;
+    const timer = timeoutMs > 0
+      ? setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          try { child.kill(); } catch { /* Best-effort kill on timeout. */ }
+          const error = new Error(`${command} timed out after ${timeoutMs}ms`);
+          error.code = "ETIMEDOUT";
+          reject(error);
+        }, timeoutMs)
+      : null;
     child.stdout.on("data", (chunk) => {
       stdout += chunk;
     });
     child.stderr.on("data", (chunk) => {
       stderr += chunk;
     });
-    child.on("error", reject);
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      reject(err);
+    });
     child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
       if (code === 0) {
         resolve(stdout.trim());
         return;
       }
-      const error = new Error((stderr || stdout || `${command} exited with ${code}`).trim());
+      const message = sanitizeError
+        ? `${command} exited with ${code}`
+        : (stderr || stdout || `${command} exited with ${code}`).trim();
+      const error = new Error(message);
       error.exitCode = code;
       reject(error);
     });
@@ -658,12 +711,13 @@ function runProcess(command, args = [], stdinText = "") {
   });
 }
 
-function runPowerShell(script, stdinText = "") {
+function runPowerShell(script, stdinText = "", options = {}) {
   return runProcess(
     "powershell.exe",
     ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
       "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false);\n" + script],
-    stdinText
+    stdinText,
+    options
   );
 }
 
@@ -686,7 +740,7 @@ $bytes = [Convert]::FromBase64String($inputText.Trim())
 $protected = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
 [Console]::Out.Write([Convert]::ToBase64String($protected))
 `;
-  return runPowerShell(script, input);
+  return runPowerShell(script, input, { timeoutMs: 15000, sanitizeError: true });
 }
 
 async function unprotectText(cipherText) {
@@ -707,7 +761,7 @@ $bytes = [Convert]::FromBase64String($inputText.Trim())
 $plain = [System.Security.Cryptography.ProtectedData]::Unprotect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
 [Console]::Out.Write([Text.Encoding]::UTF8.GetString($plain))
 `;
-  return runPowerShell(script, cipherText);
+  return runPowerShell(script, cipherText, { timeoutMs: 15000, sanitizeError: true });
 }
 
 function base64UrlDecode(input) {
@@ -1011,11 +1065,11 @@ function getOnlineAccounts() {
     },
     saveAuth: (id, previous, next) => mutateIndex(async (index) => {
       const account = index.accounts.find((item) => item.id === id);
-      if (!account) throw new Error("账号已删除。");
+      if (!account) throw Object.assign(new Error("账号已删除。"), { code: "TERMINAL_SAVE_AUTH" });
       const stored = await loadAccountAuth(id);
-      if (stored !== previous && stored !== next) throw new Error("账号凭据已改变。");
+      if (stored !== previous && stored !== next) throw Object.assign(new Error("账号凭据已改变。"), { code: "TERMINAL_SAVE_AUTH" });
       const auth = validateAuthJson(next);
-      if (identityKey(account.identity) !== identityKey(auth.identity)) throw new Error("续期身份不匹配。");
+      if (identityKey(account.identity) !== identityKey(auth.identity)) throw Object.assign(new Error("续期身份不匹配。"), { code: "TERMINAL_SAVE_AUTH" });
       // Persist the rotated refresh token first. Retrying an index write must
       // never send the old refresh token again or overwrite the live auth file.
       if (stored !== next) await saveAccountAuth(id, next);
@@ -1099,6 +1153,48 @@ function startSubscriptionPolling() {
   subscriptionTimer = setInterval(poll, 3600000);
   subscriptionTimer.unref?.();
   poll();
+}
+
+async function runTokenKeepAlivePass() {
+  if (isQuitting) return;
+  let index;
+  try { index = await readIndex(); } catch { return; }
+  const current = await readCurrentAuth().catch(() => null);
+  const currentKey = current ? identityKey(current.identity) : null;
+  let renewedAny = false;
+  for (const account of index.accounts) {
+    if (isQuitting) break;
+    if (account.needsReauth || account.id === index.activeAccountId) continue;
+    if (currentKey && identityKey(account.identity ?? {}) === currentKey) continue;
+    try {
+      const result = await getOnlineAccounts().keepAlive(account.id);
+      if (result?.renewed) renewedAny = true;
+    } catch { /* Best-effort background keep-alive. */ }
+  }
+  if (renewedAny && !isQuitting) broadcastStateChanged({ scope: "accounts" });
+}
+
+function startTokenKeepAlive() {
+  if (tokenKeepAliveInterval) return;
+  // Low-frequency keep-alive every 6 hours prevents inactive refresh tokens from silently expiring.
+  tokenKeepAliveInterval = setInterval(() => {
+    runTokenKeepAlivePass().catch(() => {});
+  }, 6 * 3600000);
+  tokenKeepAliveInterval.unref?.();
+  // Run an initial deferred pass 90 seconds after startup so cold start stays snappy.
+  const initialTimer = setTimeout(() => {
+    if (!isQuitting) runTokenKeepAlivePass().catch(() => {});
+  }, 90000);
+  initialTimer.unref?.();
+  if (powerMonitor?.on) {
+    const onWake = () => {
+      if (isQuitting) return;
+      scheduleAuthSync();
+      runTokenKeepAlivePass().catch(() => {});
+    };
+    powerMonitor.on("resume", onWake);
+    powerMonitor.on("unlock-screen", onWake);
+  }
 }
 
 function portableSnapshotRisk(previous, incoming) {
@@ -1381,7 +1477,7 @@ async function saveLoggedInAccount(content, displayName) {
     const saved = alreadyActive ? current : auth;
     const now = new Date().toISOString();
     const previous = account ? await fs.readFile(accountBlobPath(account.id), "utf8") : null;
-    if (previous) await writeTextAtomic(path.join(backupsDir(), `auth-before-login-${crypto.randomUUID()}.${credentialFileExtension()}`), previous);
+    if (previous) await writeTextAtomic(path.join(backupsDir(), `auth-before-login-${crypto.randomUUID()}.json.${credentialFileExtension()}`), previous);
     if (!account) {
       account = createAccountRecord(saved, safeAccountName(displayName, saved.identity), now);
       account.lastSwitchedAt = null;
@@ -1602,7 +1698,7 @@ async function importPortableCredentials(password, selectionId) {
             const risk = portableSnapshotRisk(previousAuth.parsed, auth.parsed);
             if (risk && !risks.has(account.id)) throw new Error("账号凭证在确认期间更新，请重新导入。");
             const previous = await fs.readFile(accountBlobPath(account.id), "utf8");
-            await writeTextAtomic(path.join(backupsDir(), `auth-before-portable-import-${crypto.randomUUID()}.${credentialFileExtension()}`), previous);
+            await writeTextAtomic(path.join(backupsDir(), `auth-before-portable-import-${crypto.randomUUID()}.json.${credentialFileExtension()}`), previous);
             rollback.push({ id: account.id, previous });
             markAccountAuthSnapshot(account, auth, auth.content, now);
             if (risk) {
@@ -1718,32 +1814,31 @@ async function hydrateStoredAccountMetadata() {
 }
 
 async function atomicWriteAuth(content) {
-  await fs.mkdir(codexDir(), { recursive: true });
+  await fs.mkdir(codexDir(), { recursive: true, mode: 0o700 });
   validateAuthJson(content);
   const target = authPath();
   const temp = path.join(codexDir(), `.auth.json.tmp-${crypto.randomUUID()}`);
   try {
-    await fs.writeFile(temp, content, { encoding: "utf8", mode: 0o600 });
-    await fs.rename(temp, target);
+    await writeFileDurable(temp, content);
+    await renameWithRetry(temp, target);
   } finally {
     await fs.rm(temp, { force: true }).catch(() => {});
   }
 }
 
 async function refreshStoredActiveAccount(index) {
-  if (!index.activeAccountId) return null;
-  const active = index.accounts.find((account) => account.id === index.activeAccountId);
-  if (!active) return null;
-
   try {
     const current = await readCurrentAuth();
     const currentKey = identityKey(current.identity);
-    const activeKey = identityKey(active.identity ?? {});
-    if (currentKey && activeKey && currentKey === activeKey) {
-      await saveAccountAuth(active.id, current.content);
+    if (!currentKey) return null;
+    // Match by identity across all saved accounts so a rotated refresh token is never lost
+    // even when activeAccountId is null or out of sync.
+    const matched = index.accounts.find((account) => identityKey(account.identity ?? {}) === currentKey);
+    if (matched) {
+      await saveAccountAuth(matched.id, current.content);
       const now = new Date().toISOString();
-      markAccountAuthSnapshot(active, current, current.content, now, { trustedLogin: hasNewLoginSnapshot(active, current) });
-      active.lastSyncedAt = now;
+      markAccountAuthSnapshot(matched, current, current.content, now, { trustedLogin: hasNewLoginSnapshot(matched, current) });
+      matched.lastSyncedAt = now;
       return current.content;
     }
   } catch {
@@ -1778,17 +1873,38 @@ async function syncCurrentAuthToStoredAccountLocked() {
 
     const nextFingerprint = fingerprint(current.content);
     const nextLastRefresh = authLastRefresh(current.parsed);
+    const activeChanged = index.activeAccountId !== account.id;
     if (!isNewAccount && account.authFingerprint === nextFingerprint && account.lastRefresh === nextLastRefresh) {
-      if (index.activeAccountId !== account.id) {
+      if (activeChanged) {
         account.lastSwitchedAt = now;
         index.activeAccountId = account.id;
+        localDataCache.invalidate();
+        macQuotaCache.invalidate();
+        quotaDesktopBridge.reset();
         return { value: true };
       }
       return { value: false, write: false };
     }
 
+    if (!isNewAccount && hasNewLoginSnapshot(account, current)) {
+      // Back up the previous vault snapshot before overwriting on refresh-token change.
+      const prevBlob = await fs.readFile(accountBlobPath(account.id), "utf8").catch(() => null);
+      if (prevBlob) {
+        await writeTextAtomic(
+          path.join(backupsDir(), `auth-before-sync-${crypto.randomUUID()}.json.${credentialFileExtension()}`),
+          prevBlob
+        ).catch(() => {});
+        await pruneAuthBackups().catch(() => {});
+      }
+    }
+
     await saveAccountAuth(account.id, current.content);
-    if (index.activeAccountId !== account.id) account.lastSwitchedAt = now;
+    if (activeChanged) {
+      account.lastSwitchedAt = now;
+      localDataCache.invalidate();
+      macQuotaCache.invalidate();
+      quotaDesktopBridge.reset();
+    }
     markAccountAuthSnapshot(account, current, current.content, now, { trustedLogin: hasNewLoginSnapshot(account, current) });
     account.lastSyncedAt = now;
     index.activeAccountId = account.id;
@@ -1808,23 +1924,34 @@ function scheduleReauthCheck(accountId, expectedFingerprint, expectedLastRefresh
   const timer = setTimeout(async () => {
     reauthCheckTimers.delete(accountId);
     try {
-      const changed = await mutateIndex(async (index) => {
+      const changed = await runAccountOperation(() => mutateIndex(async (index) => {
         const account = index.accounts.find((item) => item.id === accountId);
         if (!account || index.activeAccountId !== accountId) return { value: false, write: false };
 
+        let current;
         try {
-          const current = await readCurrentAuth();
+          current = await readCurrentAuth();
+        } catch (error) {
+          // Transient file-lock or mid-write read errors must not falsely flag needsReauth.
+          if (error?.code === "EBUSY" || error?.code === "EACCES" || error?.code === "EPERM") {
+            return { value: false, write: false };
+          }
+          current = null;
+        }
+        if (current) {
           const currentKey = identityKey(current.identity);
           const accountKey = identityKey(account.identity ?? {});
           if (currentKey && accountKey && currentKey === accountKey) {
+            const nextFp = fingerprint(current.content);
+            if (nextFp === account.authFingerprint && authLastRefresh(current.parsed) === account.lastRefresh) {
+              return { value: false, write: false };
+            }
             const now = new Date().toISOString();
             await saveAccountAuth(account.id, current.content);
             markAccountAuthSnapshot(account, current, current.content, now, { trustedLogin: hasNewLoginSnapshot(account, current) });
             account.lastSyncedAt = now;
             return { value: true };
           }
-        } catch {
-          // Fall through to the stale-snapshot check below.
         }
 
         const unchanged =
@@ -1834,7 +1961,7 @@ function scheduleReauthCheck(accountId, expectedFingerprint, expectedLastRefresh
         account.reauthReason = "切换后 Codex 未写回可用的新凭证，请重试切换或重新登录。";
         account.reauthMarkedAt = new Date().toISOString();
         return { value: true };
-      });
+      }));
       if (changed) { broadcastStateChanged(); if (!isMac) getSubscriptions().checkAll().catch(() => {}); }
     } catch {
       // Reauth checks are best-effort and should not interrupt the app.
@@ -1913,28 +2040,46 @@ function scheduleAuthSync() {
   if (authSyncTimer) clearTimeout(authSyncTimer);
   authSyncTimer = setTimeout(async () => {
     authSyncTimer = null;
+    if (authSyncInFlight) {
+      authSyncPending = true;
+      return;
+    }
+    authSyncInFlight = true;
     try {
-      const changed = await syncCurrentAuthToStoredAccount();
-      if (changed) { broadcastStateChanged(); if (!isMac) getSubscriptions().checkAll().catch(() => {}); }
-    } catch {
-      // The auth file can be temporarily missing or half-written while Codex updates it.
+      do {
+        authSyncPending = false;
+        try {
+          const changed = await syncCurrentAuthToStoredAccount();
+          if (changed) { broadcastStateChanged(); if (!isMac) getSubscriptions().checkAll().catch(() => {}); }
+        } catch {
+          // The auth file can be temporarily missing or half-written while Codex updates it.
+        }
+      } while (authSyncPending && !isQuitting);
+    } finally {
+      authSyncInFlight = false;
     }
   }, 500);
 }
 
 function shouldSyncAuthFile(filename) {
   if (!filename) return true;
-  return String(filename).toLowerCase().includes("auth");
+  const lower = String(filename).toLowerCase();
+  if (lower.includes(".auth.json.tmp-")) return false;
+  return lower.includes("auth");
 }
 
 async function startAuthWatcher() {
   if (authWatcher) return;
   try {
-    await fs.mkdir(codexDir(), { recursive: true });
+    await fs.mkdir(codexDir(), { recursive: true, mode: 0o700 });
     authWatcher = fsSync.watch(codexDir(), { persistent: false }, (_event, filename) => {
       if (shouldSyncAuthFile(filename)) {
         scheduleAuthSync();
       }
+    });
+    authWatcher.on("error", () => {
+      try { authWatcher?.close(); } catch { /* ignore */ }
+      authWatcher = null;
     });
     scheduleAuthSync();
     authSyncInterval = setInterval(scheduleAuthSync, 10000);
@@ -1987,9 +2132,13 @@ async function startLocalLogWatcher() {
   if (isMac) return;
   if (localLogWatcher) return;
   try {
-    await fs.mkdir(codexDir(), { recursive: true });
+    await fs.mkdir(codexDir(), { recursive: true, mode: 0o700 });
     localLogWatcher = fsSync.watch(codexDir(), { persistent: false }, (_event, filename) => {
       if (shouldRefreshForLocalLog(filename)) scheduleLocalLogRefresh();
+    });
+    localLogWatcher.on("error", () => {
+      try { localLogWatcher?.close(); } catch { /* ignore */ }
+      localLogWatcher = null;
     });
   } catch {
     localLogWatcher = null;
@@ -2008,6 +2157,10 @@ async function startSessionsWatcher() {
     sessionsWatcher = fsSync.watch(dir, { persistent: false, recursive: true }, (_event, filename) => {
       const name = String(filename || "").toLowerCase();
       if (/\.jsonl(?:\.gz|\.zst)?$/.test(name)) scheduleLocalLogRefresh();
+    });
+    sessionsWatcher.on("error", () => {
+      try { sessionsWatcher?.close(); } catch { /* ignore */ }
+      sessionsWatcher = null;
     });
   } catch {
     sessionsWatcher = null;
@@ -2081,17 +2234,20 @@ async function switchAccount(accountId, options = {}) {
 
 async function switchAccountLocked(accountId, options = {}) {
   localDataCache.invalidate();
+  macQuotaCache.invalidate();
+  quotaDesktopBridge.reset();
   // Validate the destination before closing the desktop or touching auth.json.
   const before = await readIndex();
   const candidate = before.accounts.find((account) => account.id === accountId);
   if (!candidate) throw new Error("Account not found.");
-  const candidateAuth = validateAuthJson(await loadAccountAuth(accountId));
+  const candidateContent = await loadAccountAuth(accountId);
+  const candidateAuth = validateAuthJson(candidateContent);
   if (identityKey(candidateAuth.identity) !== identityKey(candidate.identity)) throw new Error("保存的凭证与账号不一致，请重新登录后保存。");
   let recoveryBundle;
   if (options.beforeMacQuit) {
     const { pid, bundle } = await options.beforeMacQuit();
     if (!options.allowed()) throw new Error("自动恢复已关闭。");
-    process.kill(pid, "SIGTERM");
+    try { process.kill(pid, "SIGTERM"); } catch (error) { if (error?.code !== "ESRCH") throw error; }
     recoveryBundle = bundle;
     await waitForMacCodexExit();
   } else if (options.restartCodex === true && await stopCodexApp({ confirmConflicts: options.confirmConflicts }) === false) return { canceled: true };
@@ -2099,61 +2255,83 @@ async function switchAccountLocked(accountId, options = {}) {
   if (options.allowed && !options.allowed()) throw new Error("登录操作已改变，已取消自动切换。");
   await ensureCodexFileCredentialStore();
   let reauthCheck = null;
-  await mutateIndex(async (index) => {
-    const target = index.accounts.find((account) => account.id === accountId);
-    if (!target) {
-      throw new Error("Account not found.");
-    }
+  let previousAuthRaw = null;
+  let authReplaced = false;
+  try {
+    await mutateIndex(async (index) => {
+      const target = index.accounts.find((account) => account.id === accountId);
+      if (!target) {
+        throw new Error("Account not found.");
+      }
 
-    const currentContent = await refreshStoredActiveAccount(index);
-    if (currentContent) {
-      await backupCurrentAuth(currentContent, "before-switch");
-    } else if (await pathExists(authPath())) {
-      const raw = await fs.readFile(authPath(), "utf8");
-      await backupCurrentAuth(raw, "unmatched-before-switch");
-    }
+      const currentContent = await refreshStoredActiveAccount(index);
+      if (currentContent) {
+        previousAuthRaw = currentContent;
+        await backupCurrentAuth(currentContent, "before-switch");
+      } else if (await pathExists(authPath())) {
+        const raw = await fs.readFile(authPath(), "utf8");
+        previousAuthRaw = raw;
+        await backupCurrentAuth(raw, "unmatched-before-switch");
+      }
 
-    const targetContent = await loadAccountAuth(target.id);
-    const validation = validateAuthJson(targetContent);
-    if (identityKey(validation.identity) !== identityKey(target.identity)) throw new Error("保存的凭证与账号不一致，请重新登录后保存。");
-    let sourceIdentity = null;
-    try { sourceIdentity = (await readCurrentAuth()).identity; } catch { /* Legacy desktops may have no active login. */ }
-    await preserveProjectState({ codexHome: codexDir(), sourceIdentity, targetIdentity: validation.identity,
-      backup: backupCodexProjectState, writeAtomic: writeTextAtomic,
-      beforeWrite: async () => {
-        await assertCodexStopped();
-        if (options.allowed && !options.allowed()) throw new Error("登录操作已改变，已取消自动切换。");
-      } });
-    // Do not replace credentials if another client started while backing up.
-    await assertCodexStopped();
-    if (options.allowed && !options.allowed()) throw new Error("登录操作已改变，已取消自动切换。");
-    await atomicWriteAuth(targetContent);
-    if (identityKey((await readCurrentAuth()).identity) !== identityKey(target.identity)) throw new Error("登录凭证被其他程序更改，已停止切换。");
-    const now = new Date().toISOString();
-    Object.assign(target, authTokenStatus(validation.parsed));
-    target.lastSwitchedAt = now;
-    target.updatedAt = now;
-    index.activeAccountId = target.id;
-    reauthCheck = {
-      accountId: target.id,
-      fingerprint: target.authFingerprint,
-      lastRefresh: target.lastRefresh ?? null,
-    };
-  });
-
-  if (options.restartCodex === true) {
-    if (recoveryBundle) {
-      try { await options.openMacThread(); }
-      catch { await runProcess("/usr/bin/open", ["-a", recoveryBundle]); }
+      const targetContent = candidateContent;
+      const validation = candidateAuth;
+      if (identityKey(validation.identity) !== identityKey(target.identity)) throw new Error("保存的凭证与账号不一致，请重新登录后保存。");
+      let sourceIdentity = null;
+      try { sourceIdentity = (await readCurrentAuth()).identity; } catch { /* Legacy desktops may have no active login. */ }
+      await preserveProjectState({ codexHome: codexDir(), sourceIdentity, targetIdentity: validation.identity,
+        backup: backupCodexProjectState, writeAtomic: writeTextAtomic,
+        beforeWrite: async () => {
+          await assertCodexStopped();
+          if (options.allowed && !options.allowed()) throw new Error("登录操作已改变，已取消自动切换。");
+        } });
+      // Do not replace credentials if another client started while backing up.
+      await assertCodexStopped();
+      if (options.allowed && !options.allowed()) throw new Error("登录操作已改变，已取消自动切换。");
+      await atomicWriteAuth(targetContent);
+      authReplaced = true;
+      if (identityKey((await readCurrentAuth()).identity) !== identityKey(target.identity)) throw new Error("登录凭证被其他程序更改，已停止切换。");
+      const now = new Date().toISOString();
+      Object.assign(target, authTokenStatus(validation.parsed));
+      target.lastSwitchedAt = now;
+      target.updatedAt = now;
+      index.activeAccountId = target.id;
+      reauthCheck = {
+        accountId: target.id,
+        fingerprint: target.authFingerprint,
+        lastRefresh: target.lastRefresh ?? null,
+      };
+    });
+  } catch (error) {
+    if (authReplaced && previousAuthRaw) {
+      await atomicWriteAuth(previousAuthRaw).catch(() => {});
     }
-    else await startCodexApp();
+    throw error;
   }
 
   if (reauthCheck) {
     scheduleReauthCheck(reauthCheck.accountId, reauthCheck.fingerprint, reauthCheck.lastRefresh);
   }
 
-  return currentState();
+  let restartError = null;
+  if (options.restartCodex === true) {
+    try {
+      if (recoveryBundle) {
+        try { await options.openMacThread(); }
+        catch { await runProcess("/usr/bin/open", ["-a", recoveryBundle]); }
+      }
+      else await startCodexApp();
+    } catch (error) {
+      restartError = error;
+    }
+  }
+
+  const nextState = await currentState();
+  if (restartError) {
+    broadcastStateChanged();
+    throw Object.assign(new Error(`账号已切换，但重启 Codex 失败：${restartError.message}`), { switched: true, cause: restartError });
+  }
+  return nextState;
 }
 
 async function startAccountReauth(accountId) {
@@ -2230,6 +2408,21 @@ async function deleteAccount(accountId) {
 }
 
 async function deleteAccountLocked(accountId) {
+  const before = await readIndex();
+  const targetAccount = before.accounts.find((item) => item.id === accountId);
+  if (!targetAccount) throw new Error("Account not found.");
+  const targetDeletedKey = identityKey(targetAccount.identity ?? {});
+  let needsStop = false;
+  if (targetDeletedKey) {
+    try {
+      const current = await readCurrentAuth();
+      if (current && identityKey(current.identity) === targetDeletedKey) needsStop = true;
+    } catch { /* Missing/invalid login. */ }
+  }
+  if (needsStop) {
+    await stopCodexApp();
+    await assertCodexStopped();
+  }
   const result = await mutateIndex(async (index) => {
     const account = index.accounts.find((item) => item.id === accountId);
     if (!account) throw new Error("Account not found.");
@@ -2240,18 +2433,16 @@ async function deleteAccountLocked(accountId) {
       let current;
       try { current = await readCurrentAuth(); } catch { /* Missing/invalid login. */ }
       if (current && identityKey(current.identity) === deletedKey) {
-        await stopCodexApp();
-        await assertCodexStopped();
-        // Capture the last refresh after shutdown, just like switching accounts.
-        current = await readCurrentAuth();
-        if (identityKey(current.identity) === deletedKey) {
-          await backupCurrentAuth(current.content, "before-delete-account");
-          await assertCodexStopped();
-          await fs.rm(authPath(), { force: true });
-          removedCurrentAuth = true;
-        } else {
+        if (!needsStop) {
           throw new Error("当前登录已改变，已取消删除。");
         }
+        await assertCodexStopped();
+        await backupCurrentAuth(current.content, "before-delete-account");
+        await assertCodexStopped();
+        await fs.rm(authPath(), { force: true });
+        removedCurrentAuth = true;
+      } else if (needsStop) {
+        throw new Error("当前登录已改变，已取消删除。");
       }
     }
 
@@ -2281,7 +2472,10 @@ function wait(milliseconds) {
 
 async function macProcessIsRunning(processName) {
   try {
-    await runProcess("/usr/bin/pgrep", ["-x", processName]);
+    const args = typeof process.getuid === "function"
+      ? ["-u", String(process.getuid()), "-x", processName]
+      : ["-x", processName];
+    await runProcess("/usr/bin/pgrep", args);
     return true;
   } catch (error) {
     if (error?.exitCode === 1) return false;
@@ -2290,10 +2484,15 @@ async function macProcessIsRunning(processName) {
 }
 
 async function stopCodexAppMac() {
+  lastStoppedMacAppName = null;
   for (const processName of MAC_CODEX_APP_NAMES) {
     if (!(await macProcessIsRunning(processName))) continue;
+    if (!lastStoppedMacAppName) lastStoppedMacAppName = processName;
     try {
-      await runProcess("/usr/bin/pkill", ["-x", processName]);
+      const args = typeof process.getuid === "function"
+        ? ["-u", String(process.getuid()), "-x", processName]
+        : ["-x", processName];
+      await runProcess("/usr/bin/pkill", args);
     } catch (error) {
       if (error?.exitCode !== 1) throw error;
     }
@@ -2321,7 +2520,10 @@ async function waitForMacCodexExit() {
 
 async function startCodexAppMac() {
   const launchErrors = [];
-  for (const appName of MAC_CODEX_APP_NAMES) {
+  const preferred = lastStoppedMacAppName
+    ? [lastStoppedMacAppName, ...MAC_CODEX_APP_NAMES.filter((name) => name !== lastStoppedMacAppName)]
+    : MAC_CODEX_APP_NAMES;
+  for (const appName of preferred) {
     try {
       await runProcess("/usr/bin/open", ["-a", appName]);
       return { ok: true, application: appName };
@@ -2381,7 +2583,15 @@ ${WINDOWS_DESKTOP_SCAN}
 if ($conflicts.Count -gt 0) { ${WINDOWS_CONFLICT_OUTPUT}; exit 0 }
 $targets = @($targets) + @($servers)
 if ($targets.Count -gt 0) {
-  $targets | Stop-Process -Force -ErrorAction SilentlyContinue
+  $targets | ForEach-Object { try { $_.CloseMainWindow() | Out-Null } catch {} }
+  $graceDeadline = [DateTime]::UtcNow.AddSeconds(2.5)
+  do {
+    Start-Sleep -Milliseconds 150
+    $remaining = @(Get-CodexAppProcesses)
+  } while ($remaining.Count -gt 0 -and [DateTime]::UtcNow -lt $graceDeadline)
+  if ($remaining.Count -gt 0) {
+    $targets | Stop-Process -Force -ErrorAction SilentlyContinue
+  }
   $deadline = [DateTime]::UtcNow.AddSeconds(10)
   do {
     Start-Sleep -Milliseconds 150
@@ -2392,6 +2602,7 @@ if ($targets.Count -gt 0) {
   }
   foreach ($server in $servers) {
     if (-not $server.WaitForExit(10000)) { throw 'Codex app-server did not fully exit.' }
+    try { $server.Dispose() } catch {}
   }
 }
 Write-Output '[]'
@@ -2563,8 +2774,27 @@ async function rebuildTrayMenu() {
           active: account.isActive,
           enabled: !account.isActive,
           click: async () => {
-            await switchAccount(account.id, { restartCodex: true });
-            broadcastStateChanged();
+            try {
+              const result = await switchAccount(account.id, {
+                restartCodex: snapshot?.settings?.restartAfterSwitch !== false,
+                confirmConflicts: async (processes) => {
+                  const answer = await showAppMessageBox(mainWindow, {
+                    type: "warning", title: t("Codex 进程冲突"), message: t("后台进程阻止了账号切换"),
+                    detail: `${codexProcessDetails(processes)}\n\n${t("结束这些进程会中断它们正在执行的任务。取消将保留当前账号和 Codex 窗口。")}`,
+                    buttons: [t("取消"), t("结束进程并切换")], defaultId: 0, cancelId: 0, primaryId: 1,
+                  });
+                  return answer.response === 1;
+                },
+              });
+              if (!result?.canceled) broadcastStateChanged();
+            } catch (error) {
+              await showAppMessageBox(mainWindow, {
+                type: "warning", title: t("无法切换账号"),
+                message: error?.message || t("切换账号失败，请重试。"),
+                detail: error?.processes?.length ? codexProcessDetails(error.processes) : "",
+                buttons: [t("知道了")],
+              }).catch(() => {});
+            }
           },
         })
       )
@@ -2614,13 +2844,19 @@ function updateMacTrayQuota(account, currentLabel) {
   const snapshot = account?.quotaSnapshot;
   const session = remainingQuota(snapshot?.session);
   const weekly = remainingQuota(snapshot?.weekly);
+  const label = account?.displayName || currentLabel;
+  const checkedAt = snapshot?.checkedAt || "";
+  const lang = runtimeSettings?.language || "zh-CN";
+  const cacheKey = `${session}|${weekly}|${label}|${checkedAt}|${lang}`;
+  if (cacheKey === lastMacTrayQuotaKey) return;
+  lastMacTrayQuotaKey = cacheKey;
   tray.setImage(renderMacTrayQuotaIcon(session, weekly));
   const percent = value => value === null ? "—" : `${value}%`;
-  const lines = [APP_NAME, account?.displayName || currentLabel];
-  for (const [label, value] of [[t("会话额度"), session], [t("周额度"), weekly]]) {
-    lines.push(t("{0} · 剩余 {1} / 已用 {2}", label, percent(value), percent(value === null ? null : 100 - value)));
+  const lines = [APP_NAME, label];
+  for (const [metricLabel, value] of [[t("会话额度"), session], [t("周额度"), weekly]]) {
+    lines.push(t("{0} · 剩余 {1} / 已用 {2}", metricLabel, percent(value), percent(value === null ? null : 100 - value)));
   }
-  if (snapshot?.checkedAt) lines.push(t("快照时间：{0}", new Date(snapshot.checkedAt).toLocaleString(runtimeSettings?.language || "zh-CN")));
+  if (checkedAt) lines.push(t("快照时间：{0}", new Date(checkedAt).toLocaleString(lang)));
   tray.setToolTip(lines.join("\n"));
 }
 
@@ -4750,7 +4986,7 @@ function createRecoveryCountdownWindow() {
     title: t("CodexAuth 自动切换确认"), icon: appIconPath(), show: false,
     frame: false, movable: true, resizable: false, maximizable: false, minimizable: false,
     alwaysOnTop: true, skipTaskbar: true, transparent: true, backgroundColor: "#00000000",
-    webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true,
+    webPreferences: { preload: path.join(__dirname, "recovery-countdown-preload.js"), contextIsolation: true,
       nodeIntegration: false, sandbox: true, webSecurity: true, backgroundThrottling: false },
   });
   if (isMac) win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -5026,10 +5262,13 @@ function expandWidgetDock() {
   widgetDockState.collapsed = false;
   widgetDockState.edgeHoverArmed = true;
   widgetDockState.collapseRetryCount = 0;
+  if (widgetDockState.pollTimer) {
+    clearInterval(widgetDockState.pollTimer);
+    widgetDockState.pollTimer = null;
+  }
   setWidgetDockSizing(false);
   setWidgetDockBounds(widgetDockState.expandedBounds);
   updateWidgetDockHint(widgetDockState.edge);
-  startWidgetDockPointerPoll();
 }
 
 function collapseWidgetDock({ force = false } = {}) {
@@ -5480,7 +5719,14 @@ if (hasSingleInstanceLock) {
     if (isWindows) {
       app.setAppUserModelId(APP_ID);
     }
-    Menu.setApplicationMenu(null);
+    if (isMac && typeof Menu.buildFromTemplate === "function") {
+      Menu.setApplicationMenu(Menu.buildFromTemplate([
+        { role: "appMenu" },
+        { role: "editMenu" },
+      ]));
+    } else {
+      Menu.setApplicationMenu(null);
+    }
     await ensureStoreDirs();
     await cleanupLoginSessions();
     await recoverStoreIfNeeded();
@@ -5507,6 +5753,7 @@ if (hasSingleInstanceLock) {
     await startSessionsWatcher();
     await startSessionsPolling();
     startSubscriptionPolling();
+    startTokenKeepAlive();
     startAuthRevocationPolling();
     await startAutoRecovery();
     scheduleStartupUpdateCheck();
@@ -5526,7 +5773,8 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", (event) => {
-  if (!onlineQuitReady && (accountLogin?.isBusy() || onlineAccounts)) {
+  const hasOnlineWork = typeof onlineAccounts?.hasPendingWork === "function" ? onlineAccounts.hasPendingWork() : Boolean(onlineAccounts);
+  if (!onlineQuitReady && (accountLogin?.isBusy() || hasOnlineWork)) {
     event.preventDefault();
     if (!loginQuitPending) {
       loginQuitPending = true;
@@ -5538,6 +5786,7 @@ app.on("before-quit", (event) => {
         app.quit();
       })().catch(() => {
         loginQuitPending = false;
+        isQuitting = false;
         onlineAccounts?.resume();
         configureAutoRecovery();
         dialog.showErrorBox("凭据尚未保存", "新的登录凭据尚未成功保存，已暂缓退出。请检查磁盘空间与文件权限后重试，避免丢失续期结果。");
@@ -5548,6 +5797,7 @@ app.on("before-quit", (event) => {
   isQuitting = true;
   subscriptionReader?.stop();
   if (subscriptionTimer) clearInterval(subscriptionTimer);
+  if (tokenKeepAliveInterval) clearInterval(tokenKeepAliveInterval);
   if (widgetBoundsSaveTimer) {
     clearTimeout(widgetBoundsSaveTimer);
     widgetBoundsSaveTimer = null;

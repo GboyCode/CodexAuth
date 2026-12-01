@@ -398,6 +398,7 @@
     "仍有其他本地任务在运行，暂缓切换账号。": "Waiting for other local tasks to finish before switching.",
     "仍有其他本地任务在运行或状态未确认，暂缓切换账号。": "Waiting until other local tasks are confirmed idle before switching.",
     "无法确认本地任务状态，暂缓切换账号。": "Unable to confirm local task status. Account switching is postponed.",
+    "切换账号失败，请重试。": "Failed to switch account. Please try again.",
     "部分本地任务状态读取失败，暂缓切换账号。": "Some local task statuses could not be read. Account switching is postponed.",
     "本地任务状态不完整，暂缓切换账号。": "Local task status is incomplete. Account switching is postponed.",
     "仍有其他目标在运行，暂缓切换账号。": "Waiting for other goals to finish before switching.",

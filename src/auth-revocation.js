@@ -63,9 +63,10 @@ function readAuthRevocation({ dbPath, sinceMs, now = Date.now(), DatabaseSync = 
   let db;
   try {
     db = new DatabaseSync(dbPath, { readOnly: true });
+    try { db.exec("PRAGMA busy_timeout=1000"); } catch { /* Best-effort for mock DBs. */ }
     const rows = db.prepare(`select ts, ts_nanos, feedback_log_body from logs
       where ts >= ? and (feedback_log_body like '%auth_recovery_outcome="recovery_%'
-        or feedback_log_body like '%auth_error_code="_%')
+        or (feedback_log_body like '%auth_error_code="%' and feedback_log_body not like '%auth_error_code=""%'))
       order by ts desc, ts_nanos desc, id desc limit ${MAX_ROWS}`).all(Math.floor(since / 1000));
     return latestAuthRevocation(rows.reverse(), since);
   } finally {

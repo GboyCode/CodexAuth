@@ -13,12 +13,31 @@ const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const terminal = new Set(["completed", "interrupted", "failed"]);
 const busyError = () => Object.assign(new Error("其他任务仍在运行、排队或状态未确认，已暂缓切换。"), { code: "ONLINE_PREFLIGHT" });
 
+function latestSqliteFile(home, prefix, fallback) {
+  try {
+    const pattern = new RegExp(`^${prefix}_(\\d+)\\.sqlite$`);
+    const matches = fs.readdirSync(home)
+      .map((name) => {
+        const match = pattern.exec(name);
+        return match ? { name, version: Number(match[1]) } : null;
+      })
+      .filter(Boolean)
+      .sort((left, right) => right.version - left.version);
+    if (matches.length) return matches[0].name;
+  } catch { /* Fall back to the default filename. */ }
+  return fallback;
+}
+
 function withHistory(home, read) {
   const { DatabaseSync } = require("node:sqlite");
   let db;
   try {
-    db = new DatabaseSync(path.join(home, "state_5.sqlite"), { readOnly: true });
-    for (const [alias, file] of [["history", "thread_history_1.sqlite"], ["queue", "queue_1.sqlite"]]) {
+    const stateFile = latestSqliteFile(home, "state", "state_5.sqlite");
+    const historyFile = latestSqliteFile(home, "thread_history", "thread_history_1.sqlite");
+    const queueFile = latestSqliteFile(home, "queue", "queue_1.sqlite");
+    db = new DatabaseSync(path.join(home, stateFile), { readOnly: true });
+    db.exec("PRAGMA busy_timeout=1000");
+    for (const [alias, file] of [["history", historyFile], ["queue", queueFile]]) {
       const url = pathToFileURL(path.join(home, file));
       url.search = "mode=ro";
       db.prepare(`ATTACH DATABASE ? AS ${alias}`).run(url.href);
@@ -206,7 +225,7 @@ function createMacRecovery({ home, goals, readAuth, run = exec, resolveExecutabl
     readUsage: () => readActiveUsage(readAuth),
     async beforeQuit(checkJobs) {
       const { bundle } = await resolveRuntime();
-      const { stdout } = await run("/bin/ps", ["-axo", "pid=,ppid=,comm="], { timeout: 5000 });
+      const { stdout } = await run("/bin/ps", ["-xo", "pid=,ppid=,comm="], { timeout: 5000 });
       const pid = desktopPid(stdout, bundle);
       if (!await checkJobs() || listThreads(home).unavailableSources.length) throw busyError();
       if (!historyCaughtUp(home)) throw Object.assign(busyError(), { reason: "history-not-synced" });

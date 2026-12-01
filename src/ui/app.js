@@ -547,6 +547,7 @@ function renderAccounts(snapshot) {
     return;
   }
   state.accountsRenderDeferred = false;
+  const previousScrollTop = els.accountList.scrollTop;
   const focused = document.activeElement;
   const focusedAccount = focused?.closest(".account-card")?.dataset.accountId;
   const focusedAction = focused?.dataset.accountAction;
@@ -570,6 +571,7 @@ function renderAccounts(snapshot) {
   snapshot.accounts.forEach((account) => {
     els.accountList.append(accountCard(account));
   });
+  if (previousScrollTop > 0) els.accountList.scrollTop = previousScrollTop;
   if (focusedAccount && focusedAction) {
     const card = [...els.accountList.children].find((item) => item.dataset.accountId === focusedAccount);
     card?.querySelector(`[data-account-action="${focusedAction}"]`)?.focus({ preventScroll: true });
@@ -771,7 +773,7 @@ async function renderAllAccountsQuota() {
     const empty = document.createElement("p");
     empty.className = "all-account-no-data";
     empty.textContent = t("全部账号额度暂时不可用");
-    els.allAccountsGrid.append(empty);
+    els.allAccountsGrid.replaceChildren(empty);
     if (error instanceof Error) console.warn(error.message);
   }
 }
@@ -934,7 +936,11 @@ function renderAccountLogin(login = {}) {
 
 async function loginAccount() {
   els.loginAccountBtn.disabled = true;
-  try { renderAccountLogin(await api.loginAccount(els.displayNameInput.value)); }
+  try {
+    const status = await api.loginAccount(els.displayNameInput.value);
+    els.displayNameInput.value = "";
+    renderAccountLogin(status);
+  }
   catch (error) { els.loginAccountBtn.disabled = false; showToast(error.message); }
 }
 
@@ -1200,12 +1206,23 @@ function wireEvents() {
     els.renameDialog.close("ok");
   });
   api.onStateChanged((payload) => {
+    if (document.hidden) {
+      state.dirtyOnVisible = true;
+      return;
+    }
     const scope = payload?.scope || "accounts";
     if (scope === "quota" && state.activePage === "usage") {
       readQuota(true).catch((error) => showToast(error.message));
+      renderAllAccountsQuota().catch(() => {});
       return;
     }
     refresh(true).catch((error) => showToast(error.message));
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && state.dirtyOnVisible) {
+      state.dirtyOnVisible = false;
+      refresh(true).catch((error) => showToast(error.message));
+    }
   });
 }
 
