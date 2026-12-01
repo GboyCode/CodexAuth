@@ -180,16 +180,40 @@ function showToast(message) {
   }, 2600);
 }
 
+const refreshStateTimers = new WeakMap();
+
+function flashRefreshState(element, nextState) {
+  if (!element || typeof element.setAttribute !== "function") return;
+  const previousTimer = refreshStateTimers.get(element);
+  if (previousTimer && typeof window.clearTimeout === "function") window.clearTimeout(previousTimer);
+  if (!nextState) {
+    element.removeAttribute?.("data-refresh-state");
+    refreshStateTimers.delete(element);
+    return;
+  }
+  element.setAttribute("data-refresh-state", nextState);
+  if (typeof window.setTimeout === "function") {
+    const timer = window.setTimeout(() => {
+      element.removeAttribute?.("data-refresh-state");
+      refreshStateTimers.delete(element);
+    }, 2200);
+    refreshStateTimers.set(element, timer);
+  }
+}
+
 function setBusy(element, busy, text) {
   if (!element) return;
   if (busy) {
+    flashRefreshState(element, null);
     element.dataset.previousText = element.textContent;
     element.textContent = text;
     element.disabled = true;
+    element.setAttribute?.("aria-busy", "true");
     return;
   }
   element.textContent = element.dataset.previousText || element.textContent;
   element.disabled = false;
+  element.removeAttribute?.("aria-busy");
 }
 
 async function withAction(element, busyText, task) {
@@ -669,11 +693,13 @@ async function refreshAllAccountsQuota() {
   if (state.overviewRefreshing) return;
   state.overviewRefreshing = true;
   state.overviewRefreshFailures.clear();
+  flashRefreshState(els.overviewRefreshBtn, null);
   els.overviewRefreshBtn.disabled = true;
   els.overviewRefreshBtn.setAttribute("aria-busy", "true");
   els.overviewRefreshBtn.textContent = t("读取账号…");
   els.overviewRefreshStatus.hidden = false;
   els.overviewRefreshStatus.textContent = t("正在读取账号列表…");
+  let refreshOutcome = null;
   try {
     const data = await api.getAllAccountsQuota();
     if (!Array.isArray(data?.accounts)) throw new Error(t("账号列表暂时不可用，请稍后重试。"));
@@ -696,13 +722,18 @@ async function refreshAllAccountsQuota() {
     els.overviewRefreshStatus.textContent = total
       ? t("已刷新 {0}/{1} 个账号{2}", refreshed, total, refreshed < total ? t(" · {0} 个失败", total - refreshed) : "")
       : t("暂无账号");
+    if (total > 0) {
+      refreshOutcome = refreshed === total ? "done" : refreshed > 0 ? "partial" : "error";
+    }
   } catch (error) {
     els.overviewRefreshStatus.textContent = error.message || t("批量刷新失败，请稍后重试。");
+    refreshOutcome = "error";
   } finally {
     state.overviewRefreshing = false;
     els.overviewRefreshBtn.disabled = false;
     els.overviewRefreshBtn.removeAttribute("aria-busy");
     els.overviewRefreshBtn.textContent = t("刷新");
+    if (refreshOutcome) flashRefreshState(els.overviewRefreshBtn, refreshOutcome);
   }
 }
 
@@ -836,7 +867,12 @@ async function loadDashboard(silent = false, options = {}) {
     await read();
     return;
   }
-  await withAction(els.statsRefreshBtn, t("刷新中"), read);
+  let ok = false;
+  await withAction(els.statsRefreshBtn, t("刷新中"), async () => {
+    await read();
+    ok = !state.quotaDashboard?.quota?.error;
+  });
+  flashRefreshState(els.statsRefreshBtn, ok ? "done" : "error");
 }
 
 let transferMode = "export";

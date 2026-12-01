@@ -34,11 +34,16 @@ button, a, input, summary { -webkit-tap-highlight-color: transparent; }
   outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
-button:disabled {
+button:disabled:not([aria-busy="true"]) {
   cursor: default;
-  opacity: 0.5;
+  opacity: 0.48;
   transform: none !important;
   box-shadow: none !important;
+}
+button[aria-busy="true"] {
+  cursor: progress;
+  opacity: 0.92;
+  transform: none !important;
 }
 ::selection { color: var(--ink); background: #dedee2; }
 
