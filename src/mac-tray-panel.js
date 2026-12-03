@@ -66,7 +66,7 @@ function createMacTrayPanel({ BrowserWindow, screen, tray, hardenWindow, prefers
         opening = false;
         clearOpeningTimer();
         if (requested) {
-          if (!win.isFocused()) activate();
+          if (typeof win.isFocused === "function" && !win.isFocused()) activate();
           win.focus();
           // AppKit restores the previous first responder while ordering in.
           // Reset renderer focus after that native restoration has completed.
@@ -108,7 +108,7 @@ function createMacTrayPanel({ BrowserWindow, screen, tray, hardenWindow, prefers
         if (!opening) return;
         opening = false;
         if (requested && win && !win.isDestroyed()) {
-          if (!win.isFocused()) { activate(); win.focus(); }
+          if (typeof win.isFocused === "function" && !win.isFocused()) { activate(); win.focus(); }
           win.webContents.send("mac-panel:visibility", { visible: true });
         }
       }, 250);
