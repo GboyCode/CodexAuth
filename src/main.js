@@ -23,6 +23,8 @@ const { spawn } = require("node:child_process");
 const { fileCredentialStoreConfig, resolveCodexHome } = require("./codex-config");
 const { WINDOWS_DESKTOP_SCAN, WINDOWS_WRITERS_SCAN, WINDOWS_CONFLICT_OUTPUT,
   parseProcessRecords, canStopConflicts, stopConflictsScript } = require("./codex-process-guard");
+const { createWindowsDpapiWorker } = require("./windows-dpapi-worker");
+let windowsDpapiWorker = null;
 const { normalizeSubscription, subscriptionFromClaims, mergeSubscriptionClaims, accountSubscription } = require("./subscription");
 const { createSubscriptionReader } = require("./subscription-client");
 const { createQuotaIconRenderer, remainingQuota } = require("./mac-tray-quota");
@@ -725,6 +727,13 @@ function runPowerShell(script, stdinText = "", options = {}) {
   );
 }
 
+function getWindowsDpapiWorker() {
+  if (!windowsDpapiWorker) {
+    windowsDpapiWorker = createWindowsDpapiWorker({ spawnProcess: spawn });
+  }
+  return windowsDpapiWorker;
+}
+
 async function protectText(plainText) {
   if (isMac) {
     if (!safeStorage.isEncryptionAvailable()) {
@@ -735,16 +744,7 @@ async function protectText(plainText) {
   if (!isWindows) {
     throw new Error("Credential storage is supported on Windows and macOS only.");
   }
-  const input = Buffer.from(plainText, "utf8").toString("base64");
-  const script = `
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Security
-$inputText = [Console]::In.ReadToEnd()
-$bytes = [Convert]::FromBase64String($inputText.Trim())
-$protected = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
-[Console]::Out.Write([Convert]::ToBase64String($protected))
-`;
-  return runPowerShell(script, input, { timeoutMs: 15000, sanitizeError: true });
+  return getWindowsDpapiWorker().protect(plainText);
 }
 
 async function unprotectText(cipherText) {
@@ -757,15 +757,7 @@ async function unprotectText(cipherText) {
   if (!isWindows) {
     throw new Error("Credential storage is supported on Windows and macOS only.");
   }
-  const script = `
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Security
-$inputText = [Console]::In.ReadToEnd()
-$bytes = [Convert]::FromBase64String($inputText.Trim())
-$plain = [System.Security.Cryptography.ProtectedData]::Unprotect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
-[Console]::Out.Write([Text.Encoding]::UTF8.GetString($plain))
-`;
-  return runPowerShell(script, cipherText, { timeoutMs: 15000, sanitizeError: true });
+  return getWindowsDpapiWorker().unprotect(cipherText);
 }
 
 function base64UrlDecode(input) {
@@ -991,6 +983,7 @@ async function saveAccountAuth(accountId, content) {
   await ensureStoreDirs();
   const encrypted = await protectText(content);
   await writeTextAtomic(accountBlobPath(accountId), `${encrypted}\n`);
+  return encrypted;
 }
 
 function authLastRefresh(parsed) {
@@ -1819,13 +1812,13 @@ async function importPortableCredentials(password, selectionId) {
   });
 }
 
-async function backupCurrentAuth(content, reason) {
+async function backupCurrentAuth(content, reason, { encrypted: preEncrypted = null } = {}) {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const backupPath = path.join(
     backupsDir(),
     `auth-${reason}-${stamp}.json.${credentialFileExtension()}`
   );
-  const encrypted = await protectText(content);
+  const encrypted = typeof preEncrypted === "string" && preEncrypted ? preEncrypted : await protectText(content);
   await writeTextAtomic(backupPath, `${encrypted}\n`);
   await pruneAuthBackups();
   return backupPath;
@@ -1922,11 +1915,11 @@ async function refreshStoredActiveAccount(index) {
     // even when activeAccountId is null or out of sync.
     const matched = index.accounts.find((account) => identityKey(account.identity ?? {}) === currentKey);
     if (matched) {
-      await saveAccountAuth(matched.id, current.content);
+      const encrypted = await saveAccountAuth(matched.id, current.content);
       const now = new Date().toISOString();
       markAccountAuthSnapshot(matched, current, current.content, now, { trustedLogin: hasNewLoginSnapshot(matched, current) });
       matched.lastSyncedAt = now;
-      return current.content;
+      return { content: current.content, encrypted, identity: current.identity };
     }
   } catch {
     return null;
@@ -2337,8 +2330,11 @@ async function switchAccountLocked(accountId, options = {}) {
     try { process.kill(pid, "SIGTERM"); } catch (error) { if (error?.code !== "ESRCH") throw error; }
     recoveryBundle = bundle;
     await waitForMacCodexExit();
-  } else if (options.restartCodex === true && await stopCodexApp({ confirmConflicts: options.confirmConflicts }) === false) return { canceled: true };
-  await assertCodexStopped();
+  } else if (options.restartCodex === true) {
+    if (await stopCodexApp({ confirmConflicts: options.confirmConflicts }) === false) return { canceled: true };
+  } else {
+    await assertCodexStopped();
+  }
   if (options.allowed && !options.allowed()) throw new Error("登录操作已改变，已取消自动切换。");
   await ensureCodexFileCredentialStore();
   let reauthCheck = null;
@@ -2351,29 +2347,31 @@ async function switchAccountLocked(accountId, options = {}) {
         throw new Error("Account not found.");
       }
 
-      const currentContent = await refreshStoredActiveAccount(index);
-      if (currentContent) {
-        previousAuthRaw = currentContent;
-        await backupCurrentAuth(currentContent, "before-switch");
+      const currentSnapshot = await refreshStoredActiveAccount(index);
+      let sourceIdentity = currentSnapshot?.identity ?? null;
+      if (currentSnapshot?.content) {
+        previousAuthRaw = currentSnapshot.content;
+        await backupCurrentAuth(currentSnapshot.content, "before-switch", { encrypted: currentSnapshot.encrypted });
       } else if (await pathExists(authPath())) {
         const raw = await fs.readFile(authPath(), "utf8");
         previousAuthRaw = raw;
         await backupCurrentAuth(raw, "unmatched-before-switch");
+        try { sourceIdentity = validateAuthJson(raw).identity; } catch { /* Legacy desktops may have invalid login. */ }
       }
 
       const targetContent = candidateContent;
       const validation = candidateAuth;
       if (identityKey(validation.identity) !== identityKey(target.identity)) throw new Error("保存的凭证与账号不一致，请重新登录后保存。");
-      let sourceIdentity = null;
-      try { sourceIdentity = (await readCurrentAuth()).identity; } catch { /* Legacy desktops may have no active login. */ }
+      let verifiedStoppedAfterBackup = false;
       await preserveProjectState({ codexHome: codexDir(), sourceIdentity, targetIdentity: validation.identity,
         backup: backupCodexProjectState, writeAtomic: writeTextAtomic,
         beforeWrite: async () => {
           await assertCodexStopped();
+          verifiedStoppedAfterBackup = true;
           if (options.allowed && !options.allowed()) throw new Error("登录操作已改变，已取消自动切换。");
         } });
       // Do not replace credentials if another client started while backing up.
-      await assertCodexStopped();
+      if (!verifiedStoppedAfterBackup) await assertCodexStopped();
       if (options.allowed && !options.allowed()) throw new Error("登录操作已改变，已取消自动切换。");
       await atomicWriteAuth(targetContent);
       authReplaced = true;
@@ -2671,9 +2669,9 @@ if ($conflicts.Count -gt 0) { ${WINDOWS_CONFLICT_OUTPUT}; exit 0 }
 $targets = @($targets) + @($servers)
 if ($targets.Count -gt 0) {
   $targets | ForEach-Object { try { $_.CloseMainWindow() | Out-Null } catch {} }
-  $graceDeadline = [DateTime]::UtcNow.AddSeconds(2.5)
+  $graceDeadline = [DateTime]::UtcNow.AddSeconds(1.2)
   do {
-    Start-Sleep -Milliseconds 150
+    Start-Sleep -Milliseconds 100
     $remaining = @(Get-CodexAppProcesses)
   } while ($remaining.Count -gt 0 -and [DateTime]::UtcNow -lt $graceDeadline)
   if ($remaining.Count -gt 0) {
@@ -2736,19 +2734,19 @@ async function startCodexApp() {
   if (!isWindows) throw new Error("Unsupported platform.");
   const script = `
 $ErrorActionPreference = 'Stop'
-$package = Get-AppxPackage -Name 'OpenAI.Codex' -ErrorAction SilentlyContinue | Sort-Object Version -Descending | Select-Object -First 1
-$startApp = Get-StartApps | Where-Object { $_.AppID -like 'OpenAI.Codex_*!App' } | Select-Object -First 1
-if ($startApp -and $startApp.AppID) {
-  Start-Process -FilePath 'explorer.exe' -ArgumentList "shell:AppsFolder\\$($startApp.AppID)"
+$alias = Join-Path $env:LOCALAPPDATA 'Microsoft\\WindowsApps\\Codex.exe'
+if (Test-Path $alias) {
+  Start-Process -FilePath $alias
   exit 0
 }
+$package = Get-AppxPackage -Name 'OpenAI.Codex' -ErrorAction SilentlyContinue | Sort-Object Version -Descending | Select-Object -First 1
 if ($package -and $package.PackageFamilyName) {
   Start-Process -FilePath 'explorer.exe' -ArgumentList "shell:AppsFolder\\$($package.PackageFamilyName)!App"
   exit 0
 }
-$alias = Join-Path $env:LOCALAPPDATA 'Microsoft\\WindowsApps\\Codex.exe'
-if (Test-Path $alias) {
-  Start-Process -FilePath $alias
+$startApp = Get-StartApps | Where-Object { $_.AppID -like 'OpenAI.Codex_*!App' } | Select-Object -First 1
+if ($startApp -and $startApp.AppID) {
+  Start-Process -FilePath 'explorer.exe' -ArgumentList "shell:AppsFolder\\$($startApp.AppID)"
   exit 0
 }
 throw 'Cannot find Codex App launcher.'
@@ -5897,6 +5895,7 @@ app.on("before-quit", (event) => {
   if (subscriptionTimer) clearInterval(subscriptionTimer);
   if (tokenKeepAliveInterval) clearInterval(tokenKeepAliveInterval);
   autoQuotaRefresher?.stop();
+  windowsDpapiWorker?.close();
   if (widgetBoundsSaveTimer) {
     clearTimeout(widgetBoundsSaveTimer);
     widgetBoundsSaveTimer = null;
