@@ -83,8 +83,10 @@ const { createRecoveryCountdown, DEFAULT_COUNTDOWN_SECONDS, normalizeCountdownSe
   normalizeCountdownPosition, countdownBounds } = require("./recovery-countdown");
 const { createDesktopBridge, readLocalThreadAnchor, readLocalThreadMetadata } = require("./codex-desktop-bridge");
 const { createDesktopQuotaReader, quotaFromDesktopUsage } = require("./quota/desktop-quota");
-const { createOnlineAccounts, SOURCE: ONLINE_ACCOUNT_SOURCE } = require("./quota/online-accounts");
+const { createOnlineAccounts, SOURCE: ONLINE_ACCOUNT_SOURCE, requestJson: requestOnlineJson, parseUsage: parseOnlineUsage, USAGE_URL: ONLINE_USAGE_URL } = require("./quota/online-accounts");
+const { createAutoQuotaRefresher, DEFAULT_STALE_AGE_MS } = require("./quota/auto-refresh");
 let onlineAccounts = null;
+let autoQuotaRefresher = null;
 let subscriptionReader = null;
 let subscriptionTimer = null;
 let onlineQuitReady = false;
@@ -506,6 +508,7 @@ function defaultSettings() {
     quotaMode: QUOTA_MODE_LOCAL,
     launchAtLogin: false,
     restartAfterSwitch: true,
+    autoRefreshQuota: true,
     autoSwitchOnLimit: false,
     autoSwitchCountdownSeconds: DEFAULT_COUNTDOWN_SECONDS,
     autoResetOnWeeklyLimit: false,
@@ -526,6 +529,7 @@ function normalizeSettings(settings) {
     language: normalizeLanguage(normalized.language),
     launchAtLogin: normalized.launchAtLogin === true,
     restartAfterSwitch: normalized.restartAfterSwitch !== false,
+    autoRefreshQuota: normalized.autoRefreshQuota !== false,
     autoSwitchOnLimit: normalized.autoSwitchOnLimit === true,
     autoSwitchCountdownSeconds: normalizeCountdownSeconds(normalized.autoSwitchCountdownSeconds),
     autoResetOnWeeklyLimit: normalized.autoResetOnWeeklyLimit === true,
@@ -1191,10 +1195,92 @@ function startTokenKeepAlive() {
       if (isQuitting) return;
       scheduleAuthSync();
       runTokenKeepAlivePass().catch(() => {});
+      autoQuotaRefresher?.onWake();
     };
     powerMonitor.on("resume", onWake);
     powerMonitor.on("unlock-screen", onWake);
   }
+}
+
+// Read-only online check for the macOS active account. Never modifies or rotates auth.json.
+async function refreshMacActiveAccountOnline(accountId) {
+  if (!isMac || isQuitting) return { refreshed: false };
+  let current;
+  try { current = await readCurrentAuth(); } catch { return { refreshed: false }; }
+  const currentKey = identityKey(current.identity);
+  const userId = current.identity?.userId;
+  const accessToken = current.parsed?.tokens?.access_token;
+  if (!currentKey || !userId || !accessToken) return { refreshed: false };
+  const index = await readIndex();
+  const account = index.accounts.find((item) => item.id === accountId && identityKey(item.identity ?? {}) === currentKey);
+  if (!account || account.needsReauth) return { refreshed: false };
+
+  let response;
+  try {
+    response = await requestOnlineJson(ONLINE_USAGE_URL, {
+      headers: { Authorization: `Bearer ${accessToken}`, "ChatGPT-Account-Id": userId },
+    });
+  } catch {
+    return { refreshed: false };
+  }
+  if (response.status !== 200) {
+    return { refreshed: false, httpStatus: response.status };
+  }
+  let parsedQuota;
+  try {
+    parsedQuota = {
+      ...parseOnlineUsage(response.data, userId),
+      authFingerprint: fingerprint(current.content),
+      identityKey: currentKey,
+    };
+  } catch {
+    return { refreshed: false };
+  }
+  const saved = await mutateIndex(async (nextIndex) => {
+    const target = nextIndex.accounts.find((item) => item.id === accountId);
+    if (!target || identityKey(target.identity ?? {}) !== currentKey) return { write: false, value: false };
+    if (Date.parse(target.quotaSnapshot?.checkedAt) > Date.parse(parsedQuota.checkedAt)) return { write: false, value: false };
+    target.quotaSnapshot = parsedQuota;
+    target.quotaSnapshotUpdatedAt = parsedQuota.checkedAt;
+    target.onlineQuotaStatus = quotaQueryStatus(target.onlineQuotaStatus, {
+      checkedAt: parsedQuota.checkedAt, error: null, source: ONLINE_ACCOUNT_SOURCE,
+    });
+    return { value: true };
+  });
+  if (saved) {
+    macQuotaCache.invalidate();
+    localDataCache.invalidate();
+    broadcastStateChanged({ scope: "quota" });
+  }
+  return { refreshed: saved === true };
+}
+
+function getAutoQuotaRefresher() {
+  if (autoQuotaRefresher) return autoQuotaRefresher;
+  autoQuotaRefresher = createAutoQuotaRefresher({
+    listAccounts: async () => {
+      const index = await readIndex();
+      return { activeAccountId: index.activeAccountId, accounts: index.accounts };
+    },
+    isBusy: () => isQuitting || accountLogin?.isBusy() === true,
+    canRefreshActive: () => isMac,
+    refreshActiveAccount: (id) => refreshMacActiveAccountOnline(id),
+    refreshBackupAccount: async (id) => {
+      const result = await getOnlineAccounts().check(id, { force: true, manual: false });
+      const index = await readIndex();
+      const account = index.accounts.find((item) => item.id === id);
+      return {
+        refreshed: Boolean(result?.quota),
+        httpStatus: account?.onlineQuotaStatus?.httpStatus ?? null,
+      };
+    },
+  });
+  return autoQuotaRefresher;
+}
+
+function configureAutoQuotaRefresher() {
+  const enabled = runtimeSettings?.autoRefreshQuota !== false;
+  getAutoQuotaRefresher().configure(enabled);
 }
 
 function portableSnapshotRisk(previous, incoming) {
@@ -1340,6 +1426,7 @@ async function updateSettings(patch) {
   if (resetPolicyChanged) await autoRecovery?.invalidate();
   if (!autoRecovery && runtimeSettings.autoSwitchOnLimit) await startAutoRecovery();
   else configureAutoRecovery();
+  configureAutoQuotaRefresher();
   return currentState();
 }
 
@@ -4802,8 +4889,10 @@ async function getQuota(options = {}) {
         const files = (await macQuotaCache.getSessionFiles(sessionsDir(), walkSessionFiles)).slice(0, 5);
         latest = await readLatestLocalQuota({ since: scope.since, files });
       }
-      const quota = resolveQuota(scope, latest);
-      if (latest) await saveAccountQuotaSnapshot(scope.accountId, quota, scope.since);
+      const storedOnline = scope.accountQuotaSnapshot?.source === ONLINE_ACCOUNT_SOURCE ? scope.accountQuotaSnapshot : null;
+      const useStoredOnline = storedOnline && (!latest || Date.parse(storedOnline.checkedAt) > Date.parse(latest.checkedAt || 0));
+      const quota = useStoredOnline ? storedOnline : resolveQuota(scope, latest);
+      if (latest && !useStoredOnline) await saveAccountQuotaSnapshot(scope.accountId, quota, scope.since);
       return { quota, scope, checkedAt: new Date().toISOString() };
     });
   }
@@ -5603,6 +5692,10 @@ async function checkAccountQuota(accountId) {
   const scope = await dashboardScope();
   if (scope.hasCurrentAuth && scope.accountId === accountId) {
     if (isMac) {
+      const onlineResult = await refreshMacActiveAccountOnline(accountId);
+      if (onlineResult?.refreshed) {
+        return { refreshed: true, available: null, reason: "在线额度已更新。" };
+      }
       const result = await getQuota({ force: true });
       const refreshed = !!result.quota && !["unavailable", "account-cache"].includes(result.quota.source);
       broadcastStateChanged({ scope: "quota" });
@@ -5677,6 +5770,10 @@ function registerIpc() {
   });
   ipcMain.handle("codex:restart", () => restartCodexAppQueued());
   ipcMain.handle("quota:get", (_event, options) => getQuota(options));
+  ipcMain.handle("quota:refresh-stale", () => {
+    if (runtimeSettings?.autoRefreshQuota === false) return { ran: false, refreshed: 0 };
+    return getAutoQuotaRefresher().runNow({ maxAgeMs: DEFAULT_STALE_AGE_MS, reason: "usage-page" });
+  });
   ipcMain.handle("dashboard:get", () => getDashboard());
   ipcMain.handle("dashboard:all-accounts", () => getAllAccountsQuotaSummary());
   ipcMain.handle("dashboard:all-usage", () => ({ available: false }));
@@ -5754,6 +5851,7 @@ if (hasSingleInstanceLock) {
     await startSessionsPolling();
     startSubscriptionPolling();
     startTokenKeepAlive();
+    configureAutoQuotaRefresher();
     startAuthRevocationPolling();
     await startAutoRecovery();
     scheduleStartupUpdateCheck();
@@ -5798,6 +5896,7 @@ app.on("before-quit", (event) => {
   subscriptionReader?.stop();
   if (subscriptionTimer) clearInterval(subscriptionTimer);
   if (tokenKeepAliveInterval) clearInterval(tokenKeepAliveInterval);
+  autoQuotaRefresher?.stop();
   if (widgetBoundsSaveTimer) {
     clearTimeout(widgetBoundsSaveTimer);
     widgetBoundsSaveTimer = null;

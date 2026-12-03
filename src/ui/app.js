@@ -87,6 +87,7 @@ const els = {
   transferSubmit: document.querySelector("#transferSubmit"),
   accountList: document.querySelector("#accountList"),
   restartAfterSwitch: document.querySelector("#restartAfterSwitch"),
+  autoRefreshQuota: document.querySelector("#autoRefreshQuota"),
   autoSwitchOnLimit: document.querySelector("#autoSwitchOnLimit"),
   autoSwitchCountdownSeconds: document.querySelector("#autoSwitchCountdownSeconds"),
   countdownDecrease: document.querySelector("#countdownDecrease"),
@@ -260,10 +261,11 @@ function setActivePage(page) {
     stopDashboardAutoRefresh();
   }
 
-  if (isUsage && !state.dashboardLoaded) {
+  if (isUsage) {
     loadDashboard(true, { busy: false }).catch((error) => showToast(error.message));
-  } else if (isUsage) {
-    loadDashboard(true, { busy: false }).catch((error) => showToast(error.message));
+    if (state.snapshot?.settings?.autoRefreshQuota === true) {
+      api.refreshStaleQuotas?.().catch(() => {});
+    }
   }
 }
 
@@ -301,6 +303,9 @@ function renderSettings(snapshot) {
   els.quotaModeHint.textContent = t("当前账号读取在线额度与本地日志；备用账号仅在手动刷新或自动切换前查询。");
   if (els.restartAfterSwitch) {
     els.restartAfterSwitch.checked = snapshot?.settings?.restartAfterSwitch !== false;
+  }
+  if (els.autoRefreshQuota) {
+    els.autoRefreshQuota.checked = snapshot?.settings?.autoRefreshQuota !== false;
   }
   if (els.autoSwitchOnLimit) {
     els.autoSwitchOnLimit.checked = snapshot?.settings?.autoSwitchOnLimit === true;
@@ -1123,6 +1128,19 @@ function wireEvents() {
       state.snapshot = await api.updateSettings({ restartAfterSwitch: els.restartAfterSwitch.checked });
     } catch (error) { showToast(error.message); }
     finally { renderSettings(state.snapshot); els.restartAfterSwitch.disabled = false; }
+  });
+  els.autoRefreshQuota?.addEventListener("change", async () => {
+    const enabled = els.autoRefreshQuota.checked;
+    els.autoRefreshQuota.disabled = true;
+    try {
+      const snapshot = await api.updateSettings({ autoRefreshQuota: enabled });
+      state.snapshot = snapshot;
+      renderSettings(snapshot);
+      showToast(enabled ? t("已开启后台自动刷新额度") : t("已关闭后台自动刷新额度"));
+    } catch (error) {
+      els.autoRefreshQuota.checked = !enabled;
+      showToast(error.message);
+    } finally { els.autoRefreshQuota.disabled = false; }
   });
   els.autoSwitchOnLimit?.addEventListener("change", async () => {
     const enabled = els.autoSwitchOnLimit.checked;

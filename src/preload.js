@@ -30,6 +30,7 @@ contextBridge.exposeInMainWorld("codexAuth", {
   },
   restartCodex: () => ipcRenderer.invoke("codex:restart"),
   getQuota: (options) => ipcRenderer.invoke("quota:get", options),
+  refreshStaleQuotas: () => ipcRenderer.invoke("quota:refresh-stale"),
   getDashboard: () => ipcRenderer.invoke("dashboard:get"),
   getAllAccountsQuota: () => ipcRenderer.invoke("dashboard:all-accounts"),
   getAllUsage: () => ipcRenderer.invoke("dashboard:all-usage"),
