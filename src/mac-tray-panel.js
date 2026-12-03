@@ -18,6 +18,10 @@ function createMacTrayPanel({ BrowserWindow, screen, tray, hardenWindow, prefers
   let contentHeight = 400;
   let hideTimer = null;
   let opening = false;
+  let openingTimer = null;
+  function clearOpeningTimer() {
+    if (openingTimer) { clearTimeout(openingTimer); openingTimer = null; }
+  }
   function fitHeight(height) {
     if (!Number.isFinite(height) || height < 200 || height > 100000) return;
     contentHeight = Math.ceil(height);
@@ -30,6 +34,7 @@ function createMacTrayPanel({ BrowserWindow, screen, tray, hardenWindow, prefers
   function hide() {
     requested = false;
     opening = false;
+    clearOpeningTimer();
     if (!win || win.isDestroyed() || hideTimer) return;
     win.webContents.send("mac-panel:visibility", { visible: false });
     if (prefersReducedMotion()) { win.hide(); return; }
@@ -59,10 +64,19 @@ function createMacTrayPanel({ BrowserWindow, screen, tray, hardenWindow, prefers
       hardenWindow(win);
       win.on("show", () => {
         opening = false;
+        clearOpeningTimer();
         if (requested) {
+          if (!win.isFocused()) activate();
           win.focus();
           // AppKit restores the previous first responder while ordering in.
           // Reset renderer focus after that native restoration has completed.
+          win.webContents.send("mac-panel:visibility", { visible: true });
+        }
+      });
+      win.on("focus", () => {
+        if (requested && opening) {
+          // On reopen, AppKit may emit focus without a second show event;
+          // reset renderer focus once native key-window activation completes.
           win.webContents.send("mac-panel:visibility", { visible: true });
         }
       });
@@ -87,6 +101,19 @@ function createMacTrayPanel({ BrowserWindow, screen, tray, hardenWindow, prefers
     win.webContents.send("mac-panel:visibility", { visible: true });
     win.webContents.send("state:changed", { scope: "accounts" });
     opening = !win.isVisible();
+    clearOpeningTimer();
+    if (opening) {
+      openingTimer = setTimeout(() => {
+        openingTimer = null;
+        if (!opening) return;
+        opening = false;
+        if (requested && win && !win.isDestroyed()) {
+          if (!win.isFocused()) { activate(); win.focus(); }
+          win.webContents.send("mac-panel:visibility", { visible: true });
+        }
+      }, 250);
+      openingTimer.unref?.();
+    }
     // Explicit status-item activation must also activate NSApplication when
     // returning from another app, before asking its window to become key.
     activate();
