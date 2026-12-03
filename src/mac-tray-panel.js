@@ -19,6 +19,7 @@ function createMacTrayPanel({ BrowserWindow, screen, tray, hardenWindow, prefers
   let hideTimer = null;
   let opening = false;
   let openingTimer = null;
+  let modalDepth = 0;
   function clearOpeningTimer() {
     if (openingTimer) { clearTimeout(openingTimer); openingTimer = null; }
   }
@@ -84,6 +85,8 @@ function createMacTrayPanel({ BrowserWindow, screen, tray, hardenWindow, prefers
         // AppKit can briefly focus/blur while ordering an accessory window in,
         // before its native show event. This isn't an outside click.
         if (opening) return;
+        // Keep the panel open while a child modal dialog (e.g. update prompt) owns focus.
+        if (modalDepth > 0 || (typeof win.getChildWindows === "function" && win.getChildWindows().length > 0)) return;
         // Clicking the status item also blurs the panel. Let its click handler
         // toggle it, otherwise that click would immediately reopen the panel.
         const point = screen.getCursorScreenPoint();
@@ -120,8 +123,17 @@ function createMacTrayPanel({ BrowserWindow, screen, tray, hardenWindow, prefers
     win.show();
     win.focus();
   }
+  async function withModal(task) {
+    modalDepth++;
+    if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+    try {
+      return await task();
+    } finally {
+      modalDepth = Math.max(0, modalDepth - 1);
+    }
+  }
   return {
-    show, hide, fitHeight,
+    show, hide, fitHeight, withModal,
     toggle: () => requested ? hide() : show(),
     getWindow: () => win && !win.isDestroyed() ? win : null,
   };

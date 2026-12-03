@@ -5634,9 +5634,14 @@ async function openAppLink(link) {
 function showAppMessageBox(parent, options) {
   messageDialogs ??= createMessageDialogs({ BrowserWindow, ipcMain, screen,
     hardenWindow: hardenWindowNavigation, icon: appIconPath() });
-  return messageDialogs.show(parent, { ...options, language: normalizeLanguage(runtimeSettings?.language),
+  const isMacPanelParent = Boolean(parent && parent === macTrayPanel?.getWindow());
+  const open = () => messageDialogs.show(parent, { ...options, language: normalizeLanguage(runtimeSettings?.language),
     title: t(options.title), message: t(options.message), detail: t(options.detail),
-    buttons: (options.buttons ?? ["知道了"]).map((label) => t(label)), compact: parent === widgetWindow });
+    buttons: (options.buttons ?? ["知道了"]).map((label) => t(label)),
+    compact: parent === widgetWindow || isMacPanelParent });
+  return isMacPanelParent && typeof macTrayPanel?.withModal === "function"
+    ? macTrayPanel.withModal(open)
+    : open();
 }
 
 function scheduleStartupUpdateCheck() {

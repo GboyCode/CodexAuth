@@ -151,6 +151,15 @@ async function run() {
   point = { x: 990, y: 10 };
   window.emit("blur");
   assert.equal(window.visible, true, "tray click must be handled by toggle, not blur");
+  point = { x: 200, y: 200 };
+  await panel.withModal(async () => {
+    window.emit("blur");
+    assert.equal(window.visible, true, "opening a modal dialog on the panel must not auto-hide it on blur");
+  });
+  window.emit("blur");
+  assert.equal(window.visible, false, "blur dismisses the panel again once the modal dialog closes");
+  await panel.show();
+  assert.equal(window.visible, true);
   await panel.toggle();
   assert.equal(window.visible, false);
   anchor = { x: 10, y: 0, width: 24, height: 24 };
