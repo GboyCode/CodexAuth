@@ -10,8 +10,24 @@ const { requestJson, USAGE_URL, parseUsage, availability } = require("./quota/on
 
 const exec = promisify(execFile);
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const PAIRED_ROLLOUT_RE = /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-([a-f0-9-]{36})_([a-f0-9-]{36})\.jsonl$/i;
 const terminal = new Set(["completed", "interrupted", "failed"]);
 const busyError = () => Object.assign(new Error("其他任务仍在运行、排队或状态未确认，已暂缓切换。"), { code: "ONLINE_PREFLIGHT" });
+
+function pairedPhysicalId(threadId, rolloutPath) {
+  if (!rolloutPath) return null;
+  const match = PAIRED_ROLLOUT_RE.exec(path.basename(rolloutPath));
+  return match && match[1] === threadId && match[2] !== threadId && uuid.test(match[2]) ? match[2] : null;
+}
+
+function latestTurnForRow(db, row) {
+  const readLatest = (tid) => db.prepare(`SELECT rollout_byte_offset,rollout_end_byte_offset,
+    turn_id,status,started_at,completed_at,error_json
+    FROM history.thread_turns WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1`).get(tid);
+  const physicalId = pairedPhysicalId(row.id, row.rollout_path);
+  const physical = physicalId ? readLatest(physicalId) : null;
+  return physical ?? readLatest(row.id) ?? null;
+}
 
 function latestSqliteFile(home, prefix, fallback) {
   try {
@@ -49,8 +65,6 @@ function withHistory(home, read) {
   } finally { db?.close(); }
 }
 
-const lastTurn = `LEFT JOIN history.thread_turns v ON v.thread_id=t.id AND v.rollout_ordinal=(
-  SELECT max(rollout_ordinal) FROM history.thread_turns WHERE thread_id=t.id)`;
 function asThread(row) {
   const known = row.history_mode === "paginated" && terminal.has(row.status);
   return { id: row.id, updatedAt: row.updated_at, kind: "codex", hostId: "local",
@@ -62,8 +76,12 @@ function recoverable(row) {
 
 function listThreads(home) {
   return withHistory(home, db => {
-    const rows = db.prepare(`SELECT t.id,t.updated_at,t.history_mode,t.source,t.originator,t.archived,v.status
-      FROM threads t ${lastTurn} WHERE t.archived=0 OR v.status='inProgress'`).all();
+    const baseRows = db.prepare(`SELECT t.id,t.updated_at,t.history_mode,t.source,t.originator,t.archived,t.rollout_path
+      FROM threads t WHERE t.archived=0`).all();
+    const rows = baseRows.map(row => {
+      const turn = latestTurnForRow(db, row);
+      return turn ? { ...row, status: turn.status } : { ...row, status: null };
+    });
     // Include non-panel tasks (CLI, subagents, archived work) in the idle
     // decision, but only offer a continuation to a top-level desktop chat.
     const blocked = rows.some(row => asThread(row).status.type === "active")
@@ -113,9 +131,9 @@ function historyCaughtUp(home) {
       catch (error) {
         return error.code === "ENOENT" && Number.isSafeInteger(row.next_rollout_byte_offset);
       }
-      const paired = /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-([a-f0-9-]{36})_([a-f0-9-]{36})\.jsonl$/i.exec(path.basename(row.rollout_path));
-      if (paired && paired[1] === row.id && paired[2] !== row.id) {
-        return matchesPhysicalProjection(db, row, paired[2], stat.size);
+      const physicalId = pairedPhysicalId(row.id, row.rollout_path);
+      if (physicalId) {
+        return matchesPhysicalProjection(db, row, physicalId, stat.size);
       }
       return stat.size === row.next_rollout_byte_offset;
     }));
@@ -151,10 +169,11 @@ function endedAtQuota(row) {
 
 function readThread(home, id) {
   return withHistory(home, db => {
-    const row = db.prepare(`SELECT t.id,t.updated_at,t.history_mode,t.source,t.originator,t.archived,
-      t.rollout_path,v.rollout_byte_offset,v.rollout_end_byte_offset,
-      v.turn_id,v.status,v.started_at,v.completed_at,v.error_json FROM threads t ${lastTurn} WHERE t.id=?`).get(id);
-    if (!row) return { thread: null, turns: [] };
+    const base = db.prepare(`SELECT t.id,t.updated_at,t.history_mode,t.source,t.originator,t.archived,t.rollout_path
+      FROM threads t WHERE t.id=?`).get(id);
+    if (!base) return { thread: null, turns: [] };
+    const turn = latestTurnForRow(db, base);
+    const row = turn ? { ...base, ...turn } : base;
     const thread = asThread(row);
     if (!recoverable(row)) thread.kind = "other";
     return { thread, endedAtQuota: thread.kind === "codex" && endedAtQuota(row), turns: row.turn_id ? [{ id: row.turn_id, status: row.status,
@@ -189,10 +208,20 @@ async function readActiveUsage(readAuth) {
   const { identity, parsed } = await readAuth();
   const id = identity.userId;
   if (!id || !parsed.tokens.access_token) throw new Error("当前登录身份无法确认。");
-  const { status, data } = await requestJson(USAGE_URL, { headers: {
-    Authorization: `Bearer ${parsed.tokens.access_token}`, "ChatGPT-Account-Id": id,
-  } });
-  if (status !== 200) throw new Error("当前账号在线额度尚未确认。");
+  let response;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      response = await requestJson(USAGE_URL, { headers: {
+        Authorization: `Bearer ${parsed.tokens.access_token}`, "ChatGPT-Account-Id": id,
+      } });
+      if (response.status === 200 || ![408, 500, 502, 503, 504].includes(response.status)) break;
+    } catch (error) {
+      if (attempt > 0 || !error?.retryable) throw new Error("当前账号在线额度尚未确认。");
+    }
+    if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 750));
+  }
+  if (response?.status !== 200) throw new Error("当前账号在线额度尚未确认。");
+  const { data } = response;
   const q = parseUsage(data, id);
   const exhausted = q.allowed === false || q.limitReached === true || [q.session, q.weekly]
     .some(w => w?.usedPercent === 100 && w.resetsAt * 1000 > Date.now());
@@ -236,8 +265,13 @@ function createMacRecovery({ home, goals, readAuth, run = exec, resolveExecutabl
       if (!uuid.test(id)) throw new Error("无效的 Codex 对话 ID。");
       await beforeSend();
       const fresh = readThread(home, id);
-      if (fresh.thread?.kind !== "codex" || fresh.thread.status.type !== "idle" || fresh.turns[0]?.id !== expectedTurn
-        || withHistory(home, db => !!db.prepare("SELECT 1 FROM queue.queued_items WHERE thread_id=? LIMIT 1").get(id))) throw busyError();
+      const queued = withHistory(home, db => {
+        const row = db.prepare("SELECT rollout_path FROM threads WHERE id=?").get(id);
+        const physicalId = pairedPhysicalId(id, row?.rollout_path);
+        const ids = physicalId ? [id, physicalId] : [id];
+        return !!db.prepare(`SELECT 1 FROM queue.queued_items WHERE thread_id IN (${ids.map(() => "?").join(",")}) LIMIT 1`).get(...ids);
+      });
+      if (fresh.thread?.kind !== "codex" || fresh.thread.status.type !== "idle" || fresh.turns[0]?.id !== expectedTurn || queued) throw busyError();
       await run(executable, ["queue", "--thread", id, "--message", prompt], {
         env: { ...process.env, CODEX_HOME: home }, timeout: 15000, maxBuffer: 65536,
       });
@@ -245,10 +279,15 @@ function createMacRecovery({ home, goals, readAuth, run = exec, resolveExecutabl
       await openThread(id, true, bundle);
     },
     // Confirm that the newly observed turn starts with our queued input.
-    confirmContinuation: (id, turnId, prompt) => withHistory(home, db => !!db.prepare(`SELECT 1 FROM history.thread_turns v
-      JOIN history.thread_items i ON i.thread_id=v.thread_id AND i.turn_id=v.turn_id AND i.item_id=v.first_user_item_id
-      WHERE v.thread_id=? AND v.turn_id=? AND i.item_type='userMessage'
-      AND json_extract(i.item_json,'$.content[0].text')=?`).get(id, turnId, prompt)),
+    confirmContinuation: (id, turnId, prompt) => withHistory(home, db => {
+      const row = db.prepare("SELECT rollout_path FROM threads WHERE id=?").get(id);
+      const physicalId = pairedPhysicalId(id, row?.rollout_path);
+      const ids = physicalId ? [id, physicalId] : [id];
+      return !!db.prepare(`SELECT 1 FROM history.thread_turns v
+        JOIN history.thread_items i ON i.thread_id=v.thread_id AND i.turn_id=v.turn_id AND i.item_id=v.first_user_item_id
+        WHERE v.thread_id IN (${ids.map(() => "?").join(",")}) AND v.turn_id=? AND i.item_type='userMessage'
+        AND json_extract(i.item_json,'$.content[0].text')=?`).get(...ids, turnId, prompt);
+    }),
     navigateAfterQueue: true,
     openThread: async id => openThread(id, false, (await resolveRuntime()).bundle),
   };
