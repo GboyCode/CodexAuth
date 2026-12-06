@@ -9,6 +9,7 @@ const TOKEN_URL = "https://auth.openai.com/oauth/token";
 const CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
 const CACHE_MS = 60000;
 const TRANSIENT_RETRY_MS = 10000;
+const RENEW_UNCERTAIN_RETRY_MS = 5 * 60000;
 const TRANSIENT_HTTP_STATUSES = new Set([408, 500, 502, 503, 504]);
 const REAUTH_ERROR_CODES = new Set(["invalid_grant", "refresh_token_expired", "refresh_token_reused", "refresh_token_invalidated", "token_revoked"]);
 const RENEW_AGE_MS = 7 * 86400000;
@@ -213,7 +214,7 @@ function createOnlineAccounts(deps) {
           response = await request(TOKEN_URL, { method: "POST", body: { client_id: CLIENT_ID,
             grant_type: "refresh_token", refresh_token: auth.tokens.refresh_token, scope: "openid profile email" } });
         } catch (error) {
-          if (error instanceof OnlineError) { error.retryable = false; error.retryMs = Math.max(CACHE_MS, error.retryMs); }
+          if (error instanceof OnlineError) { error.retryable = false; error.retryMs = Math.max(RENEW_UNCERTAIN_RETRY_MS, error.retryMs); }
           throw error;
         }
         if (response.status !== 200) throw responseError(response, true, now());
@@ -406,8 +407,14 @@ function createOnlineAccounts(deps) {
       const attempt = attempts.get(id);
       if (attempt?.fingerprint === fp && attempt.retryAt > now()) return { renewed: false };
       if (!shouldRenew(auth, now())) return { renewed: false };
-      const response = await request(TOKEN_URL, { method: "POST", body: { client_id: CLIENT_ID,
-        grant_type: "refresh_token", refresh_token: auth.tokens.refresh_token, scope: "openid profile email" } });
+      let response;
+      try {
+        response = await request(TOKEN_URL, { method: "POST", body: { client_id: CLIENT_ID,
+          grant_type: "refresh_token", refresh_token: auth.tokens.refresh_token, scope: "openid profile email" } });
+      } catch (error) {
+        if (error instanceof OnlineError) { error.retryable = false; error.retryMs = Math.max(RENEW_UNCERTAIN_RETRY_MS, error.retryMs); }
+        throw error;
+      }
       if (response.status !== 200) throw responseError(response, true, now());
       const tokens = response.data;
       if (typeof tokens?.access_token !== "string" || !tokens.access_token) throw new OnlineError("schema", "官方续期响应缺少有效凭据。");
@@ -423,15 +430,19 @@ function createOnlineAccounts(deps) {
       attempts.delete(id);
       return { renewed: true };
     } catch (error) {
-      if (error instanceof OnlineError && error.reauth) {
-        const context = await deps.readAccount(id).catch(() => null);
-        if (context && !context.active && context.content) {
+      const safe = error instanceof OnlineError ? error
+        : new OnlineError("storage", "账号凭据读取或保存失败，请检查本机存储后重试。", { retryable: false, retryMs: RENEW_UNCERTAIN_RETRY_MS });
+      const context = await deps.readAccount(id).catch(() => null);
+      if (context && !context.active && context.content) {
+        const retryAt = now() + Math.max(CACHE_MS, safe.retryMs);
+        attempts.set(id, { fingerprint: digest(context.content), retryAt, reason: safe.message, retryable: false });
+        if (safe.reauth) {
           const checkedAt = new Date(now()).toISOString();
-          await deps.saveStatus(id, context.content, { checkedAt, error: error.message, code: error.code,
-            httpStatus: error.status || null, retryAt: null, needsReauth: true, source: SOURCE }).catch(() => {});
+          await deps.saveStatus(id, context.content, { checkedAt, error: safe.message, code: safe.code,
+            httpStatus: safe.status || null, retryAt: null, needsReauth: true, source: SOURCE }).catch(() => {});
         }
       }
-      return { renewed: false, error: error?.message };
+      return { renewed: false, error: safe.message };
     }
   }
   function keepAlive(id) {
@@ -450,4 +461,4 @@ function createOnlineAccounts(deps) {
 }
 
 module.exports = { createOnlineAccounts, parseUsage, availability, shouldRenew, requestJson, OnlineError, responseError,
-  SOURCE, CACHE_MS, USAGE_URL, TOKEN_URL };
+  SOURCE, CACHE_MS, RENEW_UNCERTAIN_RETRY_MS, USAGE_URL, TOKEN_URL };

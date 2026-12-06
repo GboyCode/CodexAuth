@@ -222,10 +222,28 @@ async function storage() {
     await sandbox.syncCurrentAuthToStoredAccount();
     assert.equal((await sandbox.readIndex()).accounts.find((item) => item.id === records.b.id).needsReauth, undefined, "a refreshed live token can clear marker");
 
-    // Re-login and active-account deletion share the stop-before-auth-write rule.
-    let stops = 0;
+    // Backup re-login uses isolated browser login without stopping Codex or touching auth.json.
+    let stops = 0, isolatedStarts = [];
     sandbox.stopCodexApp = async () => { stops++; assert.ok(await fs.stat(authFile)); running = false; };
     sandbox.startCodexApp = async () => { await assert.rejects(fs.stat(authFile), { code: "ENOENT" }); };
+    const origGetAccountLogin = sandbox.getAccountLogin;
+    let fakeLoginBusy = false;
+    sandbox.getAccountLogin = () => ({
+      isBusy: () => fakeLoginBusy,
+      getState: () => ({ state: fakeLoginBusy ? "starting" : "idle" }),
+      start: (label, options) => { fakeLoginBusy = true; isolatedStarts.push({ label, options }); return { state: "starting" }; },
+    });
+    const activeBeforeBackupReauth = await fs.readFile(authFile, "utf8");
+    await sandbox.startAccountReauth(records.a.id);
+    assert.equal(stops, 0, "backup reauth must not stop active Codex");
+    assert.equal(isolatedStarts.length, 1);
+    assert.equal(isolatedStarts[0].options.reauthAccountId, records.a.id);
+    assert.equal(await fs.readFile(authFile, "utf8"), activeBeforeBackupReauth, "backup reauth leaves active auth.json intact");
+    await assert.rejects(sandbox.startAccountReauth(records.a.id), /已有正在进行的官方登录/);
+    fakeLoginBusy = false;
+    sandbox.getAccountLogin = origGetAccountLogin;
+
+    // Active re-login and active-account deletion share the stop-before-auth-write rule.
     await sandbox.startAccountReauth(records.b.id);
     assert.equal(stops, 1);
     await fs.writeFile(authFile, bNew);

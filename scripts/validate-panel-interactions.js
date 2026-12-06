@@ -151,6 +151,9 @@ async function run() {
     await click('#confirmDialog [value="cancel"]');
     assert.equal(await evaluate("panelFixture.calls.some(call => call[0] === 'delete')"), false);
     await click('[data-account-id="reauth"] .account-action.primary');
+    assert.match(await evaluate("panelFixture.confirmMessage"), /不会中断当前 Codex/);
+    await click('[data-account-id="current"] .account-more');
+    await click('#reauthAccountBtn');
     assert.match(await evaluate("panelFixture.confirmMessage"), /清除当前 Codex 登录/);
 
     await click('#addAccountBtn');

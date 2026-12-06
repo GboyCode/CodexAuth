@@ -38,9 +38,10 @@ async function lifecycle(root) {
     });
     return child;
   };
+  let nextImportResult = {};
   const manager = createAccountLogin({ root, resolveExecutable: async () => "fake-codex", spawnProcess, timeoutMs: 120,
     openExternal: async (value) => { assert.equal(value, url); opens++; },
-    importAccount: async (content, label) => { assert.equal(stopped, true); assert.equal(content, credential("b")); assert.equal(label, "新账号"); imports++; return {}; },
+    importAccount: async (content, label) => { assert.equal(stopped, true); assert.equal(content, credential("b")); imports++; return nextImportResult; },
   });
   manager.start("新账号"); manager.start("ignored duplicate");
   await until(() => manager.getState().state === "waiting");
@@ -59,14 +60,37 @@ async function lifecycle(root) {
   assert.deepEqual(await fs.readdir(root), []);
   assert.ok(methods.every((method) => ["initialize", "initialized", "account/login/start"].includes(method)), "never run model work or logout");
 
+  // Isolated backup reauth updates matching account and flags mismatch otherwise.
+  nextImportResult = { accountId: "target-id", alreadyActive: false };
+  manager.start("", { reauthAccountId: "target-id", reauthLabel: "备用号 B" });
+  await until(() => manager.getState().state === "waiting");
+  assert.equal(manager.getState().reauthLabel, "备用号 B");
+  await fs.writeFile(path.join(helperHome, "auth.json"), credential("b"));
+  child.stdout.write(`${JSON.stringify({ method: "account/login/completed", params: { loginId: "fixture-login", success: true } })}\n`);
+  await until(() => !manager.isBusy());
+  assert.equal(manager.getState().state, "done");
+  assert.equal(manager.getState().reauthMismatch, undefined);
+  assert.match(manager.getState().message, /重新登录并更新凭证/);
+
+  nextImportResult = { accountId: "other-id", alreadyActive: false };
+  manager.start("", { reauthAccountId: "target-id", reauthLabel: "备用号 B" });
+  await until(() => manager.getState().state === "waiting");
+  await fs.writeFile(path.join(helperHome, "auth.json"), credential("b"));
+  child.stdout.write(`${JSON.stringify({ method: "account/login/completed", params: { loginId: "fixture-login", success: true } })}\n`);
+  await until(() => !manager.isBusy());
+  assert.equal(manager.getState().state, "done");
+  assert.equal(manager.getState().reauthMismatch, true);
+  assert.match(manager.getState().message, /不一致/);
+  nextImportResult = {};
+
   manager.start("新账号"); await until(() => manager.getState().state === "waiting");
   await fs.writeFile(path.join(helperHome, "auth.json"), credential("b"));
   await manager.cancel();
-  assert.equal(manager.getState().state, "cancelled"); assert.equal(imports, 1);
+  assert.equal(manager.getState().state, "cancelled"); assert.equal(imports, 3);
   assert.deepEqual(await fs.readdir(root), []);
   manager.start("新账号"); await until(() => manager.getState().state === "waiting");
   await until(() => !manager.isBusy());
-  assert.match(manager.getState().message, /超时/); assert.equal(imports, 1);
+  assert.match(manager.getState().message, /超时/); assert.equal(imports, 3);
   assert.deepEqual(await fs.readdir(root), []);
   failStart = true; manager.start("新账号"); await until(() => !manager.isBusy());
   assert.equal(manager.getState().state, "error");
@@ -101,10 +125,14 @@ async function storage(root) {
   const second = index.accounts.find((item) => item.id !== record.id);
   assert.equal(second.lastSwitchedAt, null); assert.equal(await sandbox.loadAccountAuth(second.id), credential("b"));
   assert.ok(!(await fs.readFile(sandbox.accountBlobPath(second.id), "utf8")).includes("fake-refresh"));
-  second.needsReauth = true; await sandbox.writeIndex(index);
-  await sandbox.saveLoggedInAccount(credential("b", "refreshed"), "");
+  second.needsReauth = true;
+  second.onlineQuotaStatus = { checkedAt: "2026-09-22T00:00:00Z", error: "官方拒绝续期，请重新登录此账号。", code: "reauth", httpStatus: 401 };
+  await sandbox.writeIndex(index);
+  const reauthed = await sandbox.saveLoggedInAccount(credential("b", "refreshed"), "");
+  assert.equal(reauthed.accountId, second.id);
   index = await sandbox.readIndex(); assert.equal(index.accounts.length, 2);
   assert.equal(index.accounts.find((item) => item.id === second.id).needsReauth, undefined);
+  assert.equal(index.accounts.find((item) => item.id === second.id).onlineQuotaStatus, undefined, "re-login clears stale reauth quota error");
   assert.equal((await sandbox.saveLoggedInAccount(credential("a", "separate-login"), "")).alreadyActive, true);
   assert.equal(await sandbox.loadAccountAuth(record.id), original);
   assert.equal(await fs.readFile(authPath, "utf8"), original);

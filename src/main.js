@@ -190,6 +190,8 @@ let authSyncInterval;
 let authSyncInFlight = false;
 let authSyncPending = false;
 let tokenKeepAliveInterval = null;
+let tokenKeepAliveWakeTimer = null;
+let tokenKeepAliveInFlight = false;
 let lastStoppedMacAppName = null;
 let lastMacTrayQuotaKey = null;
 let authRevocationInterval = null;
@@ -1019,6 +1021,9 @@ function markAccountAuthSnapshot(account, auth, content, now, { trustedLogin = f
     delete account.needsReauth;
     delete account.reauthReason;
     delete account.reauthMarkedAt;
+    if (account.onlineQuotaStatus?.code === "reauth") {
+      delete account.onlineQuotaStatus;
+    }
   }
 }
 
@@ -1153,22 +1158,39 @@ function startSubscriptionPolling() {
 }
 
 async function runTokenKeepAlivePass() {
-  if (isQuitting) return;
-  let index;
-  try { index = await readIndex(); } catch { return; }
-  const current = await readCurrentAuth().catch(() => null);
-  const currentKey = current ? identityKey(current.identity) : null;
-  let renewedAny = false;
-  for (const account of index.accounts) {
-    if (isQuitting) break;
-    if (account.needsReauth || account.id === index.activeAccountId) continue;
-    if (currentKey && identityKey(account.identity ?? {}) === currentKey) continue;
-    try {
-      const result = await getOnlineAccounts().keepAlive(account.id);
-      if (result?.renewed) renewedAny = true;
-    } catch { /* Best-effort background keep-alive. */ }
+  if (isQuitting || tokenKeepAliveInFlight) return;
+  tokenKeepAliveInFlight = true;
+  try {
+    let index;
+    try { index = await readIndex(); } catch { return; }
+    const current = await readCurrentAuth().catch(() => null);
+    const currentKey = current ? identityKey(current.identity) : null;
+    let renewedAny = false;
+    for (const account of index.accounts) {
+      if (isQuitting) break;
+      if (account.needsReauth || account.id === index.activeAccountId) continue;
+      if (currentKey && identityKey(account.identity ?? {}) === currentKey) continue;
+      try {
+        const result = await getOnlineAccounts().keepAlive(account.id);
+        if (result?.renewed) renewedAny = true;
+      } catch { /* Best-effort background keep-alive. */ }
+    }
+    if (renewedAny && !isQuitting) broadcastStateChanged({ scope: "accounts" });
+  } finally {
+    tokenKeepAliveInFlight = false;
   }
-  if (renewedAny && !isQuitting) broadcastStateChanged({ scope: "accounts" });
+}
+
+function scheduleWakeTokenKeepAlive() {
+  if (isQuitting) return;
+  if (tokenKeepAliveWakeTimer) clearTimeout(tokenKeepAliveWakeTimer);
+  // Delay wake-triggered renewal so Wi-Fi/VPN/proxy finishes reconnecting and
+  // back-to-back resume + unlock-screen events collapse into a single pass.
+  tokenKeepAliveWakeTimer = setTimeout(() => {
+    tokenKeepAliveWakeTimer = null;
+    if (!isQuitting) runTokenKeepAlivePass().catch(() => {});
+  }, 15000);
+  tokenKeepAliveWakeTimer.unref?.();
 }
 
 function startTokenKeepAlive() {
@@ -1187,7 +1209,7 @@ function startTokenKeepAlive() {
     const onWake = () => {
       if (isQuitting) return;
       scheduleAuthSync();
-      runTokenKeepAlivePass().catch(() => {});
+      scheduleWakeTokenKeepAlive();
       autoQuotaRefresher?.onWake();
     };
     powerMonitor.on("resume", onWake);
@@ -1217,6 +1239,9 @@ async function refreshMacActiveAccountOnline(accountId) {
     return { refreshed: false };
   }
   if (response.status !== 200) {
+    if (response.status === 401) {
+      checkActiveAuthRevocation({ force: true }).catch(() => {});
+    }
     return { refreshed: false, httpStatus: response.status };
   }
   let parsedQuota;
@@ -1571,7 +1596,7 @@ async function saveLoggedInAccount(content, displayName) {
     account.lastSyncedAt = now;
     index.deletedIdentityKeys = (index.deletedIdentityKeys ?? []).filter((item) => item !== key);
     // Do not change activeAccountId, lastSwitchedAt or the real auth/config.
-    return { value: { alreadyActive: !!alreadyActive } };
+    return { value: { alreadyActive: !!alreadyActive, accountId: account.id } };
     }); } catch (error) {
       if (rollback) {
         if (rollback.previous === null) await fs.rm(accountBlobPath(rollback.id), { force: true });
@@ -2419,14 +2444,42 @@ async function switchAccountLocked(accountId, options = {}) {
   return nextState;
 }
 
+async function isAccountCurrentlyActive(index, account) {
+  if (!account) return false;
+  if (index.activeAccountId === account.id) return true;
+  try {
+    const current = await readCurrentAuth();
+    const currentKey = identityKey(current.identity);
+    const targetKey = identityKey(account.identity ?? {});
+    return !!currentKey && !!targetKey && currentKey === targetKey;
+  } catch {
+    return false;
+  }
+}
+
 async function startAccountReauth(accountId) {
-  const invalidated = autoRecovery?.invalidate();
-  return runAccountOperation(async () => { await invalidated; return startAccountReauthLocked(accountId); });
+  const preview = await readIndex();
+  const target = preview.accounts.find((account) => account.id === accountId);
+  const activeHint = target ? await isAccountCurrentlyActive(preview, target) : false;
+  const invalidated = activeHint ? autoRecovery?.invalidate() : null;
+  return runAccountOperation(async () => {
+    await invalidated;
+    return startAccountReauthLocked(accountId);
+  });
 }
 
 async function startAccountReauthLocked(accountId) {
   const before = await readIndex();
-  if (!before.accounts.some((account) => account.id === accountId)) throw new Error("Account not found.");
+  const target = before.accounts.find((account) => account.id === accountId);
+  if (!target) throw new Error("Account not found.");
+  const active = await isAccountCurrentlyActive(before, target);
+  if (!active) {
+    const login = getAccountLogin();
+    if (login.isBusy()) throw new Error("已有正在进行的官方登录，请先完成或取消后再试。");
+    login.start("", { reauthAccountId: target.id, reauthLabel: target.displayName || target.identity?.email || "" });
+    return currentState();
+  }
+  await autoRecovery?.invalidate();
   await stopCodexApp();
   await assertCodexStopped();
   await ensureCodexFileCredentialStore();
@@ -5899,6 +5952,7 @@ app.on("before-quit", (event) => {
   subscriptionReader?.stop();
   if (subscriptionTimer) clearInterval(subscriptionTimer);
   if (tokenKeepAliveInterval) clearInterval(tokenKeepAliveInterval);
+  if (tokenKeepAliveWakeTimer) clearTimeout(tokenKeepAliveWakeTimer);
   autoQuotaRefresher?.stop();
   windowsDpapiWorker?.close();
   if (widgetBoundsSaveTimer) {

@@ -58,9 +58,10 @@ function createAccountLogin({ root, importAccount, openExternal, onChange = () =
   resolveExecutable = resolveLoginExecutable, spawnProcess = spawn, timeoutMs = 5 * 60 * 1000, requestTimeoutMs = 15000 }) {
   let active = null;
   let status = { state: "idle", message: "在官方页面登录，完成后自动添加；当前 Codex 登录保持不变。" };
-  const publish = (state, message) => { status = { state, message }; onChange(); };
+  const publish = (state, message, extra = {}) => { status = { state, message, ...extra }; onChange(); };
   const getState = () => ({ ...status, canCancel: !!active && ["starting", "waiting"].includes(status.state),
-    canOpen: !!active?.url && status.state === "waiting" });
+    canOpen: !!active?.url && status.state === "waiting",
+    reauthLabel: active?.reauthLabel || status.reauthLabel || null });
 
   async function run(job) {
     let home, child, timer, sequence = 0, buffer = "", exitPromise, exited = false, intentionalExit = false;
@@ -92,7 +93,7 @@ function createAccountLogin({ root, importAccount, openExternal, onChange = () =
       } finally { clearTimeout(exitTimer); }
     };
     job.interrupt = () => { complete({ cancelled: true }); failRequests(); };
-    let outcome = ["error", "登录未完成，请重试。"];
+    let outcome = ["error", "登录未完成，请重试。", {}];
     try {
       await fs.mkdir(root, { recursive: true, mode: 0o700 });
       const executable = await resolveExecutable(); interrupted();
@@ -138,7 +139,10 @@ function createAccountLogin({ root, importAccount, openExternal, onChange = () =
       job.url = officialLoginUrl(result.authUrl);
       for (const notification of notifications) if (notification?.loginId === job.loginId) complete(notification);
       timer = setTimeout(() => { job.timedOut = true; job.cancelled = true; job.interrupt(); }, timeoutMs);
-      publish("waiting", "请在官方页面选择要添加的账号并登录，完成后会自动导入。" );
+      publish("waiting", job.reauthAccountId
+        ? `请在官方页面登录${job.reauthLabel ? `“${job.reauthLabel}”` : "目标账号"}，完成后会自动更新凭证；当前 Codex 登录保持不变。`
+        : "请在官方页面选择要添加的账号并登录，完成后会自动导入。",
+        job.reauthLabel ? { reauthLabel: job.reauthLabel } : {});
       await openExternal(job.url); interrupted();
       const login = await completed;
       interrupted();
@@ -154,14 +158,26 @@ function createAccountLogin({ root, importAccount, openExternal, onChange = () =
         content = await file.readFile("utf8");
       } finally { await file.close(); }
       interrupted();
-      publish("importing", "登录成功，正在加密保存账号…");
+      publish("importing", job.reauthAccountId ? "登录成功，正在加密更新账号凭证…" : "登录成功，正在加密保存账号…",
+        job.reauthLabel ? { reauthLabel: job.reauthLabel } : {});
       const saved = await importAccount(content, job.label);
       content = null;
-      outcome = ["done", saved.alreadyActive ? "登录的是当前账号，已保留当前凭证，无需重复添加。" : "账号已添加，可在列表中选择切换；当前 Codex 登录未改变。"];
+      if (saved?.alreadyActive) {
+        outcome = ["done", "登录的是当前账号，已保留当前凭证，无需重复添加。",
+          job.reauthAccountId ? { reauthMismatch: true } : {}];
+      } else if (job.reauthAccountId) {
+        const matched = saved?.accountId === job.reauthAccountId;
+        outcome = ["done", matched
+          ? "账号已重新登录并更新凭证；当前 Codex 登录未改变。"
+          : "已完成登录并保存对应账号，但与要重登的账号不一致；原账号仍需重新登录。",
+          matched ? {} : { reauthMismatch: true }];
+      } else {
+        outcome = ["done", "账号已添加，可在列表中选择切换；当前 Codex 登录未改变。", {}];
+      }
     } catch {
-      outcome = job.timedOut ? ["error", "登录已超时，请点击“登录并添加”重试。"]
-        : job.cancelled ? ["cancelled", "已取消登录，当前 Codex 登录未改变。"]
-          : ["error", "登录或保存未完成，请重试。请确认 Codex 已安装，并关闭其他尚未完成的 Codex 登录流程。"];
+      outcome = job.timedOut ? ["error", job.reauthAccountId ? "登录已超时，请重新点击“重新登录”重试。" : "登录已超时，请点击“登录并添加”重试。", {}]
+        : job.cancelled ? ["cancelled", "已取消登录，当前 Codex 登录未改变。", {}]
+          : ["error", "登录或保存未完成，请重试。请确认 Codex 已安装，并关闭其他尚未完成的 Codex 登录流程。", {}];
     } finally {
       clearTimeout(timer);
       let cleanupFailed = false;
@@ -169,7 +185,7 @@ function createAccountLogin({ root, importAccount, openExternal, onChange = () =
       if (home) {
         try { await removeLoginHome(root, home); } catch { cleanupFailed = true; }
       }
-      if (cleanupFailed) outcome = ["error", "临时登录数据清理未完成，请退出并重新打开 CodexAuth。"];
+      if (cleanupFailed) outcome = ["error", "临时登录数据清理未完成，请退出并重新打开 CodexAuth。", {}];
       failRequests(); job.url = null;
       if (active === job) active = null;
       publish(...outcome);
@@ -177,10 +193,12 @@ function createAccountLogin({ root, importAccount, openExternal, onChange = () =
   }
   return {
     getState, isBusy: () => active !== null,
-    start(label) {
+    start(label, options = {}) {
       if (active) return getState();
-      const job = { label: typeof label === "string" ? label.trim().slice(0, 200) : "", cancelled: false };
-      active = job; publish("starting", "正在打开官方登录…");
+      const reauthAccountId = typeof options?.reauthAccountId === "string" && options.reauthAccountId ? options.reauthAccountId : null;
+      const reauthLabel = typeof options?.reauthLabel === "string" ? options.reauthLabel.trim().slice(0, 200) : "";
+      const job = { label: typeof label === "string" ? label.trim().slice(0, 200) : "", reauthAccountId, reauthLabel, cancelled: false };
+      active = job; publish("starting", "正在打开官方登录…", reauthLabel ? { reauthLabel } : {});
       job.done = run(job);
       return getState();
     },

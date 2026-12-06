@@ -1,7 +1,7 @@
 // Fake credentials and service responses only; never reads real auth.json.
 const assert = require("node:assert/strict");
 const { createOnlineAccounts, parseUsage, availability, shouldRenew, requestJson, OnlineError,
-  USAGE_URL, TOKEN_URL } = require("../src/quota/online-accounts");
+  USAGE_URL, TOKEN_URL, RENEW_UNCERTAIN_RETRY_MS } = require("../src/quota/online-accounts");
 const { RESET_CREDITS_URL } = require("../src/quota/reset-credits");
 
 const NOW = 1800000000000;
@@ -226,6 +226,28 @@ async function run() {
   const race = fixture({ request: async (_url, _init, context) => { context.changeActive(); return { status: 200, data: sample() }; } });
   assert.equal((await race.service.check("b")).available, null); assert.equal(race.state().saves, 0);
 
+  const keepAliveTimeout = fixture({ expired: true, request: async () => { throw new OnlineError("timeout", "request timed out"); } });
+  assert.equal((await keepAliveTimeout.service.keepAlive("b")).renewed, false);
+  assert.equal(keepAliveTimeout.state().status, null, "keep-alive timeout does not overwrite quota status or mark reauth");
+  assert.equal((await keepAliveTimeout.service.keepAlive("b")).renewed, false);
+  assert.equal((await keepAliveTimeout.service.check("b", { force: true, manual: true })).available, null);
+  assert.equal(keepAliveTimeout.calls.length, 1, "keep-alive network/timeout sets backoff so neither keepAlive nor check replays the old refresh token");
+  keepAliveTimeout.advance(RENEW_UNCERTAIN_RETRY_MS - 1);
+  await keepAliveTimeout.service.keepAlive("b");
+  assert.equal(keepAliveTimeout.calls.length, 1, "uncertain renewal cooldown holds for the full window");
+  keepAliveTimeout.advance(1);
+  await keepAliveTimeout.service.keepAlive("b");
+  assert.equal(keepAliveTimeout.calls.length, 2, "renewal may retry once the cooldown expires");
+
+  const keepAlive429 = fixture({ expired: true, request: async () => ({ status: 429, retryAfter: "600" }) });
+  assert.equal((await keepAlive429.service.keepAlive("b")).renewed, false);
+  keepAlive429.advance(599000);
+  await keepAlive429.service.keepAlive("b");
+  assert.equal(keepAlive429.calls.length, 1, "keep-alive respects Retry-After backoff");
+  keepAlive429.advance(1000);
+  await keepAlive429.service.keepAlive("b");
+  assert.equal(keepAlive429.calls.length, 2);
+
   let cancel = false;
   const cancelled = fixture({ expired: true, request: async (url) => {
     assert.equal(url, TOKEN_URL); cancel = true;
@@ -235,6 +257,6 @@ async function run() {
   assert.equal(cancelled.state().auth.tokens.refresh_token, "FAKE-new", "cancellation must still persist rotated credentials");
   await cancelled.service.shutdown();
   assert.equal((await cancelled.service.check("b")).available, null);
-  console.log("Online account quota, refresh rotation, storage recovery, cancellation, scope and cache validation passed.");
+  console.log("Online account quota, refresh rotation, keep-alive backoff, storage recovery, cancellation, scope and cache validation passed.");
 }
 run().catch((error) => { console.error(error); process.exitCode = 1; });

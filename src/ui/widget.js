@@ -615,10 +615,11 @@ async function reauthAccount(accountId, button) {
   button.textContent = t("打开中");
   button.disabled = true;
   try {
-    await api.reauthAccount(accountId);
+    const result = await api.reauthAccount(accountId);
     button.removeAttribute("aria-busy");
     await refresh(true);
-    showToast(t("已打开 Codex 官方登录流程"));
+    const isolated = result?.accountLogin && ["starting", "waiting", "importing"].includes(result.accountLogin.state);
+    showToast(isolated ? t("已在浏览器打开官方登录，当前 Codex 不受影响") : t("已打开 Codex 官方登录流程"));
   } catch (error) {
     button.textContent = previous;
     button.disabled = false;

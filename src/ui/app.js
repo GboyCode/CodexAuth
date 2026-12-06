@@ -961,14 +961,20 @@ async function importCurrent() {
 function renderAccountLogin(login = {}) {
   const busy = ["starting", "waiting", "importing"].includes(login.state);
   const wasBusy = ["starting", "waiting", "importing"].includes(state.accountLoginState);
-  if (wasBusy && login.state === "done") showToast(t("登录已完成"));
+  if (wasBusy && login.state === "done") {
+    showToast(login.reauthMismatch ? t("登录的是其他账号，原账号仍需重新登录") : t("登录已完成"));
+  }
   if (wasBusy && login.state === "cancelled") showToast(t("已取消登录"));
   state.accountLoginState = login.state || "idle";
   els.loginAccountBtn.disabled = busy;
   els.loginAccountBtn.textContent = busy ? t("等待登录完成…") : t("登录新账号");
   els.importBtn.disabled = busy;
   els.accountLoginPanel.hidden = !busy && login.state !== "error";
-  const labels = { starting: t("正在打开登录页…"), waiting: t("请在浏览器完成登录"), importing: t("正在保存账号…") };
+  const labels = {
+    starting: t("正在打开登录页…"),
+    waiting: login.reauthLabel ? t("请在浏览器登录 {0}", login.reauthLabel) : t("请在浏览器完成登录"),
+    importing: t("正在保存账号…"),
+  };
   els.accountLoginStatus.textContent = labels[login.state] || t((login.message || "").replace("登录并添加", "添加账号"));
   if (busy && els.addAccountDialog.open) els.addAccountDialog.close();
   els.openAccountLoginBtn.hidden = login.canOpen !== true;
@@ -999,13 +1005,16 @@ async function switchToAccount(account, button) {
 }
 
 async function reauthAccount(account, button) {
-  const ok = window.confirm(t("重新登录 {0}？\n\n会备份并清除当前 Codex 登录，然后重启 Codex。", account.displayName));
+  const confirmText = account.isActive
+    ? t("重新登录 {0}？\n\n会备份并清除当前 Codex 登录，然后重启 Codex。", account.displayName)
+    : t("重新登录 {0}？\n\n会在浏览器打开官方登录页，完成后自动更新凭证，不会中断当前 Codex。", account.displayName);
+  const ok = window.confirm(confirmText);
   if (!ok) return;
   await withAction(button, t("打开中"), async () => {
     const snapshot = await api.reauthAccount(account.id);
     render(snapshot);
     state.dashboardLoaded = false;
-    showToast(t("已打开 Codex 官方登录流程"));
+    showToast(account.isActive ? t("已打开 Codex 官方登录流程") : t("已在浏览器打开官方登录，当前 Codex 不受影响"));
   });
 }
 
