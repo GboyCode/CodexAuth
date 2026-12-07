@@ -172,7 +172,7 @@
             <button id="restartBtn" class="ghost-btn settings-restart" data-i18n="重启 Codex">重启 Codex</button>
           </div>
           <label class="toggle-row"><span id="restartAfterSwitchLabel" data-i18n="切换后重启 Codex">切换后重启 Codex</span><input id="restartAfterSwitch" type="checkbox" checked /></label>
-          <label class="toggle-row"><span><span data-i18n="后台自动刷新额度">后台自动刷新额度</span><small class="setting-note" data-i18n="每 30 分钟错峰更新，额度重置到点自动复核">每 30 分钟错峰更新，额度重置到点自动复核</small></span><input id="autoRefreshQuota" type="checkbox" checked /></label>
+          <label class="toggle-row"><span><span data-i18n="后台自动刷新额度">后台自动刷新额度</span><small class="setting-note" data-i18n="各账号 1–2 小时随机错时更新，额度重置到点自动复核">各账号 1–2 小时随机错时更新，额度重置到点自动复核</small></span><input id="autoRefreshQuota" type="checkbox" checked /></label>
           <div id="loginItemControl" hidden>
             <label class="toggle-row"><span data-i18n="登录时启动">登录时启动</span><input id="launchAtLogin" type="checkbox" /></label>
             <p id="loginItemStatus" class="small-copy" role="status"></p>
@@ -183,7 +183,7 @@
             <div class="countdown-controls">
               <div class="countdown-input">
                 <button id="countdownDecrease" type="button" data-i18n-aria-label="减少 1 秒" aria-label="减少 1 秒">−</button>
-                <input id="autoSwitchCountdownSeconds" type="number" inputmode="numeric" min="1" max="300" step="1" value="15" required title="1–300 秒" data-i18n-title="1–300 秒" aria-describedby="countdownHelp" />
+                <input id="autoSwitchCountdownSeconds" type="number" inputmode="numeric" min="1" max="300" step="1" value="30" required title="1–300 秒" data-i18n-title="1–300 秒" aria-describedby="countdownHelp" />
                 <span data-i18n="秒">秒</span>
                 <button id="countdownIncrease" type="button" data-i18n-aria-label="增加 1 秒" aria-label="增加 1 秒">+</button>
               </div>

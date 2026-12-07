@@ -3,7 +3,7 @@ const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const { EventEmitter } = require("node:events");
-const { createAutoRecovery, rankAccounts, isQuotaFailure, recoveryJob, canRestart, quotaExclusion, isAccountExcluded } = require("../src/auto-recovery");
+const { createAutoRecovery, rankAccounts, isQuotaFailure, isAuthRevocationFailure, recoveryJob, canRestart, quotaExclusion, isAccountExcluded, AUTH_REVOKED_CONTINUE_PROMPT } = require("../src/auto-recovery");
 const { createRecoveryCountdown, COUNTDOWN_MS } = require("../src/recovery-countdown");
 const { createDesktopBridge, pipeRequest, parseToolResult } = require("../src/codex-desktop-bridge");
 
@@ -442,6 +442,71 @@ async function run() {
     assert.equal(isQuotaFailure(sample), false, "compaction prefix must not accept arbitrary errors or nested wrappers");
   }
   assert.equal(isQuotaFailure(failed(), NOW + 1), false);
+  // Auth revocation fallback: strictly matches native refresh-token revocation errors without widening isQuotaFailure.
+  const revokedTurn = (msg = "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.", code = "unauthorized") => ({
+    thread: { id: "task", kind: "codex", hostId: "local", status: { type: "systemError" } },
+    turns: [{ id: "revoked-turn", status: "failed", completedAt: NOW / 1000, error: { message: msg, ...(code === undefined ? {} : { codexErrorInfo: code }) } }],
+  });
+  for (const msg of [
+    "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.",
+    "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.",
+    "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.",
+    "Error running remote compact task: Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.",
+  ]) {
+    assert.equal(isQuotaFailure(revokedTurn(msg), NOW - 1), false, "auth revocation never misclassifies as quota failure");
+    assert.equal(isAuthRevocationFailure(revokedTurn(msg), NOW - 1), true, "matches native auth revocation message");
+    assert.equal(recoveryJob(revokedTurn(msg), NOW - 1)?.authRevoked, true);
+  }
+  const snakeRevoked = revokedTurn();
+  snakeRevoked.turns[0].error = { message: snakeRevoked.turns[0].error.message, codex_error_info: "unauthorized" };
+  assert.equal(isAuthRevocationFailure(snakeRevoked, NOW - 1), true, "supports snake_case codex_error_info");
+  assert.equal(isAuthRevocationFailure(revokedTurn("401 Unauthorized", "unauthorized"), NOW - 1), false, "bare unauthorized never triggers revocation switch");
+  assert.equal(isAuthRevocationFailure(revokedTurn(), NOW + 1), false, "historical revocation turns stay excluded");
+  const completedRevoked = revokedTurn(); completedRevoked.turns[0].status = "completed";
+  assert.equal(isAuthRevocationFailure(completedRevoked, NOW - 1), false);
+
+  // End-to-end auth revocation recovery (including requireSourceLimit / macOS confirmation path)
+  const revokedUnconfirmed = fixture();
+  revokedUnconfirmed.results.set("task", revokedTurn());
+  revokedUnconfirmed.deps.requireSourceLimit = true;
+  revokedUnconfirmed.deps.verifySourceRevoked = async () => false;
+  await revokedUnconfirmed.recovery.tick();
+  assert.equal(revokedUnconfirmed.stats().switches, 0, "unconfirmed revocation does not switch");
+  assert.equal(revokedUnconfirmed.recovery.getStatus().state, "waiting");
+
+  const revokedPrompts = [];
+  let revokedWarningDetails = null;
+  let revokedMarked = null;
+  let sourceUsageCalls = 0;
+  const revokedRecovery = fixture({
+    beforeSwitch: async (details) => { revokedWarningDetails = details; return "elapsed"; },
+  });
+  revokedRecovery.results.set("task", revokedTurn());
+  revokedRecovery.deps.requireSourceLimit = true;
+  revokedRecovery.deps.verifySourceRevoked = async (id) => { assert.equal(id, "a"); return true; };
+  revokedRecovery.deps.markSourceRevoked = async (id) => {
+    revokedMarked = id;
+    revokedRecovery.accounts.find((a) => a.id === id).needsReauth = true;
+  };
+  const origRevokedUsage = revokedRecovery.bridge.readUsage;
+  revokedRecovery.bridge.readUsage = async (...args) => {
+    if (revokedRecovery.stats().activeId === "a") sourceUsageCalls++;
+    return origRevokedUsage(...args);
+  };
+  const origRevokedContinue = revokedRecovery.bridge.continueThread;
+  revokedRecovery.bridge.continueThread = async (id, prompt, ...rest) => {
+    revokedPrompts.push(prompt);
+    return origRevokedContinue(id, prompt, ...rest);
+  };
+  for (let i = 0; i < 5; i++) await revokedRecovery.recovery.tick();
+  assert.equal(sourceUsageCalls, 0, "auth revocation path skips source quota exhaustion check");
+  assert.equal(revokedWarningDetails?.authRevoked, true, "countdown receives authRevoked flag");
+  assert.equal(revokedMarked, "a", "revoked source account is marked needsReauth");
+  assert.equal(revokedRecovery.accounts[0].needsReauth, true);
+  assert.equal(revokedRecovery.stats().switches, 1);
+  assert.equal(revokedRecovery.stats().activeId, "b");
+  assert.deepEqual(revokedPrompts, [AUTH_REVOKED_CONTINUE_PROMPT], "sends auth-revocation continuation prompt");
+  assert.equal(revokedRecovery.recovery.getStatus().state, "resumed");
   assert.equal(canRestart({ threads: [{ kind: "codex", hostId: "local", status: "active" }] }), false);
   assert.equal(canRestart({ threads: Array(50).fill({}) }), false);
 
@@ -625,7 +690,7 @@ async function run() {
   const timerResult = timer.countdown.request({ targetLabel: "Test account", taskCount: 2 }, abort.signal);
   timer.advance(8000); assert.equal(timer.window().shown, false);
   assert.equal(timer.countdown.ready({}), null); assert.equal(timer.countdown.cancel({}), false);
-  assert.equal(timer.countdown.ready(timer.window().webContents).seconds, 15);
+  assert.equal(timer.countdown.ready(timer.window().webContents).seconds, 30);
   timer.advance(COUNTDOWN_MS - 250); assert.equal(timer.window().destroyed, false);
   timer.advance(250); assert.equal(await timerResult, "elapsed"); assert.equal(timer.window().destroyed, true);
   for (const seconds of [1, 7, 60, 300]) {

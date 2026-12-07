@@ -272,7 +272,7 @@ function setActivePage(page) {
 const supportsRecovery = platform => ["darwin", "win32"].includes(platform);
 
 function renderCountdownSetting(snapshot) {
-  const saved = snapshot?.settings?.autoSwitchCountdownSeconds ?? 15;
+  const saved = snapshot?.settings?.autoSwitchCountdownSeconds ?? 30;
   const input = els.autoSwitchCountdownSeconds;
   if (!input) return;
   input.value = state.countdownDraft ?? saved;
@@ -1174,7 +1174,7 @@ function wireEvents() {
   for (const [button, step] of [[els.countdownDecrease, -1], [els.countdownIncrease, 1]]) {
     button?.addEventListener("click", () => {
       const input = els.autoSwitchCountdownSeconds;
-      const value = Number.isFinite(input.valueAsNumber) ? input.valueAsNumber : state.snapshot?.settings?.autoSwitchCountdownSeconds ?? 15;
+      const value = Number.isFinite(input.valueAsNumber) ? input.valueAsNumber : state.snapshot?.settings?.autoSwitchCountdownSeconds ?? 30;
       input.value = Math.max(1, Math.min(300, Math.round(value) + step));
       editCountdown();
     });
@@ -1188,7 +1188,7 @@ function wireEvents() {
       input.focus();
       return;
     }
-    if (seconds === (state.snapshot?.settings?.autoSwitchCountdownSeconds ?? 15)) return;
+    if (seconds === (state.snapshot?.settings?.autoSwitchCountdownSeconds ?? 30)) return;
     state.savingCountdown = true;
     renderCountdownSetting(state.snapshot);
     try {

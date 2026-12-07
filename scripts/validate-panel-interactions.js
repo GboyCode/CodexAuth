@@ -22,7 +22,7 @@ function installFixture(appVersion, platform = "win32") {
   const fixture = window.panelFixture = {
     snapshot: { platform, platformName: platform === "darwin" ? "macOS" : "Windows", current: { exists: true, email: "work@example.com" }, accounts,
       authPath: "C:/example/.codex/auth.json", storeRoot: "C:/example/accounts", accountLogin: { state: "idle" },
-      settings: { language: localStorage.getItem("fixture.language") || "zh-CN", autoSwitchCountdownSeconds: Number(localStorage.getItem("fixture.countdown")) || 15,
+      settings: { language: localStorage.getItem("fixture.language") || "zh-CN", autoSwitchCountdownSeconds: Number(localStorage.getItem("fixture.countdown")) || 30,
         restartAfterSwitch: true, autoSwitchOnLimit: false, autoResetOnWeeklyLimit: false }, autoRecovery: { state: "disabled" } },
     quota, usage, calls: [], allTotalTokens: 9999,
   };
@@ -179,39 +179,39 @@ async function run() {
     await click('#settingsBtn');
     assert.equal(await evaluate("document.querySelector('#autoResetOnWeeklyLimit').disabled"), true);
     assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').disabled"), true);
-    assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').value"), "15");
+    assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').value"), "30");
     await click('#autoSwitchOnLimit');
     assert.equal(await evaluate("document.querySelector('#autoResetOnWeeklyLimit').disabled"), false);
     assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').disabled"), false);
     await click('#countdownIncrease');
-    assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').value"), "16");
-    assert.equal(await evaluate("panelFixture.snapshot.settings.autoSwitchCountdownSeconds"), 15, "stepper changes stay unsaved until confirmed");
+    assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').value"), "31");
+    assert.equal(await evaluate("panelFixture.snapshot.settings.autoSwitchCountdownSeconds"), 30, "stepper changes stay unsaved until confirmed");
     await click('#countdownDecrease');
-    assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').value"), "15");
+    assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').value"), "30");
     assert.equal(await evaluate("document.querySelector('#countdownConfirm').disabled"), true);
-    await evaluate("document.querySelector('#autoSwitchCountdownSeconds').focus(); document.querySelector('#autoSwitchCountdownSeconds').value = '30'; document.querySelector('#autoSwitchCountdownSeconds').dispatchEvent(new Event('input', {bubbles: true})); document.querySelector('#autoSwitchCountdownSeconds').blur(); panelFixture.notify({scope: 'accounts'})"); await settle();
-    assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').value"), "30", "background updates preserve an in-progress edit");
+    await evaluate("document.querySelector('#autoSwitchCountdownSeconds').focus(); document.querySelector('#autoSwitchCountdownSeconds').value = '45'; document.querySelector('#autoSwitchCountdownSeconds').dispatchEvent(new Event('input', {bubbles: true})); document.querySelector('#autoSwitchCountdownSeconds').blur(); panelFixture.notify({scope: 'accounts'})"); await settle();
+    assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').value"), "45", "background updates preserve an in-progress edit");
     await evaluate("document.querySelector('#autoSwitchCountdownSeconds').dispatchEvent(new Event('change', {bubbles: true}))"); await settle();
-    assert.equal(await evaluate("panelFixture.snapshot.settings.autoSwitchCountdownSeconds"), 15, "blur and change never save without confirmation");
-    assert.match(await evaluate("document.querySelector('#countdownHelp').textContent"), /未保存.*15/);
+    assert.equal(await evaluate("panelFixture.snapshot.settings.autoSwitchCountdownSeconds"), 30, "blur and change never save without confirmation");
+    assert.match(await evaluate("document.querySelector('#countdownHelp').textContent"), /未保存.*30/);
     await capture('settings-countdown-pending');
     await click('#countdownConfirm');
-    assert.equal(await evaluate("panelFixture.snapshot.settings.autoSwitchCountdownSeconds"), 30);
+    assert.equal(await evaluate("panelFixture.snapshot.settings.autoSwitchCountdownSeconds"), 45);
     assert.equal(await evaluate("document.querySelector('#countdownConfirm').textContent"), "已保存");
     assert.equal(await evaluate("document.querySelector('#countdownConfirm').disabled"), true);
     await capture('settings-countdown-saved');
-    await evaluate("panelFixture.failSettings = true; document.querySelector('#autoSwitchCountdownSeconds').value = '45'; document.querySelector('#autoSwitchCountdownSeconds').dispatchEvent(new Event('input', {bubbles: true}))");
+    await evaluate("panelFixture.failSettings = true; document.querySelector('#autoSwitchCountdownSeconds').value = '60'; document.querySelector('#autoSwitchCountdownSeconds').dispatchEvent(new Event('input', {bubbles: true}))");
     await click('#countdownConfirm');
-    assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').value"), "45", "failed save preserves the draft for retry");
-    assert.equal(await evaluate("panelFixture.snapshot.settings.autoSwitchCountdownSeconds"), 30, "failed save preserves the effective duration");
-    assert.match(await evaluate("document.querySelector('#countdownHelp').textContent"), /未保存.*30/);
+    assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').value"), "60", "failed save preserves the draft for retry");
+    assert.equal(await evaluate("panelFixture.snapshot.settings.autoSwitchCountdownSeconds"), 45, "failed save preserves the effective duration");
+    assert.match(await evaluate("document.querySelector('#countdownHelp').textContent"), /未保存.*45/);
     assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').disabled"), false);
     await evaluate("panelFixture.failSettings = false");
     const settingsCalls = await evaluate("panelFixture.calls.filter(call => call[0] === 'settings').length");
     for (const invalid of ['', '0', '-1', '301', '1.5']) {
       await evaluate(`document.querySelector('#autoSwitchCountdownSeconds').value = ${JSON.stringify(invalid)}; document.querySelector('#autoSwitchCountdownSeconds').dispatchEvent(new Event('input', {bubbles: true}))`);
       await click('#countdownConfirm');
-      assert.equal(await evaluate("panelFixture.snapshot.settings.autoSwitchCountdownSeconds"), 30);
+      assert.equal(await evaluate("panelFixture.snapshot.settings.autoSwitchCountdownSeconds"), 45);
     }
     assert.equal(await evaluate("panelFixture.calls.filter(call => call[0] === 'settings').length"), settingsCalls, "invalid duration never reaches settings persistence");
     for (const [value, control] of [[1, '#countdownDecrease'], [300, '#countdownIncrease']]) {
@@ -219,10 +219,10 @@ async function run() {
       assert.equal(await evaluate(`document.querySelector('${control}').disabled`), true, "stepper stops at the duration boundary");
     }
     await click('[data-close-dialog="settingsDialog"]'); await click('#settingsBtn');
-    assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').value"), "30", "closing settings discards the unconfirmed draft");
+    assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').value"), "45", "closing settings discards the unconfirmed draft");
     await click('#countdownIncrease');
     await evaluate("document.querySelector('#autoSwitchCountdownSeconds').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}))"); await settle();
-    assert.equal(await evaluate("panelFixture.snapshot.settings.autoSwitchCountdownSeconds"), 31, "Enter explicitly confirms the draft");
+    assert.equal(await evaluate("panelFixture.snapshot.settings.autoSwitchCountdownSeconds"), 46, "Enter explicitly confirms the draft");
     await click('#countdownDecrease'); await click('#countdownConfirm');
     assert.equal(await evaluate("document.querySelector('#autoRecoverySummary').textContent"), "自动切换：开启");
     await click('#autoResetOnWeeklyLimit');
@@ -265,7 +265,7 @@ async function run() {
     assert.equal(await evaluate("document.documentElement.lang"), "en");
     assert.equal(await evaluate("document.querySelector('#settingsTitle').textContent"), "Settings");
     assert.equal(await evaluate("document.querySelector('label[for=autoSwitchCountdownSeconds]').textContent"), "Switch countdown");
-    assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').value"), "30", "language changes preserve duration");
+    assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').value"), "45", "language changes preserve duration");
     assert.equal(await evaluate("document.querySelector('#sessionPercent').textContent"), "Remaining 80%", "language switch preserves known quota");
     assert.equal(await evaluate("document.querySelector('#appVersion').textContent"), `v${require('../package.json').version}`);
     assert.equal(await evaluate("document.querySelector('[data-account-id=backup] .account-name').textContent"), "备用工作账号", "user-provided names are not translated");
@@ -341,7 +341,7 @@ async function run() {
     assert.equal(await evaluate("document.querySelector('input[name=language]:checked').value"), "en");
     assert.equal(await evaluate("document.querySelector('#settingsBtn').textContent"), "Settings");
     await click('#settingsBtn');
-    assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').value"), "30", "saved countdown is restored on a new renderer");
+    assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').value"), "45", "saved countdown is restored on a new renderer");
     }
     await fs.writeFile(preload, `(${installFixture.toString()})(${JSON.stringify(require('../package.json').version)}, "darwin");
       panelFixture.snapshot.settings.language = "zh-CN";

@@ -54,14 +54,18 @@ function fixture(store) {
       getState: async () => ({ settings: { language: "zh-CN" } }), onStateChanged() {},
       onRecoveryCountdown: (fn) => { render = fn; }, readyRecoveryCountdown: async () => null } } });
   vm.runInContext(fs.readFileSync(path.resolve(__dirname, "../src/ui/recovery-countdown.js"), "utf8"), renderer);
-  render({ seconds: 15, targetLabel: "Team", taskCount: 1, usesReset: true });
+  render({ seconds: 30, targetLabel: "Team", taskCount: 1, usesReset: true });
   assert.equal(elements.get("#title").textContent, "将使用 1 张重置卡", "credit spending must be visible in the warning");
-  render({ seconds: 15, targetLabel: "Plus", taskCount: 1, usesReset: false });
+  render({ seconds: 30, targetLabel: "Plus", taskCount: 1, usesReset: false, authRevoked: true });
+  assert.equal(elements.get("#title").textContent, "登录已失效，自动切换账号", "auth revocation must be clearly titled");
+  render({ seconds: 30, targetLabel: "Plus", taskCount: 1, usesReset: false });
   assert.equal(elements.get("#title").textContent, "自动切换账号");
   renderer.window.CodexI18n.setLanguage("en");
-  render({ seconds: 15, targetLabel: "工作账号", taskCount: 2, usesReset: true });
+  render({ seconds: 30, targetLabel: "工作账号", taskCount: 2, usesReset: true });
   assert.equal(elements.get("#title").textContent, "Use 1 reset card");
   assert.equal(elements.get("main").title, "Switch to 工作账号, restart Codex and resume 2 tasks");
+  render({ seconds: 30, targetLabel: "工作账号", taskCount: 1, usesReset: false, authRevoked: true });
+  assert.equal(elements.get("#title").textContent, "Sign-in expired, switching account");
   renderer.window.CodexI18n.setLanguage("zh-CN");
   assert.equal(normalizeCountdownPosition({ x: "12", y: 30 }), null);
   assert.equal(normalizeCountdownPosition({ x: Infinity, y: 30 }), null);

@@ -25,6 +25,14 @@ class OnlineError extends Error {
   }
 }
 
+function encodeRequestBody(url, body) {
+  if (body === undefined) return { data: undefined, contentType: null };
+  if (url === TOKEN_URL) {
+    return { data: new URLSearchParams(body).toString(), contentType: "application/x-www-form-urlencoded" };
+  }
+  return { data: JSON.stringify(body), contentType: "application/json" };
+}
+
 // Main process only. No redirects, configurable destinations, raw error bodies,
 // cookies or renderer network permissions. Bound both elapsed time and size.
 function requestJson(url, { method = "GET", headers = {}, body, signal, timeoutMs } = {}) {
@@ -32,7 +40,7 @@ function requestJson(url, { method = "GET", headers = {}, body, signal, timeoutM
     && !(method === "GET" && body === undefined && isSubscriptionUrl(url))) return Promise.reject(new OnlineError("destination", "不支持的服务地址。"));
   if (signal?.aborted) return Promise.reject(new OnlineError("cancelled", "检查已取消。"));
   return new Promise((resolve, reject) => {
-    const data = body === undefined ? undefined : JSON.stringify(body);
+    const { data, contentType } = encodeRequestBody(url, body);
     let timer;
     const onAbort = () => req.destroy(new OnlineError("cancelled", "检查已取消。"));
     const cleanup = () => {
@@ -40,7 +48,7 @@ function requestJson(url, { method = "GET", headers = {}, body, signal, timeoutM
       signal?.removeEventListener?.("abort", onAbort);
     };
     const req = https.request(url, { method, headers: { Accept: "application/json", ...headers,
-      ...(data ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data) } : {}) } }, (res) => {
+      ...(data !== undefined ? { "Content-Type": contentType, "Content-Length": Buffer.byteLength(data) } : {}) } }, (res) => {
       const chunks = []; let size = 0;
       res.on("data", (chunk) => {
         size += chunk.length;
@@ -212,7 +220,7 @@ function createOnlineAccounts(deps) {
         let response;
         try {
           response = await request(TOKEN_URL, { method: "POST", body: { client_id: CLIENT_ID,
-            grant_type: "refresh_token", refresh_token: auth.tokens.refresh_token, scope: "openid profile email" } });
+            grant_type: "refresh_token", refresh_token: auth.tokens.refresh_token } });
         } catch (error) {
           if (error instanceof OnlineError) { error.retryable = false; error.retryMs = Math.max(RENEW_UNCERTAIN_RETRY_MS, error.retryMs); }
           throw error;
@@ -410,7 +418,7 @@ function createOnlineAccounts(deps) {
       let response;
       try {
         response = await request(TOKEN_URL, { method: "POST", body: { client_id: CLIENT_ID,
-          grant_type: "refresh_token", refresh_token: auth.tokens.refresh_token, scope: "openid profile email" } });
+          grant_type: "refresh_token", refresh_token: auth.tokens.refresh_token } });
       } catch (error) {
         if (error instanceof OnlineError) { error.retryable = false; error.retryMs = Math.max(RENEW_UNCERTAIN_RETRY_MS, error.retryMs); }
         throw error;
@@ -460,5 +468,5 @@ function createOnlineAccounts(deps) {
     }, resume: () => { stopping = false; } };
 }
 
-module.exports = { createOnlineAccounts, parseUsage, availability, shouldRenew, requestJson, OnlineError, responseError,
+module.exports = { createOnlineAccounts, parseUsage, availability, shouldRenew, requestJson, encodeRequestBody, OnlineError, responseError,
   SOURCE, CACHE_MS, RENEW_UNCERTAIN_RETRY_MS, USAGE_URL, TOKEN_URL };

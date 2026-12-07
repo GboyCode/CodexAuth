@@ -1,8 +1,8 @@
 // Fake credentials and service responses only; never reads real auth.json.
 const assert = require("node:assert/strict");
-const { createOnlineAccounts, parseUsage, availability, shouldRenew, requestJson, OnlineError,
+const { createOnlineAccounts, parseUsage, availability, shouldRenew, requestJson, encodeRequestBody, OnlineError,
   USAGE_URL, TOKEN_URL, RENEW_UNCERTAIN_RETRY_MS } = require("../src/quota/online-accounts");
-const { RESET_CREDITS_URL } = require("../src/quota/reset-credits");
+const { RESET_CREDITS_URL, CONSUME_RESET_URL } = require("../src/quota/reset-credits");
 
 const NOW = 1800000000000;
 const clone = (v) => JSON.parse(JSON.stringify(v));
@@ -145,6 +145,12 @@ async function run() {
   const renewal = fixture({ expired: true });
   assert.equal((await renewal.service.check("b")).available, true);
   assert.deepEqual(renewal.calls.map((r) => r.url), [TOKEN_URL, USAGE_URL]);
+  assert.equal("scope" in renewal.calls[0].init.body, false, "refresh request must omit scope to retain original OAuth scopes");
+  const encodedTokenReq = encodeRequestBody(TOKEN_URL, renewal.calls[0].init.body);
+  assert.equal(encodedTokenReq.contentType, "application/x-www-form-urlencoded", "OAuth token refresh uses standard form encoding");
+  assert.equal(new URLSearchParams(encodedTokenReq.data).get("grant_type"), "refresh_token");
+  assert.equal(new URLSearchParams(encodedTokenReq.data).has("scope"), false);
+  assert.equal(encodeRequestBody(CONSUME_RESET_URL, { credit_id: "c1" }).contentType, "application/json", "non-OAuth POST stays JSON");
   assert.equal(renewal.state().auth.tokens.refresh_token, "FAKE-rotated-refresh");
   assert.equal(renewal.state().auth.tokens.id_token, "FAKE-id");
   assert.equal(renewal.state().auth.preserve, "unknown-field");
@@ -228,6 +234,7 @@ async function run() {
 
   const keepAliveTimeout = fixture({ expired: true, request: async () => { throw new OnlineError("timeout", "request timed out"); } });
   assert.equal((await keepAliveTimeout.service.keepAlive("b")).renewed, false);
+  assert.equal("scope" in keepAliveTimeout.calls[0].init.body, false, "keep-alive refresh must also omit scope");
   assert.equal(keepAliveTimeout.state().status, null, "keep-alive timeout does not overwrite quota status or mark reauth");
   assert.equal((await keepAliveTimeout.service.keepAlive("b")).renewed, false);
   assert.equal((await keepAliveTimeout.service.check("b", { force: true, manual: true })).available, null);

@@ -239,6 +239,72 @@ function authPath() {
   return path.join(codexDir(), "auth.json");
 }
 
+const INSTALLATION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function installationIdPath() {
+  return path.join(codexDir(), "installation_id");
+}
+
+function normalizeInstallationId(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim().toLowerCase();
+  return INSTALLATION_ID_RE.test(trimmed) ? trimmed : null;
+}
+
+async function readCodexInstallationId() {
+  try {
+    return normalizeInstallationId(await fs.readFile(installationIdPath(), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function uniqueInstallationId(used) {
+  let candidate;
+  do {
+    candidate = crypto.randomUUID().toLowerCase();
+  } while (used.has(candidate));
+  used.add(candidate);
+  return candidate;
+}
+
+function ensureUniqueAccountInstallationIds(index, activeKey = null, diskInstallationId = null) {
+  let changed = false;
+  const accounts = Array.isArray(index?.accounts) ? index.accounts : [];
+  const normalizedDisk = normalizeInstallationId(diskInstallationId);
+  const activeAccount = (activeKey && accounts.find((a) => identityKey(a.identity ?? {}) === activeKey))
+    || (index?.activeAccountId && accounts.find((a) => a.id === index.activeAccountId))
+    || null;
+  const ordered = activeAccount
+    ? [activeAccount, ...accounts.filter((a) => a !== activeAccount)]
+    : [...accounts];
+  const otherStoredIds = new Set();
+  for (const account of ordered) {
+    if (account === activeAccount) continue;
+    const valid = normalizeInstallationId(account.installationId);
+    if (valid) otherStoredIds.add(valid);
+  }
+  const used = new Set();
+  for (const account of ordered) {
+    let valid = normalizeInstallationId(account.installationId);
+    if (account === activeAccount && !valid && normalizedDisk && !otherStoredIds.has(normalizedDisk)) {
+      valid = normalizedDisk;
+    }
+    if (valid && !used.has(valid)) {
+      if (account.installationId !== valid) {
+        account.installationId = valid;
+        changed = true;
+      }
+      used.add(valid);
+    } else {
+      if (normalizedDisk && account !== activeAccount) used.add(normalizedDisk);
+      account.installationId = uniqueInstallationId(used);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 function codexConfigPath() {
   return path.join(codexDir(), "config.toml");
 }
@@ -872,11 +938,12 @@ function safeAccountName(input, identity) {
   return trimmed || fallback;
 }
 
-function createAccountRecord(auth, displayName, now) {
+function createAccountRecord(auth, displayName, now, { installationId } = {}) {
   const account = {
     id: crypto.randomUUID(),
     displayName,
     identity: auth.identity,
+    installationId: normalizeInstallationId(installationId) ?? crypto.randomUUID().toLowerCase(),
     createdAt: now,
     updatedAt: now,
     lastRefresh: authLastRefresh(auth.parsed),
@@ -1461,6 +1528,53 @@ function configureAutoRecovery() {
   }
 }
 
+async function markAccountRevokedDirect(accountId) {
+  const changed = await mutateIndex(async (index) => {
+    const account = index.accounts.find((item) => item.id === accountId);
+    if (!account || account.needsReauth) return { value: false, write: false };
+    account.needsReauth = true;
+    account.reauthReason = AUTH_REVOKED_REASON;
+    account.reauthMarkedAt = new Date().toISOString();
+    return { value: true };
+  });
+  if (changed) {
+    localDataCache.invalidate();
+    broadcastStateChanged();
+  }
+  return changed === true;
+}
+
+// Read-only confirmation that the active account's login is actually revoked before
+// auto-recovery switches away from it. Never rewrites auth.json or refreshes tokens.
+async function verifyActiveAccountRevoked(accountId) {
+  let current;
+  try { current = await readCurrentAuth(); } catch { return false; }
+  const currentKey = identityKey(current.identity);
+  if (!currentKey) return false;
+  const index = await readIndex();
+  const account = index.accounts.find((item) => item.id === accountId && identityKey(item.identity ?? {}) === currentKey);
+  if (!account) return false;
+  if (account.needsReauth) return true;
+  if (await checkActiveAuthRevocation({ force: true }).catch(() => false)) return true;
+  const refreshedIndex = await readIndex();
+  if (refreshedIndex.accounts.find((item) => item.id === accountId)?.needsReauth) return true;
+  const userId = current.identity?.userId;
+  const accessToken = current.parsed?.tokens?.access_token;
+  if (!userId || !accessToken) return false;
+  try {
+    const response = await requestOnlineJson(ONLINE_USAGE_URL, {
+      headers: { Authorization: `Bearer ${accessToken}`, "ChatGPT-Account-Id": userId },
+    });
+    if (response.status === 401) {
+      await markAccountRevokedDirect(accountId);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 async function startAutoRecovery() {
   if (autoRecovery || (isMac && !runtimeSettings?.autoSwitchOnLimit)) return;
   const journalPath = path.join(storeRoot(), "auto-recovery.json");
@@ -1482,6 +1596,8 @@ async function startAutoRecovery() {
     },
     saveJournal: (journal) => writeJsonAtomic(journalPath, journal),
     beforeSwitch: (details, signal) => recoveryCountdown.request(details, signal),
+    verifySourceRevoked: (accountId) => verifyActiveAccountRevoked(accountId),
+    markSourceRevoked: (accountId) => runAccountOperation(() => markAccountRevokedDirect(accountId)),
     runAccountOperation,
     checkCandidate: (id, allowed, force = false) => getOnlineAccounts().check(id, { allowed, force }),
     resetEnabled: () => isWindows && runtimeSettings?.autoResetOnWeeklyLimit === true,
@@ -1587,9 +1703,13 @@ async function saveLoggedInAccount(content, displayName) {
       account = createAccountRecord(saved, safeAccountName(displayName, saved.identity), now);
       account.lastSwitchedAt = null;
       index.accounts.push(account);
+      ensureUniqueAccountInstallationIds(index, current ? identityKey(current.identity) : null, await readCodexInstallationId());
     } else {
       markAccountAuthSnapshot(account, saved, saved.content, now, { trustedLogin: !alreadyActive });
       if (displayName) account.displayName = safeAccountName(displayName, saved.identity);
+      if (!normalizeInstallationId(account.installationId)) {
+        ensureUniqueAccountInstallationIds(index, current ? identityKey(current.identity) : null, await readCodexInstallationId());
+      }
     }
     rollback = { id: account.id, previous };
     await saveAccountAuth(account.id, saved.content);
@@ -1616,12 +1736,16 @@ async function importCurrentAccountLocked(displayName) {
     index.deletedIdentityKeys = (index.deletedIdentityKeys ?? []).filter((item) => item !== key);
     let account = index.accounts.find((item) => identityKey(item.identity ?? {}) === key);
     if (!account) {
-      account = createAccountRecord(auth, name, now);
+      const diskInstallationId = await readCodexInstallationId();
+      const usedIds = new Set(index.accounts.map((item) => normalizeInstallationId(item.installationId)).filter(Boolean));
+      const installationId = diskInstallationId && !usedIds.has(diskInstallationId) ? diskInstallationId : undefined;
+      account = createAccountRecord(auth, name, now, { installationId });
       index.accounts.push(account);
     } else {
       account.displayName = name;
       markAccountAuthSnapshot(account, auth, auth.content, now, { trustedLogin: true });
     }
+    ensureUniqueAccountInstallationIds(index, key, await readCodexInstallationId());
 
     await saveAccountAuth(account.id, auth.content);
     account.lastSyncedAt = now;
@@ -1822,6 +1946,9 @@ async function importPortableCredentials(password, selectionId) {
           next.deletedIdentityKeys = (next.deletedIdentityKeys ?? []).filter((item) => item !== key);
           importedCount++;
         }
+        if (importedCount > 0) {
+          ensureUniqueAccountInstallationIds(next, latestCurrentKey, await readCodexInstallationId());
+        }
         return { write: importedCount > 0 };
       });
     } catch (error) {
@@ -1884,8 +2011,11 @@ async function migratePlaintextBackups() {
 }
 
 async function hydrateStoredAccountMetadata() {
+  const diskInstallationId = await readCodexInstallationId();
+  let currentKey = null;
+  try { currentKey = identityKey((await readCurrentAuth()).identity); } catch { /* No active login. */ }
   await mutateIndex(async (index) => {
-    let changed = false;
+    let changed = ensureUniqueAccountInstallationIds(index, currentKey, diskInstallationId);
     for (const account of index.accounts) {
       try {
         const content = await loadAccountAuth(account.id);
@@ -1931,6 +2061,20 @@ async function atomicWriteAuth(content) {
   }
 }
 
+async function atomicWriteInstallationId(value) {
+  const normalized = normalizeInstallationId(value);
+  if (!normalized) throw new Error("Invalid installation_id.");
+  await fs.mkdir(codexDir(), { recursive: true, mode: 0o700 });
+  const target = installationIdPath();
+  const temp = path.join(codexDir(), `.installation_id.tmp-${crypto.randomUUID()}`);
+  try {
+    await writeFileDurable(temp, normalized);
+    await renameWithRetry(temp, target);
+  } finally {
+    await fs.rm(temp, { force: true }).catch(() => {});
+  }
+}
+
 async function refreshStoredActiveAccount(index) {
   try {
     const current = await readCurrentAuth();
@@ -1970,16 +2114,24 @@ async function syncCurrentAuthToStoredAccountLocked() {
       if ((index.deletedIdentityKeys ?? []).includes(currentKey)) {
         return { value: false, write: false };
       }
-      account = createAccountRecord(current, safeAccountName("", current.identity), now);
+      const diskInstallationId = await readCodexInstallationId();
+      const usedIds = new Set(index.accounts.map((item) => normalizeInstallationId(item.installationId)).filter(Boolean));
+      const installationId = diskInstallationId && !usedIds.has(diskInstallationId) ? diskInstallationId : undefined;
+      account = createAccountRecord(current, safeAccountName("", current.identity), now, { installationId });
       account.autoImportedAt = now;
       index.accounts.push(account);
       isNewAccount = true;
     }
 
+    const installationIdMissing = !normalizeInstallationId(account.installationId);
+    if (isNewAccount || installationIdMissing) {
+      ensureUniqueAccountInstallationIds(index, currentKey, await readCodexInstallationId());
+    }
+
     const nextFingerprint = fingerprint(current.content);
     const nextLastRefresh = authLastRefresh(current.parsed);
     const activeChanged = index.activeAccountId !== account.id;
-    if (!isNewAccount && account.authFingerprint === nextFingerprint && account.lastRefresh === nextLastRefresh) {
+    if (!isNewAccount && !installationIdMissing && account.authFingerprint === nextFingerprint && account.lastRefresh === nextLastRefresh) {
       if (activeChanged) {
         account.lastSwitchedAt = now;
         index.activeAccountId = account.id;
@@ -2365,6 +2517,14 @@ async function switchAccountLocked(accountId, options = {}) {
   let reauthCheck = null;
   let previousAuthRaw = null;
   let authReplaced = false;
+  let previousInstallationRaw = null;
+  let installationReplaced = false;
+  try {
+    previousInstallationRaw = await fs.readFile(installationIdPath(), "utf8");
+  } catch (error) {
+    if (error?.code !== "ENOENT") previousInstallationRaw = null;
+  }
+  const previousInstallationId = normalizeInstallationId(previousInstallationRaw);
   try {
     await mutateIndex(async (index) => {
       const target = index.accounts.find((account) => account.id === accountId);
@@ -2384,6 +2544,8 @@ async function switchAccountLocked(accountId, options = {}) {
         try { sourceIdentity = validateAuthJson(raw).identity; } catch { /* Legacy desktops may have invalid login. */ }
       }
 
+      ensureUniqueAccountInstallationIds(index, sourceIdentity ? identityKey(sourceIdentity) : null, previousInstallationId);
+
       const targetContent = candidateContent;
       const validation = candidateAuth;
       if (identityKey(validation.identity) !== identityKey(target.identity)) throw new Error("保存的凭证与账号不一致，请重新登录后保存。");
@@ -2401,6 +2563,8 @@ async function switchAccountLocked(accountId, options = {}) {
       await atomicWriteAuth(targetContent);
       authReplaced = true;
       if (identityKey((await readCurrentAuth()).identity) !== identityKey(target.identity)) throw new Error("登录凭证被其他程序更改，已停止切换。");
+      await atomicWriteInstallationId(target.installationId);
+      installationReplaced = true;
       const now = new Date().toISOString();
       Object.assign(target, authTokenStatus(validation.parsed));
       target.lastSwitchedAt = now;
@@ -2413,6 +2577,13 @@ async function switchAccountLocked(accountId, options = {}) {
       };
     });
   } catch (error) {
+    if (installationReplaced) {
+      if (previousInstallationRaw !== null) {
+        await writeTextAtomic(installationIdPath(), previousInstallationRaw).catch(() => {});
+      } else {
+        await fs.rm(installationIdPath(), { force: true }).catch(() => {});
+      }
+    }
     if (authReplaced && previousAuthRaw) {
       await atomicWriteAuth(previousAuthRaw).catch(() => {});
     }

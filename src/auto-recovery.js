@@ -4,6 +4,9 @@ const { canResetAccount } = require("./quota/reset-credits");
 
 const CONTINUE_PROMPT = "刚才任务因 Codex 账号额度耗尽而中断，CodexAuth 已切换账号。请基于本任务已有上下文和当前文件状态，继续完成我上一条请求中尚未完成的工作。先确认已完成的步骤，避免重复执行；保留原有模型、权限与审批要求。";
 const GOAL_CONTINUE_PROMPT = "刚才本任务的目标因 Codex 账号额度耗尽而中断，CodexAuth 已切换账号并恢复原目标。请读取当前目标状态，基于已有上下文和文件进度继续原目标，遵守原预算、模型、权限与审批要求；避免重复已完成的步骤。";
+const AUTH_REVOKED_CONTINUE_PROMPT = "刚才任务因原 Codex 账号登录失效而中断，CodexAuth 已自动切换到可用账号。请基于本任务已有上下文和当前文件状态，继续完成我上一条请求中尚未完成的工作。先确认已完成的步骤，避免重复执行；保留原有模型、权限与审批要求。";
+const AUTH_REVOKED_GOAL_CONTINUE_PROMPT = "刚才本任务的目标因原 Codex 账号登录失效而中断，CodexAuth 已自动切换到可用账号并恢复原目标。请读取当前目标状态，基于已有上下文和文件进度继续原目标，遵守原预算、模型、权限与审批要求；避免重复已完成的步骤。";
+const AUTH_REVOKED_TURN_RE = /^Your access token could not be refreshed because your refresh token (?:was revoked|has expired|was already used)\.(?:\s+Please log out and sign in again\.)?$/i;
 const POLL_MS = 3000;
 const THREAD_CACHE_MS = 30000;
 const MAX_SNAPSHOT_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -140,6 +143,25 @@ function isQuotaFailure(result, since = 0) {
     && Number.isFinite(turn.completedAt) && turn.completedAt * 1000 >= since;
 }
 
+function isAuthRevocationFailure(result, since = 0) {
+  const thread = result?.thread, turn = result?.turns?.[0];
+  const code = turn?.error?.codexErrorInfo ?? turn?.error?.codex_error_info;
+  const message = typeof turn?.error?.message === "string" ? turn.error.message.trim() : "";
+  const unwrapped = message.replace(/^Error running remote compact task: /, "");
+  const allowedCode = code == null || code === "unauthorized" || code === "other";
+  return thread?.kind === "codex" && thread.hostId === "local"
+    && thread.status?.type !== "active" && turn?.status === "failed"
+    && allowedCode && AUTH_REVOKED_TURN_RE.test(unwrapped)
+    && Number.isFinite(turn.completedAt) && turn.completedAt * 1000 >= since;
+}
+
+function continuationPrompt(job) {
+  if (job?.authRevoked) {
+    return job.goal ? AUTH_REVOKED_GOAL_CONTINUE_PROMPT : AUTH_REVOKED_CONTINUE_PROMPT;
+  }
+  return job?.goal ? GOAL_CONTINUE_PROMPT : CONTINUE_PROMPT;
+}
+
 function recoveryJob(result, since = 0) {
   const { thread, goal, turns } = result ?? {};
   const turn = turns?.[0];
@@ -152,18 +174,28 @@ function recoveryJob(result, since = 0) {
   if (goal) {
     if (!["usageLimited", "active"].includes(goal.status)
       || (goal.tokenBudget !== null && goal.tokensUsed >= goal.tokenBudget)) return null;
+    let authRevoked = false;
     if (goal.status === "usageLimited") {
       if (!Number.isFinite(goal.updatedAt) || goal.updatedAt < since) return null;
-    } else if (!isQuotaFailure(result, since) || goal.createdAt > turn.completedAt * 1000 + 1000) return null;
+    } else {
+      const quotaFailed = isQuotaFailure(result, since);
+      const revokedFailed = !quotaFailed && isAuthRevocationFailure(result, since);
+      if ((!quotaFailed && !revokedFailed) || goal.createdAt > turn.completedAt * 1000 + 1000) return null;
+      authRevoked = revokedFailed;
+    }
     return { threadId: thread.id, turnId: turn?.id ?? null, phase: "waiting", goal,
+      ...(authRevoked ? { authRevoked: true } : {}),
       failureKey: `${thread.id}:goal:${goal.goalId}:${turn?.id ?? goal.updatedAt}` };
   }
-  return isQuotaFailure(result, since) ? { threadId: thread.id, turnId: turn.id, phase: "waiting" } : null;
+  if (isQuotaFailure(result, since)) return { threadId: thread.id, turnId: turn.id, phase: "waiting" };
+  if (isAuthRevocationFailure(result, since)) return { threadId: thread.id, turnId: turn.id, phase: "waiting", authRevoked: true };
+  return null;
 }
 
 function matchesJob(result, job, since = 0) {
   const fresh = recoveryJob(result, since);
-  return !!fresh && fresh.turnId === job.turnId && !!fresh.switchOnly === !!job.switchOnly && (job.goal
+  return !!fresh && fresh.turnId === job.turnId && !!fresh.switchOnly === !!job.switchOnly
+    && !!fresh.authRevoked === !!job.authRevoked && (job.goal
     ? sameGoal(fresh.goal, job.goal) && fresh.goal.updatedAt === job.goal.updatedAt && fresh.goal.status === job.goal.status
     : !fresh.goal);
 }
@@ -263,10 +295,12 @@ function createAutoRecovery(deps) {
     warningAbort = abort;
     setStatus("countdown", "自动切换倒计时中，可在浮窗弹窗中取消本次。" );
     let decision;
+    const isAuthRevoked = jobs.some((job) => job.authRevoked === true);
     try {
       decision = await deps.beforeSwitch({ targetLabel: (target.displayName || target.identity?.email || "候选账号")
         + (target.needsReset ? "（将使用 1 张重置卡）" : ""),
-        taskCount: jobs.filter(job => !job.switchOnly).length, usesReset: target.needsReset === true }, abort.signal);
+        taskCount: jobs.filter(job => !job.switchOnly).length, usesReset: target.needsReset === true,
+        authRevoked: isAuthRevoked }, abort.signal);
     } finally {
       if (warningAbort === abort) warningAbort = null;
     }
@@ -353,7 +387,7 @@ function createAutoRecovery(deps) {
       if (goal.status !== "active") continue;
       const result = await deps.bridge.readThread(goal.threadId);
       if (!allowed()) return false;
-      if (!isQuotaFailure(result)) {
+      if (!isQuotaFailure(result) && !isAuthRevocationFailure(result)) {
         setStatus("waiting", "仍有其他目标在运行，暂缓切换账号。" ); return false;
       }
     }
@@ -488,7 +522,7 @@ function createAutoRecovery(deps) {
         if ((turn?.id ?? null) !== job.turnId) {
           job.phase = ["sending", "sent"].includes(job.phase) && turn?.id ? "done" : "skipped";
           if (job.phase === "done" && deps.bridge.confirmContinuation
-            && !await deps.bridge.confirmContinuation(job.threadId, turn.id, job.goal ? GOAL_CONTINUE_PROMPT : CONTINUE_PROMPT)) job.phase = "uncertain";
+            && !await deps.bridge.confirmContinuation(job.threadId, turn.id, continuationPrompt(job))) job.phase = "uncertain";
           if (job.phase === "done" && job.goal && (!sameGoal(result.goal, job.goal)
             || !["active", "complete"].includes(result.goal.status))) job.phase = "uncertain";
           // Persist the attempt first: a restart must not keep stealing focus.
@@ -534,7 +568,7 @@ function createAutoRecovery(deps) {
             await assertAccount();
             if (job.goal?.status === "usageLimited") await deps.bridge.resumeGoal(job.threadId, job.goal, accountAllowed);
             await assertAccount();
-            await deps.bridge.continueThread(job.threadId, job.goal ? GOAL_CONTINUE_PROMPT : CONTINUE_PROMPT, assertAccount, job.turnId);
+            await deps.bridge.continueThread(job.threadId, continuationPrompt(job), assertAccount, job.turnId);
             job.phase = "sent";
             if (deps.bridge.navigateAfterQueue && !pending.navigationAttempted && allowed()) {
               pending.navigationAttempted = true;
@@ -622,24 +656,41 @@ function createAutoRecovery(deps) {
         if (status.state === "waiting" || recoveredScan) setStatus("watching", "正在监听额度耗尽的任务。" );
         return;
       }
+      const isAuthRevokedBatch = failures.some((job) => job.authRevoked === true);
       if (!canRestart({ ...list, localCoverageComplete: metadata !== null || list.localCoverageComplete === true })) {
         await recordMacEvent("work-busy-or-unknown", failures[0]);
-        setStatus("waiting", "检测到额度中断；等待其他任务结束后再切换，避免重启打断它们。" ); return;
+        setStatus("waiting", isAuthRevokedBatch
+          ? "检测到账号登录失效；等待其他任务结束后再切换，避免重启打断它们。"
+          : "检测到额度中断；等待其他任务结束后再切换，避免重启打断它们。" ); return;
       }
       if (deps.requireSourceLimit) {
         const sourceKey = `${accounts.activeAccountId}:${jobKey(failures[0])}`;
         if (sourceRetry?.key === sourceKey && now() < sourceRetry.after) return;
-        const source = accounts.accounts.find(account => account.id === accounts.activeAccountId);
-        const live = await deps.runAccountOperation(() => deps.bridge.readUsage(anchor)).catch(() => null);
-        if (!allowed()) return;
-        if (!source?.identity?.userId || live?.accountId !== source.identity.userId || live.ordinaryUsageAllowed !== false
-          || (failures[0].switchOnly && live.exhausted !== true)) {
-          sourceRetry = { key: sourceKey, after: now() + 60000 };
-          await recordMacEvent("source-quota-unconfirmed", failures[0]);
-          setStatus("waiting", "当前账号的在线额度尚未确认耗尽，已暂缓切换。");
-          return;
+        if (isAuthRevokedBatch) {
+          if (deps.verifySourceRevoked) {
+            const confirmed = await deps.runAccountOperation(() => deps.verifySourceRevoked(accounts.activeAccountId, anchor)).catch(() => false);
+            if (!allowed()) return;
+            if (confirmed !== true) {
+              sourceRetry = { key: sourceKey, after: now() + 60000 };
+              await recordMacEvent("source-revocation-unconfirmed", failures[0]);
+              setStatus("waiting", "当前账号登录失效状态尚未确认，已暂缓切换。");
+              return;
+            }
+          }
+          sourceRetry = null;
+        } else {
+          const source = accounts.accounts.find(account => account.id === accounts.activeAccountId);
+          const live = await deps.runAccountOperation(() => deps.bridge.readUsage(anchor)).catch(() => null);
+          if (!allowed()) return;
+          if (!source?.identity?.userId || live?.accountId !== source.identity.userId || live.ordinaryUsageAllowed !== false
+            || (failures[0].switchOnly && live.exhausted !== true)) {
+            sourceRetry = { key: sourceKey, after: now() + 60000 };
+            await recordMacEvent("source-quota-unconfirmed", failures[0]);
+            setStatus("waiting", "当前账号的在线额度尚未确认耗尽，已暂缓切换。");
+            return;
+          }
+          sourceRetry = null;
         }
-        sourceRetry = null;
       }
       const target = await checkedCandidate(accounts.accounts, accounts.activeAccountId, allowed);
       if (!target || !allowed()) {
@@ -657,18 +708,40 @@ function createAutoRecovery(deps) {
       if (!freshFailures.length) return;
       const approvedJobs = await approveSwitch(target, accounts.activeAccountId, freshFailures, anchor, allowed, cutoff);
       if (!approvedJobs || !allowed()) return;
-      const sourceUsage = await deps.runAccountOperation(async () => {
-        const fresh = await deps.getAccounts();
-        if (!allowed() || fresh.activeAccountId !== accounts.activeAccountId) return null;
-        try { return await deps.bridge.readUsage(anchor); }
-        catch { return null; } // A native quota failure remains evidence if this read is unavailable.
-      });
-      if (!allowed()) return;
-      if (deps.requireSourceLimit && (sourceUsage?.ordinaryUsageAllowed !== false ||
-        (approvedJobs[0].switchOnly && sourceUsage.exhausted !== true) ||
-        sourceUsage.accountId !== accounts.accounts.find(a => a.id === accounts.activeAccountId)?.identity?.userId)) {
-        setStatus("waiting", "当前账号的在线额度尚未确认耗尽，已暂缓切换。");
-        return;
+      const approvedAuthRevoked = approvedJobs.some((job) => job.authRevoked === true);
+      let sourceUsage = null;
+      if (approvedAuthRevoked) {
+        if (deps.requireSourceLimit && deps.verifySourceRevoked) {
+          const stillRevoked = await deps.runAccountOperation(async () => {
+            const fresh = await deps.getAccounts();
+            if (!allowed() || fresh.activeAccountId !== accounts.activeAccountId) return false;
+            try { return await deps.verifySourceRevoked(accounts.activeAccountId, anchor); }
+            catch { return false; }
+          });
+          if (!allowed()) return;
+          if (stillRevoked !== true) {
+            setStatus("waiting", "当前账号登录失效状态尚未确认，已暂缓切换。");
+            return;
+          }
+        }
+      } else {
+        sourceUsage = await deps.runAccountOperation(async () => {
+          const fresh = await deps.getAccounts();
+          if (!allowed() || fresh.activeAccountId !== accounts.activeAccountId) return null;
+          try { return await deps.bridge.readUsage(anchor); }
+          catch { return null; } // A native quota failure remains evidence if this read is unavailable.
+        });
+        if (!allowed()) return;
+        if (deps.requireSourceLimit && (sourceUsage?.ordinaryUsageAllowed !== false ||
+          (approvedJobs[0].switchOnly && sourceUsage.exhausted !== true) ||
+          sourceUsage.accountId !== accounts.accounts.find(a => a.id === accounts.activeAccountId)?.identity?.userId)) {
+          setStatus("waiting", "当前账号的在线额度尚未确认耗尽，已暂缓切换。");
+          return;
+        }
+      }
+      if (approvedAuthRevoked && deps.markSourceRevoked) {
+        await deps.markSourceRevoked(accounts.activeAccountId).catch(() => {});
+        if (!allowed()) return;
       }
       journal.pending = { stage: "switching", enabledAt: since, sourceId: accounts.activeAccountId,
         targetId: target.id, createdAt: now(), jobs: approvedJobs };
@@ -676,7 +749,13 @@ function createAutoRecovery(deps) {
       const source = accounts.accounts.find((account) => account.id === accounts.activeAccountId);
       journal.excluded = Object.fromEntries(accounts.accounts.filter((account) =>
         isAccountExcluded(account, journal.excluded[account.id], now())).map((account) => [account.id, journal.excluded[account.id]]));
-      journal.excluded[accounts.activeAccountId] = quotaExclusion(source, sourceUsage, now());
+      if (approvedAuthRevoked) {
+        if (!deps.markSourceRevoked) {
+          journal.excluded[accounts.activeAccountId] = { confirmedAt: now(), retryAt: null };
+        }
+      } else {
+        journal.excluded[accounts.activeAccountId] = quotaExclusion(source, sourceUsage, now());
+      }
       await save();
       if (!allowed()) return;
       setStatus("switching", "正在切换候选账号并重启 Codex，随后核验实际额度。" );
@@ -719,4 +798,4 @@ function createAutoRecovery(deps) {
   return { configure, invalidate, tick, getStatus: () => ({ ...status }) };
 }
 
-module.exports = { createAutoRecovery, rankAccounts, isQuotaFailure, recoveryJob, canRestart, quotaExclusion, isAccountExcluded, POLL_MS, CONTINUE_PROMPT };
+module.exports = { createAutoRecovery, rankAccounts, isQuotaFailure, isAuthRevocationFailure, recoveryJob, canRestart, quotaExclusion, isAccountExcluded, POLL_MS, CONTINUE_PROMPT, AUTH_REVOKED_CONTINUE_PROMPT };

@@ -123,14 +123,34 @@ async function storage() {
       confirm = 1;
     }
     await sandbox.ensureStoreDirs();
-    const authFile = path.join(home, "auth.json"), aOld = auth("a", "2026-09-01T00:00:00Z", "old"), aNew = auth("a"), bNew = auth("b");
+    const authFile = path.join(home, "auth.json"), installationFile = path.join(home, "installation_id");
+    const aOld = auth("a", "2026-09-01T00:00:00Z", "old"), aNew = auth("a"), bNew = auth("b");
     const records = {};
     for (const [id, content] of [["a", aOld], ["b", bNew]]) {
       records[id] = sandbox.createAccountRecord({ ...sandbox.validateAuthJson(content), content }, id, new Date(NOW).toISOString());
       await sandbox.saveAccountAuth(records[id].id, content);
     }
+    assert.ok(sandbox.normalizeInstallationId(records.a.installationId), "new account gets valid installationId");
+    assert.ok(sandbox.normalizeInstallationId(records.b.installationId), "second account gets valid installationId");
+    assert.notEqual(records.a.installationId, records.b.installationId, "accounts get distinct installationIds");
+    assert.equal(sandbox.shouldSyncAuthFile("installation_id"), false);
+    assert.equal(sandbox.shouldSyncAuthFile(".installation_id.tmp-123"), false);
+    // Simulate upgrading legacy accounts without installationId: active account adopts disk ID, backup gets a unique one.
+    const legacyDiskId = "11111111-2222-4333-8444-555555555555";
+    delete records.a.installationId;
+    delete records.b.installationId;
     await sandbox.writeIndex({ accounts: Object.values(records), activeAccountId: records.a.id, settings: {} });
     await fs.writeFile(authFile, aOld);
+    await fs.writeFile(installationFile, legacyDiskId);
+    await sandbox.hydrateStoredAccountMetadata();
+    const hydrated = await sandbox.readIndex();
+    const hydratedA = hydrated.accounts.find((item) => item.id === records.a.id);
+    const hydratedB = hydrated.accounts.find((item) => item.id === records.b.id);
+    assert.equal(hydratedA.installationId, legacyDiskId, "active legacy account adopts current installation_id");
+    assert.ok(sandbox.normalizeInstallationId(hydratedB.installationId), "backup legacy account receives valid installationId");
+    assert.notEqual(hydratedB.installationId, legacyDiskId, "backup installationId must differ from active disk ID");
+    records.a.installationId = hydratedA.installationId;
+    records.b.installationId = hydratedB.installationId;
     let running = true, starts = 0;
     sandbox.stopCodexApp = async () => {
       assert.equal(await fs.readFile(authFile, "utf8"), aOld, "destination must not be written while old desktop is alive");
@@ -140,12 +160,14 @@ async function storage() {
     sandbox.assertCodexStopped = async () => { if (running) throw new Error("client still running"); };
     sandbox.startCodexApp = async () => {
       starts++; assert.equal(await fs.readFile(authFile, "utf8"), bNew);
+      assert.equal(await fs.readFile(installationFile, "utf8"), records.b.installationId, "switch updates installation_id before restart");
       assert.equal(await sandbox.loadAccountAuth(records.a.id), aNew, "save final old credential after exit");
     };
     const normalStop = sandbox.stopCodexApp;
     sandbox.stopCodexApp = async () => false;
     assert.equal((await sandbox.switchAccount(records.b.id, { restartCodex: true })).canceled, true);
     assert.equal(await fs.readFile(authFile, "utf8"), aOld, "canceling the conflict dialog preserves credentials");
+    assert.equal(await fs.readFile(installationFile, "utf8"), legacyDiskId, "canceling preserves installation_id");
     assert.equal(starts, 0, "canceling does not restart the desktop");
     sandbox.stopCodexApp = normalStop;
     const projectStatePath = path.join(home, ".codex-global-state.json");
@@ -155,12 +177,25 @@ async function storage() {
     await sandbox.switchAccount(records.b.id, { restartCodex: true });
     assert.equal(starts, 1); assert.equal((await sandbox.readIndex()).activeAccountId, records.b.id);
     assert.equal(await fs.readFile(authFile, "utf8"), bNew);
+    assert.equal(await fs.readFile(installationFile, "utf8"), records.b.installationId, "target installation_id written atomically");
     const preparedState = JSON.parse(await fs.readFile(projectStatePath, "utf8"));
     assert.equal(preparedState[ACCOUNT_STATE_KEY].inactive[rendererOwner(records.b.identity)].globals["local-projects"].p1.name, "fixture");
     const projectBackups = (await fs.readdir(sandbox.backupsDir())).filter(name => name.startsWith("codex-project-state-"));
     assert.equal(projectBackups.length, 1);
     assert.ok((await fs.readFile(path.join(sandbox.backupsDir(), projectBackups[0]), "utf8")).startsWith("VAULT:"), "project snapshots use encrypted storage");
     await fs.rm(projectStatePath);
+    // Rollback restores both auth.json and installation_id if index persistence fails after file swap.
+    const realWriteIndex = sandbox.writeIndex;
+    sandbox.writeIndex = async () => { throw new Error("index write failed"); };
+    await assert.rejects(sandbox.switchAccount(records.a.id, { restartCodex: false }), /index write failed/);
+    assert.equal(await fs.readFile(authFile, "utf8"), bNew, "failed switch rolls back auth.json");
+    assert.equal(await fs.readFile(installationFile, "utf8"), records.b.installationId, "failed switch rolls back installation_id");
+    sandbox.writeIndex = realWriteIndex;
+    // Round-trip back to A restores A's original installation_id, then switch back to B for downstream tests.
+    await sandbox.switchAccount(records.a.id, { restartCodex: false });
+    assert.equal(await fs.readFile(installationFile, "utf8"), legacyDiskId, "switching back restores A's original installation_id");
+    await sandbox.switchAccount(records.b.id, { restartCodex: false });
+    assert.equal(await fs.readFile(installationFile, "utf8"), records.b.installationId);
     running = true;
     await assert.rejects(sandbox.switchAccount(records.a.id, { restartCodex: false }), /still running/);
     assert.equal(await fs.readFile(authFile, "utf8"), bNew, "no-restart mode cannot write under a running client");

@@ -43,9 +43,9 @@ async function scenario(target, fail = false) {
   assert.equal(context.normalizeSettings({}).language, "zh-CN", "existing installations keep Chinese");
   assert.equal(context.normalizeSettings({ language: "en" }).language, "en");
   assert.equal(context.normalizeSettings({ language: "unsupported" }).language, "zh-CN");
-  assert.equal(context.normalizeSettings({}).autoSwitchCountdownSeconds, 15, "existing settings retain the default countdown");
+  assert.equal(context.normalizeSettings({}).autoSwitchCountdownSeconds, 30, "existing settings retain the default countdown");
   for (const invalid of [undefined, null, "30", "", 0, -1, 301, 1.5, NaN, Infinity]) {
-    assert.equal(context.normalizeSettings({ autoSwitchCountdownSeconds: invalid }).autoSwitchCountdownSeconds, 15, "invalid stored durations recover to the default");
+    assert.equal(context.normalizeSettings({ autoSwitchCountdownSeconds: invalid }).autoSwitchCountdownSeconds, 30, "invalid stored durations recover to the default");
   }
   if (!fail && !quietMac) {
     const originals = { mutateIndex: context.mutateIndex, currentState: context.currentState, configureAutoRecovery: context.configureAutoRecovery };

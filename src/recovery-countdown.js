@@ -1,4 +1,4 @@
-const DEFAULT_COUNTDOWN_SECONDS = 15;
+const DEFAULT_COUNTDOWN_SECONDS = 30;
 const COUNTDOWN_MS = DEFAULT_COUNTDOWN_SECONDS * 1000;
 
 function normalizeCountdownSeconds(seconds) {
