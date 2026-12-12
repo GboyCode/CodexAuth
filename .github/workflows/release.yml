@@ -46,6 +46,9 @@ jobs:
       - run: npm run test:ui
       - run: npm run smoke:tauri
       - run: npm run pack:win
+      - name: Check Windows upgrades and data retention
+        timeout-minutes: 4
+        run: ./scripts/validate-win-install.ps1
 
       - name: Upload Windows installer
         uses: actions/upload-artifact@v4

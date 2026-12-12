@@ -12,19 +12,24 @@ pub fn emit(w: &Window, event: &str, value: &V) -> Result<()> {
 }
 pub fn build(app: &AppHandle, label: &str, page: &str) -> Result<Window> {
     let shell = app.state::<Shell>();
-    let preferences = shell
-        .preferences
-        .get()
-        .filter(|_| matches!(label, "main" | "widget"));
+    let mut preferences = json!({});
+    if matches!(label, "main" | "widget") {
+        if let Some(legacy) = shell.preferences.get() {
+            preferences = legacy.clone();
+        }
+    }
+    if cfg!(windows) {
+        let settings = shell.settings.lock().unwrap();
+        if let Some(lang @ ("en" | "zh-CN")) = settings["language"].as_str() {
+            preferences["codexauth.language"] = json!(lang);
+        }
+    }
     let init = include_str!("bridge.js")
         .replace(
             "__PLATFORM__",
             if cfg!(windows) { "win32" } else { "darwin" },
         )
-        .replace(
-            "__PREFERENCES__",
-            &preferences.map_or_else(|| "{}".into(), V::to_string),
-        )
+        .replace("__PREFERENCES__", &preferences.to_string())
         .replace("__CHANNELS__", include_str!("channels.json"));
     let expected = format!("/{page}");
     let mut b = Builder::new(app, label, WebviewUrl::App(page.into()))

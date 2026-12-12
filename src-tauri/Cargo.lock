@@ -585,7 +585,7 @@ dependencies = [
 
 [[package]]
 name = "codexauth-switch"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -624,6 +624,7 @@ dependencies = [
  "wait-timeout",
  "windows",
  "windows-sys 0.61.2",
+ "winreg",
  "zeroize",
  "zstd",
 ]

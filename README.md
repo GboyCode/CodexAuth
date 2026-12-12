@@ -4,7 +4,7 @@
 
 [English README](README.en.md) | 中文说明
 
-> 此分支的 0.2.4 使用 Tauri 2，账号、额度、登录、切换和任务恢复均由 Rust 处理。系统 WebView 继续加载原有的 `src/ui` 界面。安装版无需 Electron 或 Node.js。升级及回退步骤见 [Tauri 迁移说明](docs/tauri.md)。
+> 此分支的 0.2.5 使用 Tauri 2，账号、额度、登录、切换和任务恢复均由 Rust 处理。系统 WebView 继续加载原有的 `src/ui` 界面。安装版无需 Electron 或 Node.js。升级及回退步骤见 [Tauri 迁移说明](docs/tauri.md)。
 
 CodexAuth Switch 是一个 Windows 与 macOS 本地桌面工具，用来在多个 Codex App 登录账号之间快速切换。
 
@@ -195,6 +195,10 @@ Tauri 根据原生窗口标识限制命令和参数。系统 WebView 加载本�
 用户主动点击“登录并添加账号”时，系统浏览器和隔离运行的官方 Codex 登录程序会连接 OpenAI 身份验证服务，并使用官方本地回调完成登录；面板渲染页面仍禁止联网。
 
 ## 使用方法
+
+### Windows 安装与升级
+
+运行安装包，选择简体中文或 English 后即开始安装，完成后自动打开对应语言的主面板。升级会沿用当前用户的 Tauri 安装目录，无需手动卸载或选择数据处理方式。已保存账号、加密凭据及其他设置都会保留。之后仍可在设置中更改语言。请使用原来的 Windows 用户安装，以便读取该用户加密的凭据。
 
 ### 安装依赖
 

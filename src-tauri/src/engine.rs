@@ -172,6 +172,7 @@ impl Core {
         if !self.store.profile.isolated {
             #[cfg(windows)]
             {
+                self.apply_setup_language()?;
                 self.ui("autostart", json!([self.store.setting("launchAtLogin")]))?;
                 self.client_version = json!(crate::win_client::version());
             }

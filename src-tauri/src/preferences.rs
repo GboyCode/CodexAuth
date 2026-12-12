@@ -83,9 +83,71 @@ pub fn legacy(app_data: &Path) -> Value {
     .unwrap_or_else(|| json!({}))
 }
 
+#[cfg(any(windows, test))]
+impl crate::engine::Core {
+    // Apply only an explicit installer selection. Reuse the settings transaction
+    // after credential validation and switch recovery, before the first tray/menu.
+    fn set_setup_language(&mut self, value: &str) -> crate::Result<()> {
+        if matches!(value, "zh-CN" | "en") && self.store.setting("language") != value {
+            self.update_settings(json!({"language": value}))?;
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub fn apply_setup_language(&mut self) -> crate::Result<()> {
+        use winreg::{
+            enums::{HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE},
+            RegKey,
+        };
+        let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(
+            r"Software\local.codexauth.switch\Setup",
+            KEY_QUERY_VALUE | KEY_SET_VALUE,
+        ) else {
+            return Ok(());
+        };
+        if let Ok(lang) = key.get_value::<String, _>("PendingLanguage") {
+            self.set_setup_language(&lang)?;
+            key.delete_value("PendingLanguage")?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_language_preserves_accounts_and_other_settings() {
+        use crate::engine::{Core, Profile};
+        let temp = tempfile::tempdir().unwrap();
+        let profile = Profile {
+            home: temp.path().join("home"),
+            app_data: temp.path().join("app"),
+            isolated: true,
+            verify: false,
+            vault: None,
+        };
+        let mut core = Core::new(
+            None,
+            profile,
+            std::sync::mpsc::channel().0,
+            Default::default(),
+        );
+        std::fs::create_dir_all(&core.store.root).unwrap();
+        core.store.index = json!({"version":1,"activeAccountId":"one","accounts":[{"id":"one","displayName":"Saved"}],
+            "settings":{"language":"zh-CN","autoSwitchOnLimit":true,"autoSwitchEnabledAt":123}});
+        for lang in ["en", "invalid", "zh-CN"] {
+            let mut expected = core.store.index.clone();
+            if lang != "invalid" {
+                expected["settings"]["language"] = json!(lang);
+            }
+            core.set_setup_language(lang).unwrap();
+            let disk = fs::read(core.store.root.join("accounts.json")).unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&disk).unwrap(), expected);
+        }
+    }
 
     #[test]
     fn opens_only_a_copy_and_skips_incomplete_stores() {

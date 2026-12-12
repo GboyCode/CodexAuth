@@ -34,6 +34,10 @@ jobs:
         run: npm run pack:tauri:mac
       - if: runner.os == 'Windows'
         run: npm run pack:tauri:win
+      - if: runner.os == 'Windows'
+        name: Check Windows upgrades and data retention
+        timeout-minutes: 4
+        run: ./scripts/validate-win-install.ps1
       - name: Save main branch installer
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4

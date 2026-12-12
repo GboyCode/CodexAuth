@@ -4,7 +4,9 @@
   // Seed before panel/context.mjs reads the privacy setting on first render.
   try {
     for (const [key, value] of Object.entries(__PREFERENCES__)) {
-      if (localStorage.getItem(key) === null) localStorage.setItem(key, value);
+      // Native settings own the UI language. Electron display preferences only fill gaps.
+      const saved = localStorage.getItem(key);
+      if (saved === null || (key === "codexauth.language" && saved !== value)) localStorage.setItem(key, value);
     }
   } catch { /* The UI can still use its defaults when storage is disabled. */ }
   const listeners = new Map();

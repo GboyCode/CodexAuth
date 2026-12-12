@@ -115,9 +115,11 @@ async function checkBridge(init, output) {
   const channels = require("../src-tauri/src/channels.json");
   const bridge = (await fs.readFile(path.join(__dirname, "../src-tauri/src/bridge.js"), "utf8"))
     .replace("__PLATFORM__", "win32")
-    .replace("__PREFERENCES__", JSON.stringify({ "codexauth.overview.hideEmails": "true", "codex-auth-widget-opacity": "67" }))
+    .replace("__PREFERENCES__", JSON.stringify({ "codexauth.overview.hideEmails": "true", "codex-auth-widget-opacity": "67", "codexauth.language": "en" }))
     .replace("__CHANNELS__", JSON.stringify(channels));
   const mock = `
+    localStorage.setItem("codexauth.language", "zh-CN");
+    window.panelFixture.snapshot.settings.language = "en";
     const handlers = Object.fromEntries(Object.entries(${JSON.stringify(channels)})
       .map(([key, op]) => [op, window.codexAuth[key]]));
     window.ops = [];
@@ -131,11 +133,14 @@ async function checkBridge(init, output) {
       }
     };
   `;
-  const { page, errors, close } = await fixture(860, 620, init + mock + bridge);
+  const { page, errors, close } = await fixture(860, 620, init + mock + bridge +
+    '\nwindow.initialLanguage = localStorage.getItem("codexauth.language");');
   try {
     page.setDefaultTimeout(5000);
     await page.goto("https://ui.test/index.html");
     await page.waitForSelector('#overviewPrivacyBtn[aria-pressed="true"]', { state: "attached" });
+    assert.equal(await page.evaluate(() => window.initialLanguage), "en", "installer selection replaces stale language before render");
+    assert.equal(await page.evaluate(() => document.documentElement.lang), "en");
     const bar = page.locator(".window-titlebar");
     assert.deepEqual(await bar.boundingBox(), { x: 0, y: 0, width: 722, height: 32 });
     assert.equal(await page.locator(".window-controls button:visible").count(), 3);
