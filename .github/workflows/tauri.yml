@@ -1,0 +1,36 @@
+name: Tauri desktop checks
+
+on:
+  pull_request:
+  push:
+    branches: [codex/tauri-rust]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: rustup component add rustfmt clippy
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+      - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - run: npm run test:tauri
+      - if: runner.os == 'macOS'
+        run: npm run pack:tauri:mac
+      - if: runner.os == 'Windows'
+        run: npm run pack:tauri:win

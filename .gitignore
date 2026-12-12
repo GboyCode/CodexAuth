@@ -23,3 +23,5 @@ auth.json.*
 config.toml.codexauth-backup-*
 *.sqlite
 *.sqlite-*
+src-tauri/target/
+src-tauri/gen/

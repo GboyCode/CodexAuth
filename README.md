@@ -4,6 +4,8 @@
 
 [English README](README.en.md) | 中文说明
 
+> 此分支的 0.2.0 使用 Tauri 2 和 Rust，继续加载原有的 `src/ui` 界面。应用内的 QuickJS 运行共享业务规则，安装包无需 Electron 或 Node.js。升级及回退步骤见 [Tauri 迁移说明](docs/tauri.md)。
+
 CodexAuth Switch 是一个 Windows 与 macOS 本地桌面工具，用来在多个 Codex App 登录账号之间快速切换。
 
 它适合同时使用多个 OpenAI / Codex App 账号的人：从面板发起官方登录或保存当前登录状态，之后通过这个工具切换当前生效的 Codex 登录。凭证加密保存在本机；Windows 当前账号额度通过 Codex 桌面接口更新，备用账号由主进程直接向 OpenAI 查询额度并按需续期。不会向项目作者或第三方上传凭证或会话历史。
@@ -186,7 +188,7 @@ Windows 当前账号每 30 秒通过 Codex 桌面接口读取额度，接口不�
 
 ### 网络隔离
 
-Electron 窗口启用了以下安全配置：
+Tauri 按原生窗口标识限制命令，页面只加载本地资源。后台通过 Rust 访问限定的 HTTPS 地址。下文的 Electron 配置用于旧版回归测试。
 
 ```js
 contextIsolation: true
@@ -221,16 +223,18 @@ wss://
 ### 安装依赖
 
 ```powershell
-npm install
+npm ci
 ```
 
 ### 启动应用
+
+先安装 Rust stable 和系统编译工具。开发模式使用临时数据目录，退出即清理。已安装的正式构建会读取原账号库。
 
 ```powershell
 npm start
 ```
 
-Windows 本地隐藏调试启动：
+Windows 旧版 Electron 隐藏调试启动
 
 ```powershell
 npm run dev:hidden
@@ -297,13 +301,17 @@ npm run auto-recovery:validate
 
 这些验证使用虚构凭证与隔离目录，不执行真实账号切换。发布流水线在 Windows 和 macOS 上运行全部发布检查。
 
-### 打包 Windows 安装器
+### Tauri 构建
+
+运行 `npm run test:tauri` 做隔离测试，使用 `npm run smoke:tauri` 检查窗口。Windows 本机运行 `npm run pack:tauri:win`，macOS 本机运行 `npm run pack:tauri:mac`。下方命令保留给旧版发布流程。
+
+### 旧版 Electron Windows 安装器
 
 ```powershell
 npm run pack:win
 ```
 
-### 打包 macOS DMG
+### 旧版 Electron macOS DMG
 
 请在安装 Xcode 26 或更新版本的 macOS 上运行（原生 `.icon` 图标需要 `actool`）：
 
@@ -327,6 +335,8 @@ release/
 [主进程模块导览](docs/main-process.md) · [渲染进程模块导览](docs/renderer.md)
 
 ```text
+src-tauri/src/                      Rust / Tauri 2
+src-tauri/policy/                   QuickJS
 src/main.js                         Electron 单实例、启动和退出
 src/main/                           账号、额度、进程、窗口、托盘和 IPC 模块
 src/accounts/                       账号索引队列、切换准备与加密回滚

@@ -4,6 +4,8 @@
 
 English README | [中文说明](README.md)
 
+> Version 0.2.0 on this branch uses Tauri 2 and Rust with the existing `src/ui` interface. QuickJS runs shared business rules inside the app. The installed build runs without Electron or Node.js. See the [migration guide](docs/tauri.md).
+
 CodexAuth Switch is a local Windows and macOS desktop utility for quickly switching between multiple Codex App login accounts.
 
 It is designed for people who use more than one OpenAI / Codex App account. Start official sign-in from the panel or save the current login, then switch accounts. Credentials are encrypted locally. Windows active-account quota comes through Codex; standby quota and token renewal use direct requests to fixed OpenAI endpoints. Credentials and conversation history are never uploaded to the project author or third parties.
@@ -180,7 +182,7 @@ The quota page shows the active and saved accounts, snapshot times and reset tim
 
 ### Network Isolation
 
-Electron windows use these security settings:
+Tauri checks commands against the native window label and loads local UI resources. Rust restricts HTTP requests to approved HTTPS endpoints. The following settings apply to the legacy Electron test build.
 
 ```js
 contextIsolation: true
@@ -215,16 +217,18 @@ User-triggered account sign-in also connects to OpenAI authentication services t
 ### Install Dependencies
 
 ```powershell
-npm install
+npm ci
 ```
 
 ### Start The App
+
+Install stable Rust and native build tools first. Debug mode uses a disposable profile. Installed release builds use the existing account store.
 
 ```powershell
 npm start
 ```
 
-Hidden local debug start on Windows:
+Legacy Electron debug start on Windows
 
 ```powershell
 npm run dev:hidden
@@ -284,13 +288,17 @@ npm run auto-recovery:validate
 
 These checks use fake credentials and isolated directories, without real account switching. Both Windows and macOS release jobs run the complete release checks.
 
-### Build Windows Installer
+### Tauri builds
+
+Run `npm run test:tauri` for isolated tests and `npm run smoke:tauri` for WebView checks. Build locally with `npm run pack:tauri:win` on Windows or `npm run pack:tauri:mac` on macOS. The commands below support the legacy release workflow.
+
+### Legacy Electron Windows installer
 
 ```powershell
 npm run pack:win
 ```
 
-### Build macOS DMGs
+### Legacy Electron macOS DMGs
 
 Run this command on macOS with Xcode 26 or later (`actool` is required for the native `.icon` asset):
 
@@ -314,6 +322,8 @@ The `release` directory is a local build artifact and is not committed to Git by
 [Main process module guide (Chinese)](docs/main-process.md) · [Renderer module guide (Chinese)](docs/renderer.md)
 
 ```text
+src-tauri/src/                      Rust / Tauri 2
+src-tauri/policy/                   QuickJS
 src/main.js                         Electron instance, startup and shutdown
 src/main/                           Account, quota, process, window, tray and IPC controllers
 src/accounts/                       Account index queue, switch preparation and rollback

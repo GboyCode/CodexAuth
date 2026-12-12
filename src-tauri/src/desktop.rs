@@ -1,0 +1,685 @@
+use crate::{
+    data::{number, string},
+    engine::{Engine, Event, Profile},
+    tray, windows, Fail, Result,
+};
+use serde_json::{json, Value as V};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Mutex,
+    },
+    time::Duration,
+};
+use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
+
+type Resize = (
+    String,
+    PhysicalPosition<f64>,
+    PhysicalPosition<i32>,
+    PhysicalSize<u32>,
+);
+#[derive(Default)]
+pub struct Shell {
+    pub settings: Mutex<V>,
+    pub menu: Mutex<V>,
+    pub pinned: AtomicBool,
+    pub collapsed: Mutex<Option<PhysicalPosition<i32>>>,
+    pub resize: Mutex<Option<Resize>>,
+    pub redock: AtomicBool,
+    dialogs: Mutex<HashMap<String, (V, mpsc::Sender<usize>)>>,
+    ready: AtomicBool,
+    quitting: AtomicBool,
+    exiting: AtomicBool,
+    pub smoke: bool,
+    home: std::path::PathBuf,
+    root: std::path::PathBuf,
+}
+impl Shell {
+    pub fn finish(&self, id: &str, answer: Option<usize>) {
+        if let Some((v, tx)) = self.dialogs.lock().unwrap().remove(id) {
+            let _ = tx.send(
+                answer
+                    .filter(|&a| a < v["buttons"].as_array().map_or(0, Vec::len))
+                    .unwrap_or(v["cancelId"].as_u64().unwrap_or(0) as usize),
+            );
+        }
+    }
+}
+pub fn alert(app: &AppHandle, text: &str) {
+    app.dialog()
+        .message(text)
+        .title("CodexAuth Switch")
+        .show(|_| {});
+}
+fn confirm(app: &AppHandle, options: &V) -> Result<V> {
+    let label = format!("message-{}", uuid::Uuid::new_v4());
+    let mut data = options.clone();
+    for name in ["defaultId", "cancelId", "primaryId"] {
+        if data[name].is_null() {
+            data[name] = json!(0)
+        }
+    }
+    let (tx, rx) = mpsc::channel();
+    let shell = app.state::<Shell>();
+    shell
+        .dialogs
+        .lock()
+        .unwrap()
+        .insert(label.clone(), (data, tx));
+    let view = windows::build(app, &label, "message-dialog.html")
+        .inspect_err(|_| shell.finish(&label, None))?;
+    let result = rx.recv_timeout(Duration::from_secs(300));
+    shell.finish(&label, None);
+    let _ = view.destroy();
+    Ok(json!({"response":result.map_err(|_|"确认操作超时。")?}))
+}
+pub fn background(app: &AppHandle, op: &str, a: &V, home: &Path, root: &Path) -> Result<V> {
+    match op {
+        "message" => confirm(app, &a[0]),
+        "pick" => {
+            let dialog = app.dialog().file().set_title(string(&a[1])?);
+            let kind = string(&a[0])?;
+            let dialog = if kind == "directory" {
+                dialog
+            } else {
+                dialog.add_filter("CodexAuth", &["codexauth"])
+            };
+            if kind == "save" {
+                let file = dialog
+                    .set_file_name(string(&a[2])?)
+                    .blocking_save_file()
+                    .and_then(|f| f.into_path().ok());
+                return Ok(json!({"canceled":file.is_none(),"filePath":file}));
+            }
+            let selected = if kind == "directory" {
+                dialog.blocking_pick_folder().map(|p| vec![p])
+            } else {
+                dialog.blocking_pick_files()
+            };
+            let paths: Vec<_> = selected
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|f| f.into_path().ok())
+                .collect();
+            Ok(json!({"canceled":paths.is_empty(),"filePaths":paths}))
+        }
+        "folder" => {
+            let p = Path::new(string(&a[0])?).canonicalize()?;
+            if !p.is_dir()
+                || ![home, root]
+                    .iter()
+                    .any(|base| base.canonicalize().is_ok_and(|b| p == b))
+            {
+                return Err("目录未授权。".into());
+            }
+            app.opener()
+                .open_path(p.to_string_lossy(), None::<&str>)
+                .map_err(|_| "无法打开目录。")?;
+            Ok(json!({"ok":true}))
+        }
+        "open" => {
+            let u = tauri::Url::parse(string(&a[0])?).map_err(|_| "链接无效。")?;
+            let allowed = match u.host_str() {
+                Some("github.com") => {
+                    u.path() == "/GboyCode/CodexAuth"
+                        || u.path().starts_with("/GboyCode/CodexAuth/releases/")
+                }
+                Some("codexauth.toagi.cc") => u.path() == "/",
+                Some("ryanlin.me") => u.path() == "/assets/contact/wechat-qr.png",
+                Some("auth.openai.com" | "chatgpt.com") => true,
+                _ => false,
+            };
+            if !allowed
+                || u.scheme() != "https"
+                || !u.username().is_empty()
+                || u.password().is_some()
+                || u.port().is_some()
+            {
+                return Err("不支持的链接。".into());
+            }
+            app.opener()
+                .open_url(u.as_str(), None::<&str>)
+                .map_err(|_| "浏览器无法打开。")?;
+            Ok(json!({"ok":true}))
+        }
+        _ => Err("无效操作。".into()),
+    }
+}
+#[cfg(target_os = "macos")]
+fn autostart(enabled: Option<bool>) -> Result<V> {
+    use objc2_service_management::{SMAppService, SMAppServiceStatus as Status};
+    // macOS 13+ requires user approval; never register again at startup.
+    unsafe {
+        let service = SMAppService::mainAppService();
+        match enabled {
+            Some(true)
+                if service.status() != Status::Enabled
+                    && service.status() != Status::RequiresApproval =>
+            {
+                service
+                    .registerAndReturnError()
+                    .map_err(|_| "无法注册登录项。")?
+            }
+            Some(false)
+                if matches!(service.status(), Status::Enabled | Status::RequiresApproval) =>
+            {
+                service
+                    .unregisterAndReturnError()
+                    .map_err(|_| "无法注销登录项。")?
+            }
+            _ => {}
+        }
+        let status = match service.status() {
+            Status::Enabled => "enabled",
+            Status::RequiresApproval => "requires-approval",
+            _ => "not-registered",
+        };
+        Ok(json!({"status":status,"openAtLogin":status=="enabled"}))
+    }
+}
+pub fn foreground(app: &AppHandle, op: &str, a: &V) -> Result<V> {
+    match op {
+        "tray" => tray::update(app, a)?,
+        "emit" => {
+            for (label, w) in app.webview_windows() {
+                if label.starts_with("message-") {
+                    continue;
+                }
+                if a[0] == "*" || a[0] == label {
+                    let _ = windows::emit(&w, string(&a[1])?, &a[2]);
+                }
+            }
+        }
+        "autostart" => {
+            #[cfg(target_os = "macos")]
+            return autostart(a[0].as_bool());
+            #[cfg(windows)]
+            {
+                use tauri_plugin_autostart::ManagerExt;
+                let startup = app.autolaunch();
+                if let Some(set) = a[0].as_bool() {
+                    (if set {
+                        startup.enable()
+                    } else {
+                        startup.disable()
+                    })
+                    .map_err(|_| "无法设置启动项。")?;
+                }
+                return Ok(json!({"openAtLogin":startup.is_enabled().unwrap_or(false)}));
+            }
+        }
+        "visible" => {
+            return Ok(json!(app
+                .get_webview_window(string(&a[0])?)
+                .is_some_and(|w| w.is_visible().unwrap_or(false))))
+        }
+        "countdown" => {
+            let w = windows::build(app, "countdown", "recovery-countdown.html")?;
+            windows::restore(&w, "recoveryCountdownPosition")?;
+            return Ok(json!("countdown"));
+        }
+        "show" => app
+            .get_webview_window("countdown")
+            .ok_or("窗口不可用")?
+            .show()?,
+        "destroy" => {
+            if let Some(w) = app.get_webview_window("countdown") {
+                w.destroy()?;
+            }
+        }
+        _ => return Err("无效的桌面操作。".into()),
+    }
+    Ok(V::Null)
+}
+
+fn permitted(label: &str, op: &str) -> bool {
+    if label.starts_with("message-") {
+        return matches!(
+            op,
+            "message:ready" | "message:present" | "message:choose" | "window:drag"
+        );
+    }
+    if label == "countdown" {
+        return matches!(
+            op,
+            "recovery-countdown:ready" | "recovery-countdown:cancel" | "window:drag" | "state:get"
+        );
+    }
+    if !matches!(label, "main" | "widget") {
+        return false;
+    }
+    match op {
+        "app:version"
+        | "state:get"
+        | "quota:get"
+        | "account:check-quota"
+        | "account:switch"
+        | "account:reauth"
+        | "account:reorder"
+        | "codex:restart"
+        | "window:show-main"
+        | "window:hide-widget"
+        | "window:show-widget" => true,
+        "window:drag"
+        | "window:get-widget-topmost"
+        | "window:set-widget-topmost"
+        | "window:resize-widget"
+        | "window:fit-mac-panel"
+        | "window:resize-widget-start"
+        | "window:resize-widget-update"
+        | "window:resize-widget-end"
+        | "window:collapse-widget-dock"
+        | "window:widget-pointer-enter"
+        | "window:widget-pointer-leave" => label == "widget",
+        "app:open-link"
+        | "path:open"
+        | "updates:check"
+        | "settings:update"
+        | "account:import-current"
+        | "account:login-start"
+        | "account:login-open"
+        | "account:login-cancel"
+        | "account:export-portable"
+        | "account:select-portable"
+        | "account:cancel-portable"
+        | "account:import-portable"
+        | "account:update"
+        | "account:delete"
+        | "quota:refresh-stale"
+        | "dashboard:all-accounts" => label == "main",
+        _ => false,
+    }
+}
+fn valid(op: &str, a: &V) -> bool {
+    if !a.as_array().is_some_and(|args| args.len() <= 2) || a.to_string().len() > 1024 * 1024 {
+        return false;
+    }
+    match op {
+        "settings:update" => a[0].as_object().is_some_and(|p| {
+            p.iter().all(|(k, v)| match k.as_str() {
+                "language" => v == "zh-CN" || v == "en",
+                "launchAtLogin"
+                | "autoSwitchOnLimit"
+                | "autoResetOnWeeklyLimit"
+                | "autoRefreshQuota"
+                | "tokenKeepAlive"
+                | "restartAfterSwitch" => v.is_boolean(),
+                "autoSwitchCountdownSeconds" => v.as_u64().is_some_and(|n| (1..=300).contains(&n)),
+                _ => false,
+            })
+        }),
+        "account:update" => {
+            a[0].is_string()
+                && a[1]
+                    .as_object()
+                    .is_some_and(|p| p.len() == 1 && a[1]["displayName"].is_string())
+        }
+        "account:reorder" => a[0].as_array().is_some_and(|p| p.iter().all(V::is_string)),
+        "account:delete"
+        | "account:reauth"
+        | "account:switch"
+        | "account:check-quota"
+        | "account:import-portable"
+        | "account:export-portable" => a[0].is_string(),
+        "account:login-start" | "account:import-current" => a[0].is_null() || a[0].is_string(),
+        _ => true,
+    }
+}
+#[tauri::command]
+async fn bridge(window: WebviewWindow, op: String, args: V) -> std::result::Result<V, String> {
+    handle(&window, &op, args).await.map_err(|e| e.message)
+}
+async fn handle(w: &WebviewWindow, op: &str, a: V) -> Result<V> {
+    let app = w.app_handle();
+    let shell = app.state::<Shell>();
+    let label = w.label();
+    if shell.smoke && op == "test:result" {
+        if a[0] != true {
+            eprintln!("Smoke failed in {label}: {}", a[1]);
+            exit(app, 2);
+        } else {
+            println!("WebView passed: {label}");
+            if label == "main" {
+                windows::show(app, "widget")?;
+            } else if label == "widget" {
+                let handle = app.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let confirm_result = confirm(
+                        &handle,
+                        &json!({"title":"Test","message":"Verify","buttons":["Cancel","Continue"],"cancelId":0,"primaryId":1}),
+                    );
+                    if confirm_result.is_ok_and(|v| v["response"] == 1) {
+                        println!("WebView passed: confirmation");
+                        quit(&handle)
+                    } else {
+                        exit(&handle, 2)
+                    }
+                });
+            }
+        }
+        return Ok(V::Null);
+    }
+    if !permitted(label, op) || !valid(op, &a) {
+        return Err("操作未授权或参数错误。".into());
+    }
+    match op {
+        "app:version" => return Ok(json!(env!("CARGO_PKG_VERSION"))),
+        "app:open-link" | "path:open" => {
+            let app = app.clone();
+            let (kind, args) = if op == "app:open-link" {
+                let url = match string(&a[0])? {
+                    "website" => "https://codexauth.toagi.cc",
+                    "github" => "https://github.com/GboyCode/CodexAuth",
+                    "developer" => "https://ryanlin.me/assets/contact/wechat-qr.png",
+                    _ => return Err("链接无效。".into()),
+                };
+                ("open", json!([url]))
+            } else {
+                ("folder", a)
+            };
+            let (home, root) = (shell.home.clone(), shell.root.clone());
+            return tauri::async_runtime::spawn_blocking(move || {
+                background(&app, kind, &args, &home, &root)
+            })
+            .await
+            .map_err(|_| "无法打开。")?;
+        }
+        "message:ready" => {
+            return shell
+                .dialogs
+                .lock()
+                .unwrap()
+                .get(label)
+                .map(|(data, _)| data.clone())
+                .ok_or("对话框已关闭。".into())
+        }
+        "message:present" => {
+            w.set_size(LogicalSize::new(
+                420.,
+                a[0].as_f64().unwrap_or(240.).clamp(140., 800.),
+            ))?;
+            w.center()?;
+            w.show()?;
+            w.set_focus()?;
+        }
+        "message:choose" => shell.finish(label, Some(number(&a[0])? as usize)),
+        "window:drag" => {
+            if label != "widget" || !shell.pinned.load(Ordering::Relaxed) {
+                w.start_dragging()?
+            }
+        }
+        "window:show-main" => {
+            windows::show(app, "main")?;
+        }
+        "window:show-widget" => {
+            windows::show(app, "widget")?;
+        }
+        "window:hide-widget" => {
+            if let Some(view) = app.get_webview_window("widget") {
+                windows::hide(&view)?
+            }
+        }
+        _ if op.starts_with("window:") => return windows::widget(w, op, &a),
+        _ => {
+            return app
+                .state::<Engine>()
+                .call(op, a)
+                .await
+                .map_err(|s| Fail::from(s.as_str()))
+        }
+    }
+    Ok(json!({"ok":true}))
+}
+fn exit(app: &AppHandle, code: i32) {
+    app.state::<Shell>().exiting.store(true, Ordering::SeqCst);
+    let _ = app.state::<Engine>().0.send(Event::Stop);
+    app.exit(code);
+}
+pub fn quit(app: &AppHandle) {
+    let shell = app.state::<Shell>();
+    if shell.quitting.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        match app.state::<Engine>().call("shutdown", json!([])).await {
+            Ok(_) => exit(&app, 0),
+            Err(e) => {
+                app.state::<Shell>().quitting.store(false, Ordering::SeqCst);
+                alert(&app, &e);
+            }
+        }
+    });
+}
+fn profile(test: Option<&Path>, verify: bool) -> Profile {
+    let user = std::env::home_dir().expect("home directory");
+    #[cfg(target_os = "macos")]
+    let data = user.join("Library/Application Support");
+    #[cfg(windows)]
+    let data = std::path::PathBuf::from(std::env::var_os("APPDATA").expect("APPDATA"));
+    let home = std::env::var("CODEX_HOME")
+        .ok()
+        .and_then(|s| {
+            let p = s.trim();
+            if p.is_empty() {
+                None
+            } else {
+                Some(std::path::absolute(p).expect("CODEX_HOME"))
+            }
+        })
+        .unwrap_or_else(|| user.join(".codex"));
+    Profile {
+        app_data: test.map_or(data, |p| p.join("app")),
+        home: test.map_or(home, |p| p.join("home")),
+        verify,
+        isolated: test.is_some(),
+        vault: None,
+    }
+}
+fn verify_store() -> i32 {
+    let e = Engine::start(None, profile(None, true));
+    let answer = e.request("start", json!([])).blocking_recv();
+    let _ = e.0.send(Event::Stop);
+    match answer {
+        Ok(Ok(v)) => {
+            println!("Verified {} indexed accounts (read only).", v["count"]);
+            0
+        }
+        _ => {
+            eprintln!("Could not verify the existing credential store. No changes made.");
+            1
+        }
+    }
+}
+fn running_legacy() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("/usr/bin/pgrep")
+            .args(["-x", "CodexAuth Switch"])
+            .output()
+            .is_ok_and(|out| out.status.success())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("tasklist.exe")
+            .creation_flags(0x08000000)
+            .args(["/FI", "IMAGENAME eq CodexAuth Switch.exe", "/NH"])
+            .output()
+            .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("CodexAuth Switch.exe"))
+    }
+}
+fn startup_error(app: &AppHandle, msg: &str) {
+    if app.state::<Shell>().smoke {
+        eprintln!("Smoke failed: {msg}");
+        exit(app, 2);
+        return;
+    }
+    let handle = app.clone();
+    app.dialog()
+        .message(msg)
+        .title("CodexAuth Switch")
+        .show(move |_| exit(&handle, 1));
+}
+pub fn launch() {
+    let has = |flag: &str| std::env::args_os().any(|arg| arg == flag);
+    if has("--verify-store") {
+        std::process::exit(verify_store())
+    }
+    let smoke = has("--smoke-test");
+    let isolated = smoke || cfg!(debug_assertions);
+    let temp = isolated.then(|| tempfile::tempdir().expect("isolated profile"));
+    let profile = profile(temp.as_ref().map(|t| t.path()), false);
+    let quiet = has("--codexauth-startup");
+    let widget = has("--widget");
+    let mut builder = tauri::Builder::default();
+    if !isolated {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if app.state::<Shell>().ready.load(Ordering::SeqCst) {
+                let _ = windows::show(app, "main");
+            }
+        }));
+    }
+    #[cfg(windows)]
+    let builder = builder.plugin(
+        tauri_plugin_autostart::Builder::new()
+            .arg("--codexauth-startup")
+            .build(),
+    );
+    builder
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
+        .invoke_handler(tauri::generate_handler![bridge])
+        .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            #[cfg(target_os = "macos")]
+            let quiet = quiet
+                || objc2_foundation::NSAppleEventManager::sharedAppleEventManager()
+                    .currentAppleEvent()
+                    .is_some_and(|event| {
+                        event.eventID() == u32::from_be_bytes(*b"oapp")
+                            && event
+                                .paramDescriptorForKeyword(u32::from_be_bytes(*b"lgit"))
+                                .is_some()
+                    });
+            let root = profile.root();
+            app.manage(Shell {
+                smoke,
+                root: root.clone(),
+                home: profile.home.clone(),
+                ..Default::default()
+            });
+            let app = app.handle().clone();
+            app.manage(Engine::start(Some(app.clone()), profile));
+            if smoke {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(25)).await;
+                    eprintln!("WebView timed out");
+                    exit(&handle, 2);
+                });
+            }
+            tauri::async_runtime::spawn(async move {
+                if !isolated {
+                    if running_legacy() {
+                        startup_error(&app, "请先退出旧版 CodexAuth Switch，再启动新版。");
+                        return;
+                    }
+                    let locked = crate::data::mkdir(&root).and_then(|_| {
+                        let lock = std::fs::File::options()
+                            .create(true)
+                            .truncate(false)
+                            .write(true)
+                            .open(root.join(".tauri.lock"))?;
+                        fs2::FileExt::try_lock_exclusive(&lock)?;
+                        Ok(lock)
+                    });
+                    match locked {
+                        Ok(file) => {
+                            app.manage(file);
+                        }
+                        Err(_) => {
+                            startup_error(&app, "无法锁定账号目录，请检查权限或其他运行实例。");
+                            return;
+                        }
+                    }
+                }
+                match app.state::<Engine>().call("start", json!([])).await {
+                    Ok(_) => {
+                        app.state::<Shell>().ready.store(true, Ordering::SeqCst);
+                        if quiet && !smoke && cfg!(target_os = "macos") {
+                            return;
+                        }
+                        let label = if widget || quiet { "widget" } else { "main" };
+                        if windows::show(&app, label).is_err() {
+                            startup_error(&app, "无法打开应用窗口。");
+                        }
+                    }
+                    Err(e) => startup_error(&app, &e),
+                }
+            });
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("Tauri initialization failed")
+        .run(move |app, event| {
+            let _keep_profile = &temp;
+            match event {
+                tauri::RunEvent::ExitRequested { api, .. }
+                    if !app.state::<Shell>().exiting.load(Ordering::SeqCst) =>
+                {
+                    api.prevent_exit();
+                    quit(app);
+                }
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Reopen { .. }
+                    if app.state::<Shell>().ready.load(Ordering::SeqCst) =>
+                {
+                    let _ = windows::show(app, "main");
+                }
+                _ => {}
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn window_contract() {
+        let channels: V =
+            serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/channels.json"))).unwrap();
+        for op in channels.as_object().unwrap().values().filter_map(V::as_str) {
+            assert!(
+                ["main", "widget", "countdown"]
+                    .iter()
+                    .any(|w| permitted(w, op)),
+                "{op}"
+            );
+        }
+        for w in ["main", "message-foo", "widget", "countdown", "other"] {
+            for op in [
+                "unseal", "start", "shutdown", "bounds", "run", "http", "backup", "read", "unknown",
+            ] {
+                assert!(!permitted(w, op));
+            }
+        }
+        assert!(!permitted("widget", "account:delete"));
+        assert!(!permitted("message-foo", "account:switch"));
+        assert!(!valid("settings:update", &json!([{"__proto__":{}}])));
+        assert!(!valid(
+            "settings:update",
+            &json!([{"autoSwitchCountdownSeconds":0}])
+        ));
+    }
+}

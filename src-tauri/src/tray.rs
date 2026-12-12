@@ -1,0 +1,222 @@
+use crate::{
+    desktop::{quit, Shell},
+    engine::Engine,
+    error::Result,
+    windows,
+};
+use serde_json::{json, Value as V};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::{
+    image::Image,
+    menu::{Menu, MenuItem, Submenu},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Manager,
+};
+const LOGO: &[u8] = include_bytes!("../../src/ui/assets/codex-trayTemplate.png");
+fn quota_icon(quota: &V) -> Result<Image<'static>> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64();
+    let tile = |v: &V| {
+        v["usedPercent"]
+            .as_f64()
+            .filter(|n| {
+                (0.0..=100.).contains(n)
+                    && v["resetsAt"].as_f64().is_none_or(|r| r <= 0. || r > now)
+            })
+            .map(|n| (100. - n).round() as usize)
+            .unwrap_or(101)
+    };
+    let (s, w) = (tile(&quota["session"]), tile(&quota["weekly"]));
+    if s == 101 && w == 101 {
+        return Ok(Image::from_bytes(LOGO)?);
+    }
+    let atlas = Image::from_bytes(include_bytes!("../../src/ui/assets/quota-rows@2x.png"))?;
+    let len = atlas.width() as usize * 40 * 4;
+    let data = atlas.rgba();
+    if data.len() < len * 102 {
+        return Ok(Image::from_bytes(LOGO)?);
+    }
+    let top = &data[s * len..s * len + len / 2];
+    let bottom = &data[w * len + len / 2..w * len + len];
+    Ok(Image::new_owned([top, bottom].concat(), atlas.width(), 40))
+}
+pub fn update(app: &AppHandle, a: &V) -> Result<()> {
+    let shell = app.state::<Shell>();
+    let accounts = a[0].as_array().ok_or("账号列表无效。")?;
+    let s = &a[3];
+    *shell.settings.lock().unwrap() = s.clone();
+    let en = s["language"] == "en";
+    let label = |cn: &str, english: &str| {
+        if en {
+            english.to_owned()
+        } else {
+            cn.to_owned()
+        }
+    };
+    let tray = if let Some(t) = app.tray_by_id("status") {
+        t
+    } else {
+        let icon = if cfg!(windows) {
+            app.default_window_icon().ok_or("缺少应用图标")?.clone()
+        } else {
+            Image::from_bytes(LOGO)?
+        };
+        TrayIconBuilder::with_id("status")
+            .icon_templated(icon)
+            .show_menu_on_left_click(false)
+            .on_tray_icon_event(|tray, event| {
+                if let TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } = event
+                {
+                    let app = tray.app_handle();
+                    if let Some(w) = app
+                        .get_webview_window("widget")
+                        .filter(|w| w.is_visible().unwrap_or(false))
+                    {
+                        let _ = windows::hide(&w);
+                    } else {
+                        let _ = windows::show(app, "widget");
+                    }
+                }
+            })
+            .on_menu_event(|app, event| {
+                let id = event.id().as_ref();
+                match id {
+                    "main" => {
+                        let _ = windows::show(app, id);
+                    }
+                    "widget" => {
+                        if let Some(w) = app
+                            .get_webview_window("widget")
+                            .filter(|w| w.is_visible().unwrap_or(false))
+                        {
+                            let _ = windows::hide(&w);
+                        } else {
+                            let _ = windows::show(app, id);
+                        }
+                    }
+                    "quit" => quit(app),
+                    "restart" => action(app, "codex:restart", json!([])),
+                    "autostart" => {
+                        let enabled =
+                            app.state::<Shell>().settings.lock().unwrap()["launchAtLogin"] == true;
+                        action(app, "settings:update", json!([{"launchAtLogin":!enabled}]))
+                    }
+                    _ => {
+                        if let Some(key) = id.strip_prefix("switch-") {
+                            let restart = app.state::<Shell>().settings.lock().unwrap()
+                                ["restartAfterSwitch"]
+                                != false;
+                            action(app, "account:switch", json!([key,{"restartCodex":restart}]))
+                        }
+                    }
+                }
+            })
+            .build(app)?
+    };
+    if cfg!(target_os = "macos") {
+        tray.set_icon_templated(Some(quota_icon(&a[1])?))?;
+    }
+    let mut tooltip = format!("CodexAuth Switch\n{}", a[2].as_str().unwrap_or(""));
+    for (k, name) in [
+        ("session", label("会话额度", "Session")),
+        ("weekly", label("周额度", "Weekly")),
+    ] {
+        if let Some(n) = a[1][k]["usedPercent"].as_f64() {
+            tooltip.push_str(&format!("\n{name} {:.0}%", 100. - n));
+        }
+    }
+    tray.set_tooltip(Some(tooltip))?;
+    let visible = cfg!(windows)
+        && app
+            .get_webview_window("widget")
+            .is_some_and(|w| w.is_visible().unwrap_or(false));
+    let key = json!([accounts, en, s["launchAtLogin"], a[2], visible]);
+    if *shell.menu.lock().unwrap() == key {
+        return Ok(());
+    }
+    let menu = Menu::new(app)?;
+    let item = |id: &str, text: String| MenuItem::with_id(app, id, text, true, None::<&str>);
+    menu.append(&MenuItem::with_id(
+        app,
+        "app-name",
+        "CodexAuth Switch",
+        false,
+        None::<&str>,
+    )?)?;
+    let current = a[2]
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| label("未检测到登录", "Not signed in"));
+    menu.append(&MenuItem::with_id(
+        app,
+        "current",
+        format!("{}{}", label("当前：", "Current · "), current),
+        false,
+        None::<&str>,
+    )?)?;
+    menu.append(&item("main", label("打开主窗口", "Open main window"))?)?;
+    if cfg!(windows) {
+        menu.append(&item(
+            "widget",
+            if visible {
+                label("隐藏浮窗", "Hide widget")
+            } else {
+                label("显示浮窗", "Show widget")
+            },
+        )?)?;
+    }
+    let sub = Submenu::new(
+        app,
+        label("切换账号并重启", "Switch account and restart"),
+        !accounts.is_empty(),
+    )?;
+    for account in accounts {
+        let active = account["isActive"] == true;
+        let name = account["displayName"]
+            .as_str()
+            .unwrap_or("")
+            .replace('&', "&&");
+        sub.append(&MenuItem::with_id(
+            app,
+            format!("switch-{}", account["id"].as_str().unwrap_or("")),
+            format!("{} {}", if active { "●" } else { " " }, name),
+            !active,
+            None::<&str>,
+        )?)?;
+    }
+    menu.append(&sub)?;
+    menu.append(&item(
+        "restart",
+        label("重启 Codex App", "Restart Codex App"),
+    )?)?;
+    menu.append(&item(
+        "autostart",
+        format!(
+            "{} {}",
+            if s["launchAtLogin"] == true {
+                "●"
+            } else {
+                ""
+            },
+            label("开机自启动", "Launch at login")
+        ),
+    )?)?;
+    menu.append(&item("quit", label("退出", "Quit"))?)?;
+    tray.set_menu(Some(menu))?;
+    *shell.menu.lock().unwrap() = key;
+    Ok(())
+}
+fn action(app: &AppHandle, op: &'static str, args: V) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = app.state::<Engine>().call(op, args).await {
+            crate::desktop::alert(&app, &e);
+        }
+    });
+}

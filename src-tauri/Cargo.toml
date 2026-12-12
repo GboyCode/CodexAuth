@@ -1,0 +1,54 @@
+[package]
+name = "codexauth-switch"
+version = "0.2.0"
+edition = "2021"
+publish = false
+build = "build.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = {version = "2", features= ["tray-icon", "image-png", "macos-private-api"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+serde = {version="1",features= ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+sha2 = "0.10"
+uuid = {version="1",features= ["v4"] }
+zeroize = "1"
+scrypt = "0.11"
+aes-gcm = "0.10"
+flate2 = "1"
+zstd = "0.13"
+rusqlite = {version="0.37",features= ["bundled"] }
+tempfile = "3"
+reqwest = {version="0.12", default-features=false, features= ["blocking", "json", "rustls-tls-native-roots"] }
+fs2 = "0.4"
+rquickjs = "0.11"
+wait-timeout = "0.2.1"
+notify = "8"
+brotli = "9.1.5"
+tokio = { version = "1.54.2", features = ["sync", "time", "io-util", "net"] }
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
+aes = "0.8"
+cbc = {version="0.1",features= ["alloc"] }
+pbkdf2 = "0.12"
+sha1 = "0.10"
+libc = "0.2"
+objc2-service-management = "0.3"
+objc2-foundation = {version="0.3",default-features=false,features= ["NSAppleEventManager", "NSAppleEventDescriptor", "objc2-core-services"] }
+[target.'cfg(windows)'.dependencies]
+windows-sys = {version="0.61",features= ["Win32_Security_Cryptography", "Win32_Foundation"] }
+
+tauri-plugin-autostart = "2"
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+[profile.release]
+strip = true
+opt-level = "s"
+lto = "thin"
