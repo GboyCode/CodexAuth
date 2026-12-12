@@ -6,7 +6,7 @@
 
 在仓库根目录运行：
 
-```powershell
+```sh
 npm ci --prefix site
 npm run site:dev
 ```
@@ -46,7 +46,7 @@ Cloudflare 的 `MrgCloud` 账户下，**Pages** 项目 `codexauth` 已关联 Git
 | 构建输出目录 | `dist` |
 | Node.js | `NODE_VERSION=24` |
 
-Pages 在 `site` 内安装独立依赖（只有构建时使用的 HTML 解析器），不需要安装 Electron，不需要 Pages Functions 或 Worker。构建监视路径为 `site/*`。
+Pages 在 `site` 内安装独立依赖（只有构建时使用的 HTML 解析器），不依赖桌面应用构建工具、Pages Functions 或 Worker。构建监视路径为 `site/*`。
 
 已通过 Pages「自定义域」绑定 `codexauth.toagi.cc`，Cloudflare 自动创建 `codexauth` → `codexauth-1wh.pages.dev` 的 CNAME；控制台显示「活动 / SSL 已启用」。迁移域名时仍应通过 Pages 绑定，不要仅手动添加 CNAME。`site/site.config.json` 管理正式 HTTPS 域名和生产分支；也可用构建环境变量 `SITE_URL` 覆盖域名。不要把预览域名填入该值。
 
@@ -67,7 +67,7 @@ Pages 在 `site` 内安装独立依赖（只有构建时使用的 HTML 解析器
 
 本地生产构建和针对性检查：
 
-```powershell
+```sh
 npm run site:build
 npm run site:validate
 ```

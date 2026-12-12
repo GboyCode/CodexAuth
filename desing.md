@@ -10,7 +10,7 @@
 - 用字号、间距、边框和明暗区分层级，避免大面积高饱和配色与厚重阴影。
 - 主窗口、额度浮窗、自动切换倒计时共用视觉语言。
 - 账号列表优先提高可见条数，避免无意义留白和操作按钮过早换行。
-- 玻璃效果是 Electron 应用内的 CSS 材质模拟，不等同于系统原生 Liquid Glass，也不模糊桌面或其他应用。
+- 玻璃效果是 WebView 内的 CSS 材质模拟，不等同于系统原生 Liquid Glass，也不模糊桌面或其他应用。
 
 ## 2. 配色、字体与层级
 
@@ -42,7 +42,7 @@
 
 ## 3. 主窗口与紧凑账号列表
 
-主窗口默认 1040 × 720，最小 860 × 620，单位为 Electron 逻辑像素。
+主窗口默认 1040 × 720，最小 860 × 620，单位为 Tauri 逻辑像素。
 
 | 组件 | 当前布局基准 |
 | --- | --- |
@@ -133,11 +133,11 @@ Windows 使用 32px 自定义标题区域和原生窗口控制按钮，标题栏
 | 主窗口布局与账号卡片 | [styles.css](src/ui/styles.css)、[accounts.mjs](src/ui/panel/accounts.mjs) |
 | 额度浮窗与透明度持久化 | [widget.css](src/ui/widget.css)、[controls.mjs](src/ui/widget/controls.mjs) |
 | 自动切换倒计时外观 | [recovery-countdown.css](src/ui/recovery-countdown.css) |
-| Windows 标题栏窗口选项 | [windows.js](src/main/windows.js) 的 `createWindow()` |
-| 平台标识桥接 | [preload.js](src/preload.js) 的 `platform` |
+| Windows 标题栏窗口选项 | [windows.rs](src-tauri/src/windows.rs) 的 `build()` |
+| 平台标识桥接 | [bridge.js](src-tauri/src/bridge.js) 的 `platform` |
 | 应用内 / 无背景图标源文件 | [codex-monochrome.svg](src/ui/assets/codex-monochrome.svg)、[codex-monochrome-no-bg.svg](src/ui/assets/codex-monochrome-no-bg.svg) |
-| 安装包与托盘图标生成 | [generate-icon.js](scripts/generate-icon.js) |
-| Windows 安装向导侧栏 | [generate-installer-sidebar.ps1](scripts/generate-installer-sidebar.ps1) |
+| 安装包与托盘图标生成 | [tauri.conf.json](src-tauri/tauri.conf.json) 和 [tray.rs](src-tauri/src/tray.rs) |
+| Windows NSIS 安装向导 | [tauri.conf.json](src-tauri/tauri.conf.json) 的 `bundle.windows.nsis` |
 
 三个页面按 `theme.css → 页面自身 CSS → glass.css` 加载样式。共享规则放入共享文件，页面特有规则留在页面样式中。界面调整不应顺带改动凭证、账号切换、额度判断或任务恢复逻辑。
 
@@ -146,11 +146,11 @@ Windows 使用 32px 自定义标题区域和原生窗口控制按钮，标题栏
 按实际改动选择对应检查，不为纯文档改动运行完整构建。
 
 - 布局：查看 860px、900px、1040px 等主窗口宽度，确认无横向溢出、按钮断行或卡片被说明栏拉高；测试长邮箱、空列表和展开详情。
-- 主面板：`npm run panel:validate` 使用模拟账号与隔离的 Electron 配置，覆盖布局、菜单与焦点、添加和迁移入口、删除取消、设置保存失败回滚、平台限制、异常提醒和用量范围；不会读取真实凭据或执行真实切换。
+- 主面板：`npm run panel:validate` 使用模拟账号与独立的 Playwright 浏览器配置，覆盖布局、菜单与焦点、添加和迁移入口、删除取消、设置保存失败回滚、平台限制、异常提醒和用量范围；不会读取真实凭据或执行真实切换。
 - 浮窗：验证 0%、50%、100% 的底色联动，0% 时文字和设置仍可操作，重新打开后保留设置；同时检查系统减少透明度的覆盖行为。
 - 动效：验证悬停、点击、拖动和禁用态，以及窗口隐藏、失焦和减少动态效果后的停止行为。调度检查使用 `npm run glass:validate`。
 - 标题栏与弹窗：检查窗口控制按钮、拖动区、键盘焦点、倒计时取消和弹窗内容可读性。
-- 图标：改变源素材或生成脚本后运行 `npm run icon:validate`，覆盖 100% / 200% 缩放、全部 ICO 尺寸和黑白配色；发布前核验安装包中的实际资源。
+- 图标：改变源素材或生成脚本后运行 `npm run icon:validate`，检查 PNG、全部 ICO 尺寸和黑白配色；发布前核验安装包中的实际资源。
 - 测试环境：模拟页面也需包含初始化依赖，例如标题栏使用的 `document.documentElement.classList`；不要为了让测试通过而移除生产交互。
 
 本基线已在 Windows 上验证窗口与透明度表现，GitHub 的 Windows、macOS 构建通过。macOS 界面仍需实机检查，构建成功不代表原生窗口交互已完整验证。

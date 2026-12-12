@@ -25,6 +25,17 @@
         )
           throw Error("Usage view did not render");
       }
+      if (location.pathname.endsWith("/widget.html") && window.codexAuth.platform === "win32") {
+        const api = window.codexAuth;
+        await api.startWidgetResize("nw");
+        await api.setWidgetTopmost(true);
+        if (!(await api.getWidgetTopmost()).pinned || (await api.startWidgetResize("nw")).ok ||
+            (await api.updateWidgetResize()).ok || (await api.collapseWidgetDock()).ok)
+          throw Error("Pinned widget accepted movement");
+        await api.setWidgetTopmost(false);
+        if (!(await api.startWidgetResize("nw")).ok) throw Error("Unpin did not restore resizing");
+        await api.endWidgetResize();
+      }
       await report(true);
     } catch (e) {
       await report(false, String(e));

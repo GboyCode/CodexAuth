@@ -1,10 +1,7 @@
+const { fixture } = require("./browser-fixture");
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
-const os = require("node:os");
 const path = require("node:path");
-const vm = require("node:vm");
-const { app, BrowserWindow, ipcMain } = require("electron");
-app.on("window-all-closed", () => {});
 
 // Load the real widget with fake accounts and APIs; never load the application main process.
 function installFixture() {
@@ -36,7 +33,8 @@ function installFixture() {
         fixture.failNextPin = false;
         throw new Error("fixture pin failure");
       }
-      return require("electron").ipcRenderer.invoke("widget-test:set-pinned", pinned);
+      fixture.pinned = pinned;
+      return { ok: true, pinned };
     },
     resizeWidget: async () => ({}),
     widgetPointerEnter: async () => ({}),
@@ -56,18 +54,13 @@ function installFixture() {
 }
 
 async function run() {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "codexauth-widget-test-"));
-  const preload = path.join(root, "preload.cjs");
-  await fs.writeFile(preload, `(${installFixture.toString()})();`);
-  app.setPath("userData", path.join(root, "profile"));
-  await app.whenReady();
-  const win = new BrowserWindow({
-    width: 304, height: 760, useContentSize: true, show: false,
-    webPreferences: { preload, contextIsolation: false, sandbox: false, offscreen: true, backgroundThrottling: false },
-  });
-  const evaluate = (code) => win.webContents.executeJavaScript(code);
+  const root = path.resolve(__dirname, "../output/playwright");
+  await fs.mkdir(root, {recursive:true});
+  const {page, errors, close} = await fixture(304, 760, '(' + installFixture.toString() + ')();');
+
+  const evaluate = (code) => page.evaluate(code);
   try {
-    await win.loadFile(path.resolve(__dirname, "../src/ui/widget.html"));
+    await page.goto("https://ui.test/widget.html");
     await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
     assert.equal(await evaluate(`document.querySelectorAll('.account-row').length`), 7);
 
@@ -83,26 +76,14 @@ async function run() {
     })()`);
     for (const pinned of [false, true]) {
       await evaluate(`document.body.classList.toggle('pinned', ${pinned})`);
-      win.webContents.sendInputEvent({ type: "mouseDown", ...logoPoint, button: "left", clickCount: 1 });
-      win.webContents.sendInputEvent({ type: "mouseMove", x: logoPoint.x + 20, y: logoPoint.y + 15, modifiers: ["leftButtonDown"] });
-      win.webContents.sendInputEvent({ type: "mouseUp", x: logoPoint.x + 20, y: logoPoint.y + 15, button: "left", clickCount: 1 });
+      await page.mouse.move(logoPoint.x, logoPoint.y); await page.mouse.down();
+      await page.mouse.move(logoPoint.x + 20, logoPoint.y + 15);
+      await page.mouse.up();
       assert.equal(await evaluate(`widgetFixture.logoDrags`), 0,
         `dragging the logo must not start an image/file drag when pinned=${pinned}`);
     }
     await evaluate(`document.body.classList.remove('pinned')`);
 
-    const pinContext = vm.createContext({
-      require: name => name === "electron" ? { app, screen: { getCursorScreenPoint: () => ({ x: 100, y: 100 }) } }
-        : require("node:module").createRequire(path.resolve(__dirname, "../src/main.js"))(name),
-      process, console, setTimeout, clearTimeout, setInterval, clearInterval,
-    });
-    const controller = require("./main-fixture").loadMain(pinContext, "main/widget");
-    pinContext.widgetWindow = win;
-    pinContext.createWidgetWindow = () => win;
-    pinContext.finishWidgetResize = () => { pinContext.widgetResizeSession = null; };
-    ipcMain.handle("widget-test:set-pinned", (_event, pinned) => pinContext.setWidgetTopmost(pinned));
-    assert.equal(pinContext.startWidgetResize("nw").ok, true);
-    const originalBounds = win.getBounds();
     for (const pinned of [true, false]) {
       const ui = await evaluate(`(async () => {
         const button = document.querySelector('#pinBtn');
@@ -121,33 +102,21 @@ async function run() {
       assert.equal(ui.drag, pinned ? "no-drag" : "drag");
       assert.equal(ui.handlesHidden, pinned);
       assert.equal(ui.angle, pinned ? 0 : 45);
-      assert.equal(win.isMovable(), !pinned);
-      assert.equal(win.isAlwaysOnTop(), pinned);
-      if (pinned) {
-        assert.equal(pinContext.widgetResizeSession, null, "pinning cancels an active edge resize");
-        assert.equal(pinContext.startWidgetResize("nw").ok, false);
-        assert.equal(pinContext.updateWidgetResize().ok, false);
-        assert.equal(controller.collapseWidgetToDock().ok, false);
-        assert.equal(controller.collapseWidgetToDock().reason, "pinned");
-        assert.deepEqual(win.getBounds(), originalBounds, "pinning and rejected movement must retain the position");
-      }
+      assert.equal(await evaluate("widgetFixture.pinned"), pinned);
     }
-    assert.equal(pinContext.startWidgetResize("nw").ok, true, "unpinning restores edge resize");
-    pinContext.finishWidgetResize();
-    controller.clearWidgetDockTimers();
+
     await evaluate(`(async () => {
       widgetFixture.failNextPin = true;
       document.querySelector('#pinBtn').click();
       while (document.querySelector('#pinBtn').disabled) await new Promise(resolve => setTimeout(resolve, 0));
     })()`);
     assert.equal(await evaluate(`document.body.classList.contains('pinned')`), false, "failed pinning restores the unlocked UI");
-    assert.equal(win.isMovable(), true);
+    const heightForAccounts = count => 415 + 49 * (Math.max(count, 2) - 1);
 
-    const heightForAccounts = pinContext.widgetHeightForAccounts;
     await evaluate(`widgetFixture.allAccounts = [...widgetFixture.snapshot.accounts]`);
     for (const count of [2, 7]) {
       const height = heightForAccounts(count);
-      win.setContentSize(304, height);
+      await page.setViewportSize({width: 304, height: height});
       await evaluate(`widgetFixture.snapshot.accounts = widgetFixture.allAccounts.slice(0, ${count}); widgetFixture.notify({ scope: "accounts" })`);
       await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
       const layout = await evaluate(`(() => {
@@ -168,11 +137,11 @@ async function run() {
       const r = document.querySelector('.account-label').getBoundingClientRect();
       return { x: Math.round(r.left + 15), y: Math.round(r.top + 10) };
     })()`);
-    win.webContents.sendInputEvent({ type: "mouseDown", ...point, button: "left", clickCount: 1 });
+    await page.mouse.move(point.x, point.y); await page.mouse.down();
     // Reproduce a timer refresh landing between pointerdown and click, with slight hand movement.
     await evaluate(`widgetFixture.notify({ scope: "accounts" })`);
-    win.webContents.sendInputEvent({ type: "mouseMove", x: point.x + 3, y: point.y + 2, modifiers: ["leftButtonDown"] });
-    win.webContents.sendInputEvent({ type: "mouseUp", x: point.x + 3, y: point.y + 2, button: "left", clickCount: 1 });
+    await page.mouse.move(point.x + 3, point.y + 2);
+    await page.mouse.up();
     assert.equal(await evaluate(`document.querySelectorAll('.account-quota-popover').length`), 1,
       "refresh and slight pointer motion during a click must not swallow the click");
 
@@ -272,8 +241,8 @@ async function run() {
     await new Promise(resolve => setTimeout(resolve, 5100));
     assert.equal(await evaluate(`document.querySelector('.account-quota-popover') === widgetFixture.popupBeforeTimer`), true);
     const screenshot = path.join(root, "widget.png");
-    await fs.writeFile(screenshot, (await win.webContents.capturePage()).toPNG());
-    console.log("Widget interactions passed: no logo image/file drag, native pin movement lock, resize/dock guards, rotated icon, unpin/failure recovery, compact height for 2/7 accounts, screen-height overflow, native click across refresh, pointer motion, live popup updates, dismissal, keyboard, handle-only reorder, cancel, in-flight refresh and action isolation.");
+    await fs.writeFile(screenshot, await page.screenshot());
+    console.log("Widget interactions passed: no logo image/file drag, pinning and resize handles, rotated icon, unpin/failure recovery, compact height for 2/7 accounts, screen-height overflow, click across refresh, pointer motion, live popup updates, dismissal, keyboard, handle-only reorder, cancel, in-flight refresh and action isolation.");
     console.log(`Preview: ${screenshot}`);
     await evaluate(`widgetFixture.snapshot.settings = { language: "en" }; widgetFixture.notify({scope: "accounts"});
       new Promise(resolve => setTimeout(resolve, 60))`);
@@ -285,15 +254,15 @@ async function run() {
     await evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
     const englishPreview = path.resolve(__dirname, "../output/playwright/widget-en.png");
     await fs.mkdir(path.dirname(englishPreview), {recursive: true});
-    await fs.writeFile(englishPreview, (await win.webContents.capturePage()).toPNG());
+    await fs.writeFile(englishPreview, await page.screenshot());
     await evaluate(`widgetFixture.snapshot.settings.language = "zh-CN"; widgetFixture.notify({scope: "accounts"});
       new Promise(resolve => setTimeout(resolve, 60))`);
     assert.equal(await evaluate("document.querySelector('#mainBtn').textContent"), "主窗口");
     console.log("Widget language validation passed: live settings sync, English layout and switching back to Chinese.");
+    assert.deepEqual(errors, []);
   } finally {
-    ipcMain.removeHandler("widget-test:set-pinned");
-    win.destroy();
+    await close();
   }
 }
 
-run().then(() => app.quit(), error => { console.error(error); app.exit(1); });
+run().catch(error => { console.error(error); process.exitCode = 1; });

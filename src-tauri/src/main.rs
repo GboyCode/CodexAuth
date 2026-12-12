@@ -33,4 +33,8 @@ mod reset;
 #[cfg(test)]
 mod tests;
 #[cfg(windows)]
+mod win_client;
+#[cfg(any(test, windows))]
+mod win_process;
+#[cfg(windows)]
 mod windows_bridge;

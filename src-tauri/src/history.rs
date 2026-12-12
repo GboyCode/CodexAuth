@@ -212,14 +212,11 @@ impl Core {
     pub fn automatic_stop(&mut self, source: &str) -> Result<()> {
         let exe = login::executable()?;
         let app = bundle()?;
-        let help = services::run("run", &json!([exe, ["queue", "--help"], 5000]))?;
+        let help = services::run(&json!([exe, ["queue", "--help"], 5000]))?;
         if !text(&help).contains("--thread") || !text(&help).contains("--message") {
             return Err("当前 Codex 缺少队列接口。".into());
         }
-        let output = services::run(
-            "run",
-            &json!(["/bin/ps", ["-xo", "pid=,ppid=,comm="], 5000]),
-        )?;
+        let output = services::run(&json!(["/bin/ps", ["-xo", "pid=,ppid=,comm="], 5000]))?;
         let mut table = HashMap::new();
         let mut apps = vec![];
         for line in text(&output).lines() {
@@ -269,10 +266,11 @@ impl Core {
         } else {
             format!("codex://threads/{id}?hostId=local")
         };
-        services::run(
-            "run",
-            &json!(["/usr/bin/open", ["-a", bundle()?, "-u", url], 8000]),
-        )?;
+        services::run(&json!([
+            "/usr/bin/open",
+            ["-a", bundle()?, "-u", url],
+            8000
+        ]))?;
         Ok(())
     }
     pub fn send_job(&self, job: &V, account: &str) -> Result<()> {
@@ -294,14 +292,11 @@ impl Core {
             return Err(BUSY.into());
         }
         self.assert_active(account)?;
-        services::run(
-            "run",
-            &json!([
-                login::executable()?,
-                ["queue", "--thread", id, "--message", jobs::prompt(job)],
-                15000
-            ]),
-        )?;
+        services::run(&json!([
+            login::executable()?,
+            ["queue", "--thread", id, "--message", jobs::prompt(job)],
+            15000
+        ]))?;
         self.assert_active(account)?;
         self.navigate(id, true)
     }

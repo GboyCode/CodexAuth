@@ -506,12 +506,7 @@ fn running_legacy() -> bool {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new("tasklist.exe")
-            .creation_flags(0x08000000)
-            .args(["/FI", "IMAGENAME eq CodexAuth Switch.exe", "/NH"])
-            .output()
-            .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("CodexAuth Switch.exe"))
+        crate::win_client::legacy_running().unwrap_or(true)
     }
 }
 fn startup_error(app: &AppHandle, msg: &str) {

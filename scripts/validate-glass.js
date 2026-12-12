@@ -1,4 +1,4 @@
-// No Electron or account data: verify motion scheduling and accessibility guards.
+// No browser or account data: verify motion scheduling and accessibility guards.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");

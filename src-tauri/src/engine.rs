@@ -173,7 +173,7 @@ impl Core {
             #[cfg(windows)]
             {
                 self.ui("autostart", json!([self.store.setting("launchAtLogin")]))?;
-                self.client_version=crate::processes::powershell("(Get-AppxPackage -Name 'OpenAI.Codex' | Sort-Object Version -Descending | Select-Object -First 1).Version").map_or(V::Null,|s|json!(s));
+                self.client_version = json!(crate::win_client::version());
             }
             self.load_recovery()?;
             let _ = self.worker("watch", json!([1, self.store.home, false]));

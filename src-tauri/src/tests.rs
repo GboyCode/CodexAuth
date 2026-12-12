@@ -33,11 +33,7 @@ fn startup() {
     e.0.send(Event::Stop).unwrap();
 }
 
-use std::{
-    fs,
-    io::Write,
-    process::{Command, Stdio},
-};
+use std::{fs, io::Write};
 pub(crate) fn auth(name: &str) -> String {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     let token=format!("fake.{}.test",URL_SAFE_NO_PAD.encode(json!({"sub":name,"email":format!("{name}@example.test"),"https://api.openai.com/auth":{"chatgpt_account_id":"test-workspace","chatgpt_plan_type":"plus"}}).to_string()));
@@ -151,54 +147,28 @@ fn store_compatibility() {
 }
 #[test]
 fn portable_interop() {
-    let tool = "../scripts/tauri-compat.cjs";
-    let output = Command::new("node")
-        .args([tool, "create"])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let data: Value = serde_json::from_slice(&output.stdout).unwrap();
+    // Exported by 0.1.119 with fictional credentials and a test-only key.
+    let data: Value = serde_json::from_str(include_str!("../fixtures/legacy-v1.json")).unwrap();
     let pass = "fictional-test-password";
     let payload = crypto::portable(false, &data["portable"], pass).unwrap();
     assert_eq!(payload["displayName"], "演示 🧪");
     assert!(crypto::portable(false, &data["portable"], "incorrect-password").is_err());
     let portable = crypto::portable(true, &payload, pass).unwrap();
-    let legacy = {
-        #[cfg(target_os = "macos")]
-        {
-            let vault = crypto::Vault::from_secret(b"isolated-test-secret").unwrap();
-            assert_eq!(
-                vault.unprotect(data["legacy"].as_str().unwrap()).unwrap(),
-                "synthetic credential"
-            );
-            vault.protect("synthetic credential").unwrap()
-        }
-        #[cfg(windows)]
-        {
-            let vault = crypto::Vault::open(true).unwrap();
-            assert_eq!(
-                vault.unprotect(data["legacy"].as_str().unwrap()).unwrap(),
-                "synthetic credential"
-            );
-            vault.protect("synthetic credential").unwrap()
-        }
-    };
-    let mut child = Command::new("node")
-        .arg(tool)
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(
-            json!({"portable":portable,"legacy":legacy})
-                .to_string()
-                .as_bytes(),
-        )
-        .unwrap();
-    assert!(child.wait().unwrap().success());
+    assert_eq!(crypto::portable(false, &portable, pass).unwrap(), payload);
+    #[cfg(target_os = "macos")]
+    {
+        let vault = crypto::Vault::from_secret(b"isolated-test-secret").unwrap();
+        let legacy = data["legacy"].as_str().unwrap();
+        assert_eq!(vault.unprotect(legacy).unwrap(), "synthetic credential");
+        assert_eq!(vault.protect("synthetic credential").unwrap(), legacy);
+    }
+    #[cfg(windows)]
+    {
+        // DPAPI binds ciphertext to the local user and cannot use a shared fixture.
+        let vault = crypto::Vault::open(true).unwrap();
+        let sealed = vault.protect("synthetic credential").unwrap();
+        assert_eq!(vault.unprotect(&sealed).unwrap(), "synthetic credential");
+    }
 }
 #[test]
 fn interrupted_switch() {

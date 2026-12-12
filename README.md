@@ -4,7 +4,7 @@
 
 [English README](README.en.md) | 中文说明
 
-> 此分支的 0.2.1 使用 Tauri 2，账号、额度、登录、切换和任务恢复均由 Rust 处理。系统 WebView 继续加载原有的 `src/ui` 界面。安装版无需 Electron 或 Node.js。升级及回退步骤见 [Tauri 迁移说明](docs/tauri.md)。
+> 此分支的 0.2.2 使用 Tauri 2，账号、额度、登录、切换和任务恢复均由 Rust 处理。系统 WebView 继续加载原有的 `src/ui` 界面。安装版无需 Electron 或 Node.js。升级及回退步骤见 [Tauri 迁移说明](docs/tauri.md)。
 
 CodexAuth Switch 是一个 Windows 与 macOS 本地桌面工具，用来在多个 Codex App 登录账号之间快速切换。
 
@@ -90,7 +90,7 @@ CodexAuth Switch 的设计目标是把影响范围限制在本机登录文件和
 
 “全部账号额度总览”在重置次数右侧显示订阅到期日。日期来自与账号、工作区和套餐匹配的本地登录信息中的 `chatgpt_subscription_active_until`，随登录、凭据续期和启动时的账号元数据同步更新。Windows 启动后及每小时检查是否需要在线更新订阅信息。手动刷新额度也可能查询订阅。
 
-这是账号快照记载的订阅有效期，不代表自动扣费或续费日；已过快照日期显示“到期 待更新”，缺失时显示“到期 未知”，不会用登录凭据过期时间或额度重置时间推算。相关校验：`npm run subscription:validate`。
+这是账号快照记载的订阅有效期，不代表自动扣费或续费日；已过快照日期显示“到期 待更新”，缺失时显示“到期 未知”，不会用登录凭据过期时间或额度重置时间推算。
 
 ### 账号识别
 
@@ -100,7 +100,7 @@ CodexAuth Switch 的设计目标是把影响范围限制在本机登录文件和
 
 ### 凭据保存
 
-保存账号快照时，应用使用加密存储：Windows 使用 DPAPI，macOS 使用 Electron `safeStorage` 与系统 Keychain。面板新增登录期间，官方程序会在应用数据目录下的 `login-sessions/login-*` 临时保存明文 `auth.json`；加密导入后清理，取消及失败同样清理，下次启动重试清理残留目录。
+保存账号快照时，应用使用加密存储：Windows 使用 DPAPI，macOS 通过系统 Keychain 获取原有密钥，沿用 v10 密文格式。面板新增登录期间，官方程序会在应用数据目录下的 `login-sessions/login-*` 临时保存明文 `auth.json`；加密导入后清理，取消及失败同样清理，下次启动重试清理残留目录。
 
 Windows 使用 `DataProtectionScope.CurrentUser`；macOS 使用当前用户的 Keychain。
 
@@ -188,31 +188,7 @@ Windows 当前账号每 30 秒通过 Codex 桌面接口读取额度，接口不�
 
 ### 网络隔离
 
-Tauri 按原生窗口标识限制命令，页面只加载本地资源。后台通过 Rust 访问限定的 HTTPS 地址。下文的 Electron 配置用于旧版回归测试。
-
-```js
-contextIsolation: true
-nodeIntegration: false
-sandbox: true
-webSecurity: true
-```
-
-页面 CSP 禁止网络连接：
-
-```html
-connect-src 'none'
-```
-
-主进程还通过 Electron `webRequest.onBeforeRequest` 拦截并取消以下出站请求：
-
-```text
-http://
-https://
-ws://
-wss://
-```
-
-这些限制保持渲染页面离线，不向页面提供令牌或网络权限。主进程通过固定官方 HTTPS 地址查询备用账号额度并续期，通过 Codex 本地接口或 macOS 在线查询读取当前账号额度；账号查询结果与本机加密凭据的身份和版本绑定。
+Tauri 根据原生窗口标识限制命令和参数。系统 WebView 加载本地界面，内容安全策略将连接限制在本地资源和 IPC。Rust 后端通过限定的 HTTPS 地址查询账号额度、续期备用账号和检查版本。页面只接收展示所需的数据，不接收令牌。
 
 软件启动后延迟 3 秒自动检查一次更新，也可在设置中手动检查。主进程通过独立 HTTPS 请求访问固定的公开 GitHub 仓库地址，不读取 GitHub 登录信息或 Codex 凭证。有新版时提示下载或稍后；已是最新版、版本较旧或网络失败时，自动检查不弹窗。只接受本仓库对应系统与架构的安装包链接，用户点击后通过浏览器下载，再手动运行安装。
 
@@ -222,7 +198,7 @@ wss://
 
 ### 安装依赖
 
-```powershell
+```sh
 npm ci
 ```
 
@@ -230,14 +206,8 @@ npm ci
 
 先安装 Rust stable 和系统编译工具。开发模式使用临时数据目录，退出即清理。已安装的正式构建会读取原账号库。
 
-```powershell
+```sh
 npm start
-```
-
-Windows 旧版 Electron 隐藏调试启动
-
-```powershell
-npm run dev:hidden
 ```
 
 ### 导入账号
@@ -276,82 +246,32 @@ npm run dev:hidden
 - 纯文档修改、说明或未修改应用的审核不触发打包安装；当前版本已安装且应用内容未变化时，不重复安装。
 - 用户当次明确要求“不打包”“不安装”或“只改源码”等时，以当次要求为准。上述默认流程仅涵盖本地打包安装，推送 GitHub、打标签和发布 Release 仍按用户明确要求执行。
 
-### 自动化检查
+### 自动化检查与打包
 
-```powershell
-npm run verify
-npm run test:ui
-```
+运行 `npm ci` 安装构建工具。界面测试使用独立的浏览器配置和模拟账号。未安装 Chrome 时，先运行 `npx playwright install chromium`。
 
-### 校验额度逻辑
+| 命令 | 用途 |
+| --- | --- |
+| `npm run verify` | Rust 格式、Clippy、原生测试、界面模块、翻译、动效和图标 |
+| `npm run test:ui` | Playwright 主面板和浮窗交互测试 |
+| `npm run smoke:tauri` | 隔离数据目录中的系统 WebView 和原生 IPC |
+| `npm run pack:win` | 在 Windows x64 上构建 NSIS 安装包 |
+| `npm run pack:mac` | 在 macOS 上构建当前架构的 DMG 并验证签名与校验和 |
 
-```powershell
-npm run local-data:validate
-```
-
-这个命令使用隔离测试日志，检查 Token 增量、重复和分叉、账号边界、额度池、周窗口、重置次数来源、估算校准及账号恢复。`quota:validate` 保留用于旧价格权重算法的历史回放，不作为当前算法的验收。
-
-### 验证账号登录与恢复
-
-```powershell
-npm run account-login:validate
-npm run account-safety:validate
-npm run auto-recovery:validate
-```
-
-这些验证使用虚构凭证与隔离目录，不执行真实账号切换。发布流水线在 Windows 和 macOS 上运行全部发布检查。
-
-### Tauri 构建
-
-运行 `npm run test:tauri` 做隔离测试，使用 `npm run smoke:tauri` 检查窗口。Windows 本机运行 `npm run pack:tauri:win`，macOS 本机运行 `npm run pack:tauri:mac`。下方命令保留给旧版发布流程。
-
-### 旧版 Electron Windows 安装器
-
-```powershell
-npm run pack:win
-```
-
-### 旧版 Electron macOS DMG
-
-请在安装 Xcode 26 或更新版本的 macOS 上运行（原生 `.icon` 图标需要 `actool`）：
-
-```bash
-export PATH="$(dirname "$(xcrun --find actool)"):$PATH"
-npm run pack:mac
-```
-
-命令会同时生成 Intel (`x64`) 与 Apple Silicon (`arm64`) DMG。
-
-安装包输出到：
-
-```text
-release/
-```
-
-`release` 目录是本地构建产物，默认不提交到 Git。
+安装包位于 `release/`。详见 [Tauri 迁移与构建](docs/tauri.md)。
 
 ## 项目结构
 
-[主进程模块导览](docs/main-process.md) · [渲染进程模块导览](docs/renderer.md)
+[原生后端模块](docs/main-process.md) · [界面模块](docs/renderer.md)
 
-```text
-src-tauri/src/                      Rust / Tauri 2
-src-tauri/src/channels.json         WebView IPC
-src/main.js                         Electron 单实例、启动和退出
-src/main/                           账号、额度、进程、窗口、托盘和 IPC 模块
-src/accounts/                       账号索引队列、切换准备与加密回滚
-src/quota/                          额度读取、缓存与调度
-src/recovery/                       自动恢复任务识别、候选排序、切换前核验与续任务
-src/preload.js                      安全 IPC bridge
-src/ui/index.html                   主窗口页面
-src/ui/app.mjs                      主窗口入口，功能模块位于 src/ui/panel/
-src/ui/widget.html                  悬浮快捷窗页面
-src/ui/widget.mjs                   浮窗入口，功能模块位于 src/ui/widget/
-scripts/generate-icon.js            本地图标生成
-scripts/start-dev-hidden.ps1        隐藏调试启动脚本
-scripts/validate-quota-estimate.js  额度逻辑回放校验脚本
-QUOTA-LOGIC.md                      额度估算逻辑说明
-```
+| 路径 | 用途 |
+| --- | --- |
+| `src-tauri/src/` | Rust 业务逻辑、系统调用、窗口和托盘 |
+| `src-tauri/src/bridge.js`、`channels.json` | 界面接口与事件 |
+| `src/ui/` | 主面板、浮窗、倒计时和对话框 |
+| `src-tauri/fixtures/` | 旧版合成加密样本 |
+| `scripts/` | 打包和回归测试 |
+| `site/` | 独立网站 |
 
 ## 限制
 
@@ -521,19 +441,19 @@ Windows 安装包为 `.codexauth` 加密凭证安装独立的 ICO 文件，并�
 
 迁移文件使用 scrypt 派生密钥和 AES-256-GCM 加密，账号名称及凭证均在密文内，不导出明文 `auth.json`。B 电脑会重新使用本机 DPAPI / macOS Keychain 保存凭证。已有非当前账号更新前会确认并备份；当前已登录的同一账号保留本机凭证。
 
-凭证有效时通常无需重新登录，但无法绕过官方验证。凭证过期、撤销或刷新令牌变化后可能需要重新导出或官方登录。请分别妥善保管迁移文件和密码，密码不会保存，遗失后无法恢复文件。验证命令：`npm run portable:validate`。
+凭证有效时通常无需重新登录，但无法绕过官方验证。凭证过期、撤销或刷新令牌变化后可能需要重新导出或官方登录。请分别妥善保管迁移文件和密码，密码不会保存，遗失后无法恢复文件。当前兼容性测试见 `npm run test:tauri`。
 
 ## 0.1.12：简化额度展示
 
 - 移除浮窗、账号详情及用量看板中的其他额度池展示，保留会话额度、周额度和重置次数。
 - 浮窗不再为额外额度池预留高度，最小尺寸仍可完整显示两个账号。
 
-维护时从 Codex 或终端更新已安装程序后，使用 `scripts/start-installed-independent.ps1 -ExecutablePath "E:\CodexAuth\CodexAuth Switch.exe"` 独立启动（路径按实际安装位置调整）。脚本由 Windows 进程服务启动程序，避免沿用维护宿主的进程生命周期；平时仍可使用桌面快捷方式。
+在 Windows 上更新后，从桌面或开始菜单的快捷方式启动应用。
 
 ## 0.1.11：修复重复启动时的空白账号页
 
 - 初始化期间重复打开程序会等待接口就绪，再显示主窗口或浮窗，避免 `No handler registered for 'state:get'`。
-- 启动失败会明确提示并退出，不再留下无法加载账号的窗口。验证：`npm run startup:validate`。
+- 启动失败会明确提示并退出，不再留下无法加载账号的窗口。
 
 ## 0.1.10：浮窗最小高度修复
 
@@ -549,7 +469,6 @@ Windows 安装包为 `.codexauth` 加密凭证安装独立的 ICO 文件，并�
 
 - 只读 Codex 内置浏览器已保存的用量响应缓存，同时匹配账号 ID 与用户 ID，读取实际可用重置次数。
 - 标注“浏览器缓存”和数据时间；旧缓存提示待更新。缺失或无法核验时仍显示未知，不主动请求官方 API。
-- 新增验证：`npm run browser-cache:validate`。
 
 ## 0.1.7：本地兼容与统计更新
 
@@ -559,6 +478,5 @@ Windows 安装包为 `.codexauth` 加密凭证安装独立的 ICO 文件，并�
 - 重置次数只接受结构化本地 Codex 记录；没有记录显示“未知”，旧记录或过期记录明确标注。不联网查询，也不提供兑换重置操作。
 - 自检展示实际运行版本、凭据同步与日志状态；索引损坏时先保留原索引和加密快照，再恢复可解密账号。恢复目录不自动删除。
 - 当前账号统计从最近一次切换起，不能据此推断其他设备用量。首次完整统计可能较慢，后续复用未变化文件的解析结果。
-- 新增验证：`npm run local-data:validate`。
 
 </details>

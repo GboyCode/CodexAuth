@@ -12,6 +12,7 @@ use std::{
     thread,
     time::Duration,
 };
+#[cfg(target_os = "macos")]
 use wait_timeout::ChildExt;
 pub const QUOTA: &str = "https://chatgpt.com/backend-api/wham/usage";
 pub const RESET: &str = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
@@ -125,37 +126,21 @@ fn command(exe: &Path) -> Command {
         .stdout(Stdio::piped());
     c
 }
-pub fn run(op: &str, a: &V) -> Result<V> {
-    let mut cmd;
-    let mut timeout = 30000;
-    if op == "powershell" && cfg!(windows) {
-        let system = std::env::var_os("SystemRoot").ok_or("系统路径不可用")?;
-        cmd =
-            command(&PathBuf::from(system).join("System32/WindowsPowerShell/v1.0/powershell.exe"));
-        cmd.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            &format!(
-                "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false);\n{}",
-                string(&a[0])?
-            ),
-        ]);
-    } else {
-        let exe = string(&a[0])?;
-        if !matches!(
-            exe,
-            "/usr/bin/open" | "/usr/bin/pgrep" | "/usr/bin/pkill" | "/bin/ps"
-        ) && !executable(Path::new(exe))
-        {
-            return Err("不支持的本机程序。".into());
-        }
-        cmd = command(Path::new(exe));
-        for arg in a[1].as_array().ok_or("无效参数。")? {
-            cmd.arg(string(arg)?);
-        }
-        timeout = number(&a[2])?.min(60000);
+#[cfg(target_os = "macos")]
+pub fn run(a: &V) -> Result<V> {
+    let exe = string(&a[0])?;
+    if !matches!(
+        exe,
+        "/usr/bin/open" | "/usr/bin/pgrep" | "/usr/bin/pkill" | "/bin/ps"
+    ) && !executable(Path::new(exe))
+    {
+        return Err("不支持的本机程序。".into());
     }
+    let mut cmd = command(Path::new(exe));
+    for arg in a[1].as_array().ok_or("无效参数。")? {
+        cmd.arg(string(arg)?);
+    }
+    let timeout = number(&a[2])?.min(60000);
     let mut child = cmd.spawn()?;
     let stdout = child.stdout.take().unwrap();
     let reader = thread::spawn(move || limited(stdout, 4 * 1024 * 1024));

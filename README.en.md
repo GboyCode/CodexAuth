@@ -4,7 +4,7 @@
 
 English README | [中文说明](README.md)
 
-> Version 0.2.1 on this branch uses Tauri 2 and Rust with the existing `src/ui` interface. Rust handles accounts, quotas, sign-in, switching and task recovery. The system WebView renders the UI. The installed build runs without Electron or Node.js. See the [migration guide](docs/tauri.md).
+> Version 0.2.2 on this branch uses Tauri 2 and Rust with the existing `src/ui` interface. Rust handles accounts, quotas, sign-in, switching and task recovery. The system WebView renders the UI. The installed build runs without Electron or Node.js. See the [migration guide](docs/tauri.md).
 
 CodexAuth Switch is a local Windows and macOS desktop utility for quickly switching between multiple Codex App login accounts.
 
@@ -94,7 +94,7 @@ It parses JWT payloads locally and extracts fields such as email, user ID, and w
 
 ### Credential Storage
 
-Saved account snapshots are encrypted with Windows DPAPI or Electron `safeStorage` backed by macOS Keychain. During panel sign-in, the official helper temporarily stores plaintext `auth.json` under `login-sessions/login-*` in the app data directory. These files are removed after import, cancellation or failure; the next app launch retries cleanup of leftovers.
+Saved account snapshots are encrypted with Windows DPAPI or the existing v10 format with a key from macOS Keychain. During panel sign-in, the official helper temporarily stores plaintext `auth.json` under `login-sessions/login-*` in the app data directory. These files are removed after import, cancellation or failure; the next app launch retries cleanup of leftovers.
 
 Windows uses `DataProtectionScope.CurrentUser`; macOS uses the current user's Keychain.
 
@@ -182,31 +182,7 @@ The quota page shows the active and saved accounts, snapshot times and reset tim
 
 ### Network Isolation
 
-Tauri checks commands against the native window label and loads local UI resources. Rust restricts HTTP requests to approved HTTPS endpoints. The following settings apply to the legacy Electron test build.
-
-```js
-contextIsolation: true
-nodeIntegration: false
-sandbox: true
-webSecurity: true
-```
-
-The page CSP disables network connections:
-
-```html
-connect-src 'none'
-```
-
-The main process also installs an Electron `webRequest.onBeforeRequest` guard that cancels outbound requests for:
-
-```text
-http://
-https://
-ws://
-wss://
-```
-
-Renderer pages remain offline and receive no credentials or network access. The main process queries standby quota and renews credentials at fixed official HTTPS endpoints, and reads active-account quota through Codex or an online check on macOS. Saved online results are bound to the account identity and encrypted credential version.
+Tauri checks commands and parameters against the native window label. The system WebView loads local assets and its content security policy allows local resources and IPC. Rust handles requests to approved HTTPS endpoints. Account tokens stay outside the UI.
 
 The app checks for updates once, three seconds after startup; manual checks remain available in Settings. These main-process HTTPS requests use this repository's fixed public GitHub endpoint without reading GitHub login data or Codex credentials. Startup checks only prompt for a newer release; current or older releases and network failures stay silent. Only matching OS and architecture installer links within this repository are accepted. Download opens the browser after a click; installation remains manual.
 
@@ -216,7 +192,7 @@ User-triggered account sign-in also connects to OpenAI authentication services t
 
 ### Install Dependencies
 
-```powershell
+```sh
 npm ci
 ```
 
@@ -224,14 +200,8 @@ npm ci
 
 Install stable Rust and native build tools first. Debug mode uses a disposable profile. Installed release builds use the existing account store.
 
-```powershell
+```sh
 npm start
-```
-
-Legacy Electron debug start on Windows
-
-```powershell
-npm run dev:hidden
 ```
 
 ### Import Accounts
@@ -263,82 +233,32 @@ The app clears the current local login and restarts Codex App. You then complete
 
 ## Development
 
-### Automated checks
+### Checks and packaging
 
-```powershell
-npm run verify
-npm run test:ui
-```
+Install dependencies with `npm ci`. UI tests use a temporary browser profile and synthetic accounts. If Chrome is unavailable, run `npx playwright install chromium` first.
 
-### Validate Quota Logic
+| Command | Purpose |
+| --- | --- |
+| `npm run verify` | Rust formatting, Clippy, native tests, UI modules, translations, motion and icons |
+| `npm run test:ui` | Playwright panel and widget interactions |
+| `npm run smoke:tauri` | System WebView and IPC with a disposable profile |
+| `npm run pack:win` | Build the NSIS installer on Windows x64 |
+| `npm run pack:mac` | Build and verify a DMG for the current Mac architecture |
 
-```powershell
-npm run local-data:validate
-```
-
-This command uses isolated fixtures to validate token deltas, duplicates and forks, account boundaries, quota pools, weekly windows, reset-credit provenance, calibration and account recovery. `quota:validate` remains a historical replay of the old price-weighted algorithm, not validation of the current algorithm.
-
-### Validate Account Login and Recovery
-
-```powershell
-npm run account-login:validate
-npm run account-safety:validate
-npm run auto-recovery:validate
-```
-
-These checks use fake credentials and isolated directories, without real account switching. Both Windows and macOS release jobs run the complete release checks.
-
-### Tauri builds
-
-Run `npm run test:tauri` for isolated tests and `npm run smoke:tauri` for WebView checks. Build locally with `npm run pack:tauri:win` on Windows or `npm run pack:tauri:mac` on macOS. The commands below support the legacy release workflow.
-
-### Legacy Electron Windows installer
-
-```powershell
-npm run pack:win
-```
-
-### Legacy Electron macOS DMGs
-
-Run this command on macOS with Xcode 26 or later (`actool` is required for the native `.icon` asset):
-
-```bash
-export PATH="$(dirname "$(xcrun --find actool)"):$PATH"
-npm run pack:mac
-```
-
-It creates DMGs for Intel (`x64`) and Apple Silicon (`arm64`).
-
-The installers are written to:
-
-```text
-release/
-```
-
-The `release` directory is a local build artifact and is not committed to Git by default.
+Packages appear in `release/`. See the [Tauri migration guide](docs/tauri.md).
 
 ## Project Structure
 
-[Main process module guide (Chinese)](docs/main-process.md) · [Renderer module guide (Chinese)](docs/renderer.md)
+[Native backend guide](docs/main-process.md) · [UI module guide](docs/renderer.md)
 
-```text
-src-tauri/src/                      Rust / Tauri 2
-src-tauri/src/channels.json         WebView IPC
-src/main.js                         Electron instance, startup and shutdown
-src/main/                           Account, quota, process, window, tray and IPC controllers
-src/accounts/                       Account index queue, switch preparation and rollback
-src/quota/                          Quota sources, caches and scheduling
-src/recovery/                       Recovery detection, account ranking, preflight checks and task resumption
-src/preload.js                      Safe IPC bridge
-src/ui/index.html                   Main window page
-src/ui/app.mjs                      Main window entry and src/ui/panel/ modules
-src/ui/widget.html                  Floating quick-view widget page
-src/ui/widget.mjs                   Floating widget entry and src/ui/widget/ modules
-scripts/generate-icon.js            Local icon generation
-scripts/start-dev-hidden.ps1        Hidden debug start script
-scripts/validate-quota-estimate.js  Quota replay validation script
-QUOTA-LOGIC.md                      Quota-estimation notes
-```
+| Path | Contents |
+| --- | --- |
+| `src-tauri/src/` | Rust backend, OS integration, windows and tray |
+| `src-tauri/src/bridge.js`, `channels.json` | UI calls and events |
+| `src/ui/` | Panel, widget, countdown and dialogs |
+| `src-tauri/fixtures/` | Synthetic legacy encrypted sample |
+| `scripts/` | Packaging and regression tests |
+| `site/` | Independent website |
 
 ## Limitations
 

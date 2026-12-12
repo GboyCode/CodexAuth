@@ -40,26 +40,19 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Check source
-        run: npm run verify
-
-      - name: Validate icon rendering at 100% and 200% scale
-        run: npm run icon:validate
-
-      - name: Validate desktop interactions
-        run: npm run test:ui
-
-      - name: Build installer
-        run: npm run pack:win
+      - run: rustup component add rustfmt clippy
+      - run: npm run verify
+      - run: npx playwright install chromium
+      - run: npm run test:ui
+      - run: npm run smoke:tauri
+      - run: npm run pack:win
 
       - name: Upload Windows installer
         uses: actions/upload-artifact@v4
         with:
           name: windows-installer
           if-no-files-found: error
-          path: |
-            release/CodexAuthSwitch-Setup-*.exe
-            release/CodexAuthSwitch-Setup-*.exe.blockmap
+          path: release/CodexAuthSwitch-Setup-*.exe
 
   build-macos:
     needs: release-config
@@ -79,49 +72,22 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Check source
-        run: npm run verify
-
-      - name: Validate icon rendering at 100% and 200% scale
-        run: npm run icon:validate
-
-      - name: Validate macOS switcher behavior
-        run: npm run macos:validate
-
+      - run: rustup component add rustfmt clippy
+      - run: npm run verify
+      - run: npx playwright install chromium
+      - run: npm run test:ui
       - name: Build Intel and Apple Silicon DMGs
-        # Icon Composer assets need Xcode 26+; electron-builder checks its version.
-        # Resolve the selected Xcode's tool instead of relying on a PATH shim.
         shell: bash
         run: |
-          export PATH="$(dirname "$(xcrun --find actool)"):$PATH"
-          npm run pack:mac
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: "false"
-
-      - name: Upload macOS installers
-        uses: actions/upload-artifact@v4
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          for target in x86_64-apple-darwin aarch64-apple-darwin; do
+            TAURI_TARGET="$target" npm run pack:mac
+          done
+      - uses: actions/upload-artifact@v4
         with:
           name: macos-installers
           if-no-files-found: error
-          path: release/*.dmg*
-
-      - name: Upload compiled icon previews
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos-icon-previews
-          path: release/**/icon-verification/*.png
-          if-no-files-found: warn
-
-      - name: Upload macOS panel preview
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos-panel-preview
-          path: |
-            output/playwright/panel/mac-menu-bar.png
-            output/playwright/panel/mac-native-validation.json
-          if-no-files-found: warn
+          path: release/CodexAuthSwitch-*.dmg
 
   publish-release:
     name: Publish GitHub Release

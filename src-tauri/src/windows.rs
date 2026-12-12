@@ -250,6 +250,10 @@ pub fn widget(w: &Window, op: &str, a: &V) -> Result<V> {
             let pin = a[0] == true;
             w.set_always_on_top(pin)?;
             w.set_resizable(!pin)?;
+            if pin {
+                shell.resize.lock().unwrap().take();
+                shell.redock.store(false, Ordering::Relaxed);
+            }
             shell.pinned.store(pin, Ordering::Relaxed);
             return Ok(json!({"ok":true,"pinned":pin}));
         }

@@ -1,9 +1,7 @@
+const { fixture } = require("./browser-fixture");
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
-const os = require("node:os");
 const path = require("node:path");
-const { app, BrowserWindow } = require("electron");
-app.on("window-all-closed", () => {});
 
 // Render the production UI against isolated fixtures, never the app main process or real credentials.
 function installFixture(appVersion, platform = "win32") {
@@ -113,20 +111,16 @@ async function runBatchFixture(count) {
 }
 
 async function run() {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "codexauth-panel-test-"));
+
   const output = path.resolve(__dirname, "../output/playwright/panel");
   await fs.mkdir(output, { recursive: true });
-  const preload = path.join(root, "preload.cjs");
-  await fs.writeFile(preload, `(${installFixture.toString()})(${JSON.stringify(require('../package.json').version)});`);
-  app.setPath("userData", path.join(root, "profile"));
-  await app.whenReady();
-  const win = new BrowserWindow({ width: 1040, height: 720, useContentSize: true, show: false,
-    webPreferences: { preload, contextIsolation: false, sandbox: false, offscreen: true, backgroundThrottling: false } });
-  const errors = [];
-  win.webContents.on("console-message", (_event, level, message) => { if (level === 3) errors.push(message); });
+  const version = require("../package.json").version;
+  const init = '(' + installFixture.toString() + ')(' + JSON.stringify(version) + ');';
+  let {page, errors, close} = await fixture(1040, 720, init);
+
   const evaluate = code => new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error(`Renderer timed out: ${code.slice(0, 160)}`)), 10000);
-    win.webContents.executeJavaScript(code).then(resolve, error => reject(new Error(`${error.message}\nEvaluation: ${code}\nRenderer: ${errors.join("\n")}`))).finally(() => clearTimeout(timeout));
+    page.evaluate(code).then(resolve, error => reject(new Error(`${error.message}\nEvaluation: ${code}\nRenderer: ${errors.join("\n")}`))).finally(() => clearTimeout(timeout));
   });
   const settle = () => evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
   const click = async selector => {
@@ -135,11 +129,11 @@ async function run() {
   };
   const capture = async name => {
     await evaluate("document.querySelector('#toast')?.classList.remove('show'); Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => {})))");
-    await fs.writeFile(path.join(output, `${name}.png`), (await win.webContents.capturePage()).toPNG());
+    await fs.writeFile(path.join(output, `${name}.png`), await page.screenshot());
   };
   try {
     if (!process.argv.includes("--mac-only")) {
-    await win.loadFile(path.resolve(__dirname, "../src/ui/index.html"));
+    await page.goto("https://ui.test/index.html");
     await settle();
     assert.equal(await evaluate("document.querySelectorAll('.account-card').length"), 4);
     assert.equal(await evaluate(`(async () => {
@@ -157,7 +151,7 @@ async function run() {
     assert.match(await evaluate("document.querySelector('[data-account-id=unknown] .account-quota-preview').textContent"), /--/);
     assert.equal(await evaluate("document.querySelector('[data-account-id=reauth] .account-action.primary').textContent"), "重新登录");
     for (const width of [860, 900, 1040]) {
-      win.setContentSize(width, 720); await settle();
+      await page.setViewportSize({width: width, height: 720}); await settle();
       assert.equal(await evaluate("document.documentElement.scrollWidth > window.innerWidth"), false, `horizontal overflow at ${width}`);
       assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('.account-card')).filter(card => {
         const main = card.querySelector('.account-main').getBoundingClientRect();
@@ -180,8 +174,8 @@ async function run() {
     await evaluate("panelFixture.snapshot.accounts[1].quotaSnapshot.session = {...panelFixture.quota.session, usedPercent: 25}; panelFixture.notify({scope: 'quota'})"); await settle();
     assert.equal(await evaluate("document.querySelector('#accountMenu').matches(':popover-open')"), true, "background refresh keeps the open menu");
     assert.equal(await evaluate("document.activeElement.id"), "accountDetailsBtn");
-    win.webContents.sendInputEvent({ type: "keyDown", keyCode: "Escape" });
-    win.webContents.sendInputEvent({ type: "keyUp", keyCode: "Escape" });
+    await page.keyboard.press("Escape");
+
     await settle();
     assert.equal(await evaluate("document.querySelector('#accountMenu').matches(':popover-open')"), false);
     assert.equal(await evaluate("document.activeElement.classList.contains('account-more')"), true, "Escape restores menu invoker focus");
@@ -378,8 +372,8 @@ async function run() {
     await evaluate("document.querySelectorAll('#settingsDialog details').forEach(details => { details.open = false; }); panelFixture.snapshot.autoRecovery = {state: 'watching'}; panelFixture.notify({scope: 'accounts'})"); await settle();
     await evaluate("document.querySelector('#settingsDialog .dialog-content').scrollTop = 0");
     await evaluate("document.querySelector('input[name=language]:checked').focus()");
-    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Left' });
-    win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Left' });
+    await page.keyboard.press("ArrowLeft");
+
     await settle();
     assert.equal(await evaluate("document.documentElement.lang"), "zh-CN", "language options support keyboard selection");
     await click('input[name="language"][value="en"]');
@@ -394,7 +388,7 @@ async function run() {
     await capture('usage-en');
     await click('#accountsTab');
     for (const width of [860, 1040]) {
-      win.setContentSize(width, 720); await settle();
+      await page.setViewportSize({width: width, height: 720}); await settle();
       assert.equal(await evaluate("document.documentElement.scrollWidth > innerWidth"), false, `English overflow at ${width}`);
       assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('.account-card')).filter(card => {
         const quota = card.querySelector('.account-quota-preview').getBoundingClientRect();
@@ -425,24 +419,26 @@ async function run() {
     await click('[data-close-dialog="addAccountDialog"]');
     await click('#settingsBtn');
     await click('input[name="language"][value="en"]');
-    await new Promise(resolve => { win.webContents.once("did-finish-load", resolve); win.reload(); }); await settle();
+    await page.reload(); await settle();
     assert.equal(await evaluate("document.documentElement.lang"), "en", "saved language is restored on a new renderer");
     assert.equal(await evaluate("document.querySelector('input[name=language]:checked').value"), "en");
     assert.equal(await evaluate("document.querySelector('#settingsBtn').textContent"), "Settings");
     await click('#settingsBtn');
     assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').value"), "45", "saved countdown is restored on a new renderer");
     }
-    await fs.writeFile(preload, `(${installFixture.toString()})(${JSON.stringify(require('../package.json').version)}, "darwin");
+    assert.deepEqual(errors, [], "renderer errors");
+    await close();
+    ({page, errors, close} = await fixture(1040, 720, `(${installFixture.toString()})(${JSON.stringify(require('../package.json').version)}, "darwin");
       panelFixture.snapshot.settings.language = "zh-CN";
       window.macIntervals = [];
       const originalInterval = window.setInterval;
       window.setInterval = (callback, delay) => { macIntervals.push({callback, delay}); return originalInterval(callback, delay); };
       for (const method of ["resizeWidget", "getWidgetTopmost", "widgetPointerEnter", "widgetPointerLeave", "startWidgetResize", "getAllUsage"]) {
         codexAuth[method] = async () => { throw new Error("Unexpected desktop/usage call: " + method); };
-      }`);
-    await win.loadFile(path.resolve(__dirname, "../src/ui/index.html"));
+      }`));
+    await page.goto("https://ui.test/index.html");
     await settle();
-    win.setContentSize(860, 620);
+    await page.setViewportSize({width: 860, height: 620});
     await evaluate("panelFixture.originalAccounts = panelFixture.snapshot.accounts;");
     const showAccounts = async (count) => {
       await evaluate(`panelFixture.snapshot.accounts = Array.from({length: ${count}}, (_, i) => ({
@@ -491,8 +487,8 @@ async function run() {
     assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').disabled"), false);
     await click("#autoSwitchOnLimit");
     assert.equal(await evaluate("panelFixture.snapshot.settings.autoSwitchOnLimit"), false);
-    await win.loadFile(path.resolve(__dirname, "../src/ui/widget.html"));
-    win.setContentSize(320, 560);
+    await page.goto("https://ui.test/widget.html");
+    await page.setViewportSize({width: 320, height: 560});
     await settle();
     assert.equal(await evaluate("document.body.classList.contains('mac-tray-panel')"), true);
     assert.equal(await evaluate("document.querySelectorAll('.account-row').length"), 4);
@@ -503,8 +499,8 @@ async function run() {
     assert.equal(await evaluate("getComputedStyle(document.querySelector('.widget-head')).webkitAppRegion"), "no-drag");
     // CI macOS hosts can enable reduced transparency. Exercise both supported
     // appearances explicitly rather than assuming the host's accessibility mode.
-    win.webContents.debugger.attach("1.3");
-    const media = async reduced => win.webContents.debugger.sendCommand("Emulation.setEmulatedMedia", {
+    const cdp = await page.context().newCDPSession(page);
+    const media = async reduced => cdp.send("Emulation.setEmulatedMedia", {
       features: [{ name: "prefers-reduced-transparency", value: reduced ? "reduce" : "no-preference" },
         { name: "prefers-contrast", value: "no-preference" }, { name: "forced-colors", value: "none" }],
     });
@@ -568,7 +564,7 @@ async function run() {
       await settle();
       const desiredHeight = await evaluate("panelFixture.panelHeight");
       heights.push(desiredHeight);
-      win.setContentSize(320, Math.min(600, desiredHeight)); await settle();
+      await page.setViewportSize({width: 320, height: Math.min(600, desiredHeight)}); await settle();
       if (count === 3) {
         assert.ok(await evaluate(`(() => {
           const row = document.querySelector('.account-row:last-child').getBoundingClientRect();
@@ -580,17 +576,17 @@ async function run() {
     }
     assert.ok(heights[1] <= heights[2] - 90 && heights[2] < heights[3], "height follows visible row count");
     await evaluate("panelFixture.snapshot.accounts = panelFixture.allAccounts.slice(0,3); panelFixture.notify({scope:'accounts'})"); await settle();
-    win.setContentSize(320, await evaluate("panelFixture.panelHeight")); await settle();
+    await page.setViewportSize({width: 320, height: await evaluate("panelFixture.panelHeight")}); await settle();
     await capture('mac-menu-bar');
     await evaluate("document.body.classList.add('panel-closing')");
     await evaluate("Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => {})))");
     assert.equal(await evaluate("getComputedStyle(document.body).opacity"), "0");
-    await win.webContents.debugger.sendCommand("Emulation.setEmulatedMedia", {features:[{name:"prefers-reduced-motion",value:"reduce"}]});
+    await cdp.send("Emulation.setEmulatedMedia", {features:[{name:"prefers-reduced-motion",value:"reduce"}]});
     assert.equal(await evaluate("getComputedStyle(document.body).transform"), "none");
-    win.webContents.debugger.detach();
+    await cdp.detach();
     // The login setting remains available only in the main window; normal
     // status has no explanatory paragraph, while actionable errors stay visible.
-    await win.loadFile(path.resolve(__dirname, "../src/ui/index.html")); await settle();
+    await page.goto("https://ui.test/index.html"); await settle();
     await click('#settingsBtn');
     assert.equal(await evaluate("document.querySelector('#loginItemStatus').hidden"), true);
     assert.equal(await evaluate("document.querySelector('#restartAfterSwitchLabel').textContent"), "切换后重启");
@@ -602,19 +598,9 @@ async function run() {
     assert.deepEqual(errors, [], "renderer errors");
     console.log("Panel validation passed: requested layouts/interactions, shared macOS glass widget, quota cards/details, switch/reauth, manual refresh, anchored controls and no hidden quota polling. Mock APIs only.");
     console.log(`Screenshots: ${output}`);
-  } catch (error) {
-    console.error(error);
-    throw error;
   } finally {
-    win.destroy();
-    // Only remove the uniquely created fixture profile within the OS temp directory.
-    assert.ok(path.resolve(root).startsWith(path.join(path.resolve(os.tmpdir()), "codexauth-panel-test-")));
-    // Chromium can hold its profile until app exit; cleanup must not hide results.
-    await Promise.race([fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {}),
-      new Promise(resolve => setTimeout(resolve, 1500))]);
+    await close();
   }
 }
-module.exports = { installFixture };
-if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
-  run().then(() => app.quit()).catch(error => { console.error(error); app.exit(1); });
-}
+
+run().catch(error => { console.error(error); process.exitCode = 1; });
