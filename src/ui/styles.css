@@ -1055,26 +1055,47 @@ code {
   button:not(:disabled):active { transform: none; }
 }
 
-.window-titlebar { display: none; }
-.custom-titlebar body { padding-top: env(titlebar-area-height, 32px); }
+.window-titlebar, .window-controls { display: none; }
+.custom-titlebar .window-controls {
+  position: fixed;
+  z-index: 40;
+  inset: 0 0 auto auto;
+  display: flex;
+  background: var(--paper);
+}
+.window-controls button {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 32px;
+  padding: 0;
+  color: var(--ink);
+  background: transparent;
+  cursor: default;
+  transform: none;
+}
+.window-controls svg { width: 12px; height: 12px; stroke: currentColor; fill: none; }
+.window-controls button:hover { background: #80808028; }
+.window-controls button:focus-visible { outline-offset: -3px; }
+.window-controls #windowClose:hover { background: #c42b1c; color: white; }
+.custom-titlebar body { padding-top: 32px; }
 .custom-titlebar .window-titlebar {
   position: fixed;
   z-index: 40;
   top: 0;
-  left: env(titlebar-area-x, 0px);
+  left: 0;
   display: flex;
   align-items: center;
   gap: 8px;
-  width: env(titlebar-area-width, calc(100% - 138px));
-  height: env(titlebar-area-height, 32px);
+  width: calc(100% - 138px);
+  height: 32px;
   padding: 0 12px;
   background: var(--paper);
   color: var(--ink);
   font-size: 12px;
   user-select: none;
-  -webkit-app-region: drag;
 }
-.window-titlebar img { width: 18px; height: 18px; }
+.window-titlebar img { -webkit-user-drag: none; width: 18px; height: 18px; }
 .window-titlebar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Keep daily account decisions visible; settings and explanations open on demand. */

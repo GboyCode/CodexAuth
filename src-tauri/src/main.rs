@@ -8,6 +8,7 @@ mod error;
 mod login;
 mod online;
 mod portable;
+mod preferences;
 mod processes;
 mod projects;
 mod quota;

@@ -11,10 +11,19 @@ pub fn emit(w: &Window, event: &str, value: &V) -> Result<()> {
     Ok(())
 }
 pub fn build(app: &AppHandle, label: &str, page: &str) -> Result<Window> {
+    let shell = app.state::<Shell>();
+    let preferences = shell
+        .preferences
+        .get()
+        .filter(|_| matches!(label, "main" | "widget"));
     let init = include_str!("bridge.js")
         .replace(
             "__PLATFORM__",
             if cfg!(windows) { "win32" } else { "darwin" },
+        )
+        .replace(
+            "__PREFERENCES__",
+            &preferences.map_or_else(|| "{}".into(), V::to_string),
         )
         .replace("__CHANNELS__", include_str!("channels.json"));
     let expected = format!("/{page}");
@@ -30,11 +39,12 @@ pub fn build(app: &AppHandle, label: &str, page: &str) -> Result<Window> {
                 ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost"))
             ) && (u.path() == expected || expected == "/index.html" && u.path() == "/")
         });
-    if app.state::<Shell>().smoke {
+    if shell.smoke {
         b = b.initialization_script(include_str!("smoke.js"));
     }
     if label == "main" {
         b = b
+            .decorations(!cfg!(windows))
             .inner_size(1040., 720.)
             .min_inner_size(860., 620.)
             .center();

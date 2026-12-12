@@ -110,12 +110,68 @@ async function runBatchFixture(count) {
   }
 }
 
+// Exercise the actual Tauri initialization script before the first UI module.
+async function checkBridge(init, output) {
+  const channels = require("../src-tauri/src/channels.json");
+  const bridge = (await fs.readFile(path.join(__dirname, "../src-tauri/src/bridge.js"), "utf8"))
+    .replace("__PLATFORM__", "win32")
+    .replace("__PREFERENCES__", JSON.stringify({ "codexauth.overview.hideEmails": "true", "codex-auth-widget-opacity": "67" }))
+    .replace("__CHANNELS__", JSON.stringify(channels));
+  const mock = `
+    const handlers = Object.fromEntries(Object.entries(${JSON.stringify(channels)})
+      .map(([key, op]) => [op, window.codexAuth[key]]));
+    window.ops = [];
+    window.maximized = false;
+    window.__TAURI_INTERNALS__ = {
+      async invoke(_, { op, args }) {
+        if (handlers[op]) return handlers[op](...args);
+        if (op === "window:is-maximized") return window.maximized;
+        if (op === "window:toggle-maximize") window.maximized = !window.maximized;
+        window.ops.push(op);
+      }
+    };
+  `;
+  const { page, errors, close } = await fixture(860, 620, init + mock + bridge);
+  try {
+    page.setDefaultTimeout(5000);
+    await page.goto("https://ui.test/index.html");
+    await page.waitForSelector('#overviewPrivacyBtn[aria-pressed="true"]', { state: "attached" });
+    const bar = page.locator(".window-titlebar");
+    assert.deepEqual(await bar.boundingBox(), { x: 0, y: 0, width: 722, height: 32 });
+    assert.equal(await page.locator(".window-controls button:visible").count(), 3);
+    await page.screenshot({ path: path.join(output, "windows-titlebar.png"), clip: { x: 0, y: 0, width: 860, height: 100 } });
+    await bar.dblclick();
+    await page.click("#windowRestore");
+    await page.click("#windowMaximize");
+    await page.waitForSelector("#windowRestore");
+    await page.evaluate(() => { window.maximized = false; window.dispatchEvent(new Event("resize")); });
+    await page.waitForSelector("#windowMaximize");
+    await page.click("#windowMinimize");
+    await page.click("#windowClose");
+    assert.deepEqual(await page.evaluate(() => ops), ["window:drag", "window:toggle-maximize",
+      "window:toggle-maximize", "window:toggle-maximize", "window:minimize", "window:hide-main"]);
+    await page.evaluate(() => document.querySelector("#overviewPrivacyBtn").click());
+    await page.reload();
+    assert.equal(await page.evaluate(() => localStorage.getItem("codexauth.overview.hideEmails")), "false");
+    await page.goto("https://ui.test/widget.html");
+    await page.waitForFunction(() => document.querySelector("#opacityRange")?.value === "67");
+    await page.evaluate(() => localStorage.setItem("codex-auth-widget-opacity", "90"));
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector("#opacityRange")?.value === "90");
+    assert.deepEqual(errors, []);
+    console.log("Bridge validation passed for Windows window controls and preference migration.");
+  } finally {
+    await close();
+  }
+}
+
 async function run() {
 
   const output = path.resolve(__dirname, "../output/playwright/panel");
   await fs.mkdir(output, { recursive: true });
   const version = require("../package.json").version;
   const init = '(' + installFixture.toString() + ')(' + JSON.stringify(version) + ');';
+  await checkBridge(init, output);
   let {page, errors, close} = await fixture(1040, 720, init);
 
   const evaluate = code => new Promise((resolve, reject) => {

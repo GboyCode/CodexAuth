@@ -36,6 +36,7 @@ pub struct Shell {
     quitting: AtomicBool,
     exiting: AtomicBool,
     pub smoke: bool,
+    pub preferences: std::sync::OnceLock<V>,
     home: std::path::PathBuf,
     root: std::path::PathBuf,
 }
@@ -265,8 +266,12 @@ fn permitted(label: &str, op: &str) -> bool {
         | "window:show-main"
         | "window:hide-widget"
         | "window:show-widget" => true,
-        "window:drag"
-        | "window:get-widget-topmost"
+        "window:drag" => label == "widget" || cfg!(windows) && label == "main",
+        "window:minimize"
+        | "window:toggle-maximize"
+        | "window:is-maximized"
+        | "window:hide-main" => cfg!(windows) && label == "main",
+        "window:get-widget-topmost"
         | "window:set-widget-topmost"
         | "window:resize-widget"
         | "window:fit-mac-panel"
@@ -411,6 +416,16 @@ async fn handle(w: &WebviewWindow, op: &str, a: V) -> Result<V> {
         "window:drag" => {
             if label != "widget" || !shell.pinned.load(Ordering::Relaxed) {
                 w.start_dragging()?
+            }
+        }
+        "window:minimize" => w.minimize()?,
+        "window:hide-main" => windows::hide(w)?,
+        "window:is-maximized" => return Ok(json!(w.is_maximized()?)),
+        "window:toggle-maximize" => {
+            if w.is_maximized()? {
+                w.unmaximize()?
+            } else {
+                w.maximize()?
             }
         }
         "window:show-main" => {
@@ -568,6 +583,7 @@ pub fn launch() {
                                 .is_some()
                     });
             let root = profile.root();
+            let app_data = profile.app_data.clone();
             app.manage(Shell {
                 smoke,
                 root: root.clone(),
@@ -602,6 +618,9 @@ pub fn launch() {
                     match locked {
                         Ok(file) => {
                             app.manage(file);
+                            app.state::<Shell>()
+                                .preferences
+                                .get_or_init(|| crate::preferences::legacy(&app_data));
                         }
                         Err(_) => {
                             startup_error(&app, "无法锁定账号目录，请检查权限或其他运行实例。");
@@ -666,6 +685,17 @@ mod tests {
                 "unseal", "start", "shutdown", "bounds", "run", "http", "backup", "read", "unknown",
             ] {
                 assert!(!permitted(w, op));
+            }
+        }
+        for op in [
+            "window:minimize",
+            "window:toggle-maximize",
+            "window:is-maximized",
+            "window:hide-main",
+        ] {
+            assert_eq!(permitted("main", op), cfg!(windows));
+            for label in ["widget", "countdown", "message-foo", "other"] {
+                assert!(!permitted(label, op));
             }
         }
         assert!(!permitted("widget", "account:delete"));

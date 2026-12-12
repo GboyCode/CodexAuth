@@ -4,7 +4,7 @@
 
 English README | [中文说明](README.md)
 
-> Version 0.2.2 on this branch uses Tauri 2 and Rust with the existing `src/ui` interface. Rust handles accounts, quotas, sign-in, switching and task recovery. The system WebView renders the UI. The installed build runs without Electron or Node.js. See the [migration guide](docs/tauri.md).
+> Version 0.2.3 on this branch uses Tauri 2 and Rust with the existing `src/ui` interface. Rust handles accounts, quotas, sign-in, switching and task recovery. The system WebView renders the UI. The installed build runs without Electron or Node.js. See the [migration guide](docs/tauri.md).
 
 CodexAuth Switch is a local Windows and macOS desktop utility for quickly switching between multiple Codex App login accounts.
 

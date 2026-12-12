@@ -34,6 +34,8 @@ pub struct Recovery {
     warning: Option<Warning>,
     generation: u64,
     retry: i64,
+    #[cfg(test)]
+    quotas: Option<V>,
 }
 impl Recovery {
     pub fn counting(&self) -> bool {
@@ -49,6 +51,63 @@ impl Recovery {
         }
     }
 }
+// Jobs predate every fallback account's lastSwitchedAt. Keep the first
+// cutoff and the visited accounts across restarts of the same recovery.
+fn tried(p: &V, id: &str) -> bool {
+    p["sourceId"] == id
+        || p["targetId"] == id
+        || p["attempted"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|v| v == id))
+}
+
+fn pending_switch(
+    previous: &V,
+    source: &str,
+    target: &str,
+    batch: &V,
+    enabled: &V,
+    cutoff: i64,
+    used_reset: bool,
+) -> V {
+    let mut attempted = previous["attempted"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    for id in [previous["sourceId"].as_str(), Some(source)]
+        .into_iter()
+        .flatten()
+    {
+        if !attempted.iter().any(|v| v == id) {
+            attempted.push(json!(id));
+        }
+    }
+    let attention = previous["attention"] == true
+        || previous["jobs"].as_array().is_some_and(|jobs| {
+            jobs.iter()
+                .any(|j| j["phase"] != "done" && j["phase"] != "waiting")
+        });
+    json!({
+        "stage": "switching", "enabledAt": enabled, "cutoff": cutoff,
+        "sourceId": source, "targetId": target, "createdAt": ms(), "jobs": batch,
+        "attempted": attempted, "usedReset": used_reset || previous["usedReset"] == true,
+        "navigationAttempted": previous["navigationAttempted"] == true, "attention": attention
+    })
+}
+
+fn fallback_jobs(p: &V, q: &V) -> Option<V> {
+    if quota::available(q) != Some(false) {
+        return None;
+    }
+    let jobs: Vec<_> = p["jobs"]
+        .as_array()?
+        .iter()
+        .filter(|j| j["phase"] == "waiting" && j["switchOnly"] != true)
+        .cloned()
+        .collect();
+    (!jobs.is_empty()).then_some(V::Array(jobs))
+}
+
 fn windows(q: &V) -> impl Iterator<Item = &V> {
     std::iter::once(q)
         .chain(q["additional"].as_array().into_iter().flatten())
@@ -198,6 +257,7 @@ impl Core {
         };
         let _ = self.ui("destroy", json!([]));
         remember(&mut self.recovery.journal, &w.batch)?;
+        self.recovery.journal["pending"] = V::Null;
         self.persist()?;
         self.status("watching", "已取消本次自动切换。");
         Ok(json!(true))
@@ -223,7 +283,13 @@ impl Core {
             .as_i64()
             .filter(|s| *s > 0)
             .ok_or(UNKNOWN)?;
-        Ok(enabled.max(time(&self.store.rows()[i]["lastSwitchedAt"])))
+        let p = &self.recovery.journal["pending"];
+        let since = if p.is_null() {
+            time(&self.store.rows()[i]["lastSwitchedAt"])
+        } else {
+            p["cutoff"].as_i64().unwrap_or(enabled)
+        };
+        Ok(enabled.max(since))
     }
     pub fn validate_batch(&self, batch: &V, strict: bool) -> Result<()> {
         let fresh = self.scan_jobs(self.cutoff()?, strict)?;
@@ -243,20 +309,36 @@ impl Core {
         }
         Ok(())
     }
+    fn recovery_quota(&mut self, id: &str) -> Result<V> {
+        #[cfg(test)]
+        if let Some(values) = &self.recovery.quotas {
+            return Ok(values[id].clone());
+        }
+        self.online(id, false, false)
+    }
     fn confirm_source(&mut self, id: &str, batch: &V, spend: bool) -> Result<()> {
         self.assert_active(id)?;
+        // authRevoked belongs to the original account only. The next
+        // switch always requires fresh evidence on the current account.
+        if self.recovery.journal["pending"]["stage"] == "switched" {
+            let q = self.recovery_quota(id)?;
+            if quota::available(&q) != Some(false) {
+                return Err(UNKNOWN.into());
+            }
+            return self.assert_active(id);
+        }
         let jobs = batch.as_array().ok_or(BUSY)?;
         if jobs.iter().any(|j| j["authRevoked"] == true) {
             let i = self.store.pos(id)?;
             if self.store.rows()[i]["needsReauth"] != true {
-                let _ = self.online(id, false, false);
+                let _ = self.recovery_quota(id);
             }
             if self.store.rows()[i]["needsReauth"] == true || cfg!(windows) && !spend {
                 return Ok(());
             }
             return Err(UNKNOWN.into());
         }
-        let q = match self.online(id, false, false) {
+        let q = match self.recovery_quota(id) {
             Ok(q) => q,
             Err(_) if cfg!(windows) && !spend => return Ok(()),
             Err(e) => return Err(e),
@@ -274,11 +356,12 @@ impl Core {
         }
         Ok(())
     }
-    fn candidate(&mut self, source: &str) -> Result<Candidate> {
+    fn candidate(&mut self, source: &str) -> Result<Option<Candidate>> {
         let mut rows = vec![];
         for row in self.store.rows() {
             let id = text(&row["id"]);
             if id == source
+                || tried(&self.recovery.journal["pending"], id)
                 || row["needsReauth"] == true
                 || excluded(row, &self.recovery.journal["excluded"][id])
             {
@@ -308,25 +391,26 @@ impl Core {
         }
         rows.sort();
         let mut credits = vec![];
-        let unresolved = self.store.rows().iter().any(|r| {
-            !r["autoResetAttempt"].is_null()
-                && !matches!(
-                    text(&r["autoResetAttempt"]["status"]),
-                    "verified" | "not-sent"
-                )
-        });
+        let unresolved = self.recovery.journal["pending"]["usedReset"] == true
+            || self.store.rows().iter().any(|r| {
+                !r["autoResetAttempt"].is_null()
+                    && !matches!(
+                        text(&r["autoResetAttempt"]["status"]),
+                        "verified" | "not-sent"
+                    )
+            });
         for (priority, _, _, id) in rows {
             self.assert_active(source)?;
-            let Ok(q) = self.online(&id, false, false) else {
+            let Ok(q) = self.recovery_quota(&id) else {
                 continue;
             };
             let fingerprint = text(&q["authFingerprint"]).to_owned();
             if quota::available(&q) == Some(true) {
-                return Ok(Candidate {
+                return Ok(Some(Candidate {
                     id,
                     fingerprint,
                     credit: V::Null,
-                });
+                }));
             }
             if unresolved {
                 continue;
@@ -335,15 +419,14 @@ impl Core {
                 credits.push((priority, card["expires"].as_i64(), id, fingerprint, card))
             }
         }
-        let (_, _, id, fingerprint, credit) = credits
+        Ok(credits
             .into_iter()
             .min_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)))
-            .ok_or("暂无已确认可用的备用账号。")?;
-        Ok(Candidate {
-            id,
-            fingerprint,
-            credit,
-        })
+            .map(|(_, _, id, fingerprint, credit)| Candidate {
+                id,
+                fingerprint,
+                credit,
+            }))
     }
     fn watch(&mut self) -> Result<()> {
         self.recovery.generation = self.signal.load(Ordering::SeqCst);
@@ -368,10 +451,27 @@ impl Core {
         } else {
             list.truncate(1)
         }
-        let revoked = list.iter().any(|j| j["authRevoked"] == true);
         let batch = V::Array(list);
         self.confirm_source(&source, &batch, false)?;
-        let target = self.candidate(&source)?;
+        self.warn_switch(source, batch)
+    }
+    fn warn_switch(&mut self, source: String, batch: V) -> Result<()> {
+        let fallback = !self.recovery.journal["pending"].is_null();
+        let revoked = !fallback
+            && batch
+                .as_array()
+                .is_some_and(|a| a.iter().any(|j| j["authRevoked"] == true));
+        let Some(target) = self.candidate(&source)? else {
+            if !fallback {
+                return Err("暂无已确认可用的备用账号。".into());
+            }
+            self.recovery.retry = ms() + 60000;
+            self.status(
+                "waiting",
+                "备用账号的实际额度仍不可用，等待账号额度恢复后重试。",
+            );
+            return Ok(());
+        };
         self.assert_active(&source)?;
         self.validate_batch(&batch, true)?;
         let seconds = self
@@ -434,13 +534,18 @@ impl Core {
         self.confirm_source(&source, &batch, !target.credit.is_null())?;
         self.validate_batch(&batch, true)?;
         let id = &target.id;
-        let mut q = self.online(id, false, false)?;
+        let mut q = self.recovery_quota(id)?;
         if q["authFingerprint"] != target.fingerprint {
             return Err(UNKNOWN.into());
         }
-        if quota::available(&q) != Some(true) && !target.credit.is_null() {
+        let use_reset = quota::available(&q) != Some(true) && !target.credit.is_null();
+        if use_reset {
+            if !self.recovery.journal["pending"].is_null() {
+                self.recovery.journal["pending"]["usedReset"] = json!(true);
+                self.persist()?;
+            }
             self.redeem(id, &q, &target.credit, &source, &batch)?;
-            q = self.online(id, false, false)?;
+            q = self.recovery_quota(id)?;
         }
         if quota::available(&q) != Some(true)
             || q["authFingerprint"] != target.fingerprint
@@ -451,8 +556,17 @@ impl Core {
         self.assert_active(&source)?;
         self.validate_batch(&batch, true)?;
         let retry = retry_at(&self.store.rows()[self.store.pos(&source)?]["quotaSnapshot"]);
+        let cutoff = self.cutoff()?;
         let j = &mut self.recovery.journal;
-        j["pending"] = json!({"stage":"switching","enabledAt":self.store.setting("autoSwitchEnabledAt"),"sourceId":source,"targetId":id,"createdAt":ms(),"jobs":batch});
+        j["pending"] = pending_switch(
+            &j["pending"],
+            &source,
+            id,
+            &batch,
+            self.store.setting("autoSwitchEnabledAt"),
+            cutoff,
+            use_reset,
+        );
         remember(j, &batch)?;
         j["excluded"][&source] = json!({"confirmedAt":ms(),"retryAt":retry});
         self.persist()?;
@@ -481,7 +595,7 @@ impl Core {
             .position(|j| !matches!(text(&j["phase"]), "done" | "skipped" | "uncertain"))
         else {
             self.invalidate()?;
-            if list.iter().any(|j| j["phase"] != "done") {
+            if p["attention"] == true || list.iter().any(|j| j["phase"] != "done") {
                 self.status("attention", MANUAL)
             } else {
                 self.status("resumed", "已切换账号并确认恢复任务。")
@@ -513,10 +627,22 @@ impl Core {
         } else if phase != "waiting" {
             "uncertain"
         } else {
-            if quota::available(&self.online(id, false, false)?) != Some(true) {
+            let q = self.recovery_quota(id)?;
+            self.assert_active(id)?;
+            if let Some(batch) = fallback_jobs(&p, &q) {
+                if !excluded(
+                    &self.store.rows()[self.store.pos(id)?],
+                    &self.recovery.journal["excluded"][id],
+                ) {
+                    self.recovery.journal["excluded"][id] =
+                        json!({"confirmedAt":ms(),"retryAt":retry_at(&q)});
+                    self.persist()?;
+                }
+                return self.warn_switch(id.to_owned(), batch);
+            }
+            if quota::available(&q) != Some(true) {
                 return Err(UNKNOWN.into());
             }
-            self.assert_active(id)?;
             if j["switchOnly"] == true {
                 navigate = true;
                 "done"
@@ -562,10 +688,10 @@ impl Core {
             return;
         }
         let pending = !self.recovery.journal["pending"].is_null();
-        let result = if pending {
-            self.resume()
-        } else if self.recovery.counting() {
+        let result = if self.recovery.counting() {
             self.countdown()
+        } else if pending {
+            self.resume()
         } else {
             self.watch()
         };
@@ -598,6 +724,33 @@ fn same_goal(g: &V, other: Option<&V>) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn fallback_only_retries_waiting_jobs_and_never_loops() {
+        let q = json!({"allowed":false});
+        let jobs = json!([
+            {"phase":"done"}, {"phase":"skipped"}, {"phase":"sent"}, {"phase":"sending"},
+            {"phase":"uncertain"}, {"phase":"waiting","switchOnly":true},
+            {"phase":"waiting","threadId":"t","turnId":"v"}
+        ]);
+        let first = pending_switch(&V::Null, "a", "b", &jobs, &json!(10), 20, true);
+        assert!(fallback_jobs(&first, &V::Null).is_none());
+        assert!(fallback_jobs(
+            &first,
+            &json!({"session":{"usedPercent":1,"resetsAt":ms()/1000+60}})
+        )
+        .is_none());
+        assert!(
+            fallback_jobs(&json!({"jobs":[{"phase":"waiting","switchOnly":true}]}), &q).is_none()
+        );
+        let remaining = fallback_jobs(&first, &q).unwrap();
+        assert_eq!(remaining, json!([jobs[6]]));
+        let next = pending_switch(&first, "b", "c", &remaining, &json!(10), 20, false);
+        assert!(["a", "b", "c"].iter().all(|id| tried(&next, id)));
+        assert!(!tried(&next, "d"));
+        assert_eq!(next["usedReset"], true);
+        assert_eq!(next["attention"], true);
+    }
+
+    #[test]
     fn journal_rejects_malformed_and_deduplicates() {
         assert!(parse(Some(r#"{"version":1,"handled":{},"excluded":{}}"#.into())).is_err());
         let mut j = parse(None).unwrap();
@@ -615,8 +768,7 @@ mod replay {
     use rusqlite::Connection;
     use std::{fs, sync::mpsc};
 
-    #[test]
-    fn interrupted_switch_and_unacknowledged_send_are_never_replayed() {
+    fn fixture() -> (tempfile::TempDir, Core, String) {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         fs::create_dir(&home).unwrap();
@@ -627,11 +779,107 @@ mod replay {
             verify: false,
             vault: None,
         };
-        let mut core = Core::new(None, profile, mpsc::channel().0, Default::default());
+        let core = Core::new(None, profile, mpsc::channel().0, Default::default());
         fs::create_dir(&core.store.root).unwrap();
         let auth = crate::tests::auth("test");
-        let live = Auth::parse(auth.clone()).unwrap();
         fs::write(home.join("auth.json"), &auth).unwrap();
+        (tmp, core, auth)
+    }
+
+    #[test]
+    fn depleted_backup_prompts_for_next_account_and_cancel_survives_reload() {
+        let (_tmp, mut core, auth) = fixture();
+        let home = core.store.home.clone();
+        let live = Auth::parse(auth.clone()).unwrap();
+        let thread = uuid();
+        let enabled = ms() - 120000;
+        let completed = ms() / 1000 - 30;
+        core.store.index = json!({
+            "accounts":[{"id":"a"},{"id":"b","identity":live.identity,"lastSwitchedAt":now()},
+                {"id":"c","displayName":"Next"}],
+            "activeAccountId":"b","settings":{"autoSwitchOnLimit":true,"autoSwitchEnabledAt":enabled}
+        });
+        let state = Connection::open(home.join("state_1.sqlite")).unwrap();
+        state.execute_batch("CREATE TABLE threads(id,archived,source,originator,history_mode,rollout_path,updated_at);").unwrap();
+        state
+            .execute(
+                "INSERT INTO threads VALUES(?1,0,'vscode','Codex Desktop','paginated',?2,?3)",
+                rusqlite::params![thread, home.join("missing").to_str(), completed],
+            )
+            .unwrap();
+        let history = Connection::open(home.join("thread_history_1.sqlite")).unwrap();
+        history.execute_batch("CREATE TABLE thread_turns(thread_id,turn_id,status,completed_at,error_json,rollout_byte_offset,rollout_end_byte_offset,rollout_ordinal);
+            CREATE TABLE thread_history_projection_state(thread_id,next_rollout_byte_offset);").unwrap();
+        history
+            .execute(
+                "INSERT INTO thread_turns VALUES(?1,'turn','failed',?2,?3,0,0,0)",
+                rusqlite::params![
+                    thread,
+                    completed,
+                    r#"{"codexErrorInfo":"usageLimitExceeded"}"#
+                ],
+            )
+            .unwrap();
+        history
+            .execute(
+                "INSERT INTO thread_history_projection_state VALUES(?1,0)",
+                [&thread],
+            )
+            .unwrap();
+        Connection::open(home.join("queue_1.sqlite"))
+            .unwrap()
+            .execute_batch("CREATE TABLE queued_items(id);")
+            .unwrap();
+        let batch = json!([{"threadId":thread,"turnId":"turn","phase":"waiting"}]);
+        core.recovery.journal = parse(None).unwrap();
+        let mut p = pending_switch(
+            &V::Null,
+            "a",
+            "b",
+            &batch,
+            &json!(enabled),
+            enabled + 1000,
+            false,
+        );
+        p["stage"] = json!("switched");
+        core.recovery.journal["pending"] = p;
+        let available = json!({"session":{"usedPercent":2,"resetsAt":ms()/1000+300},"authFingerprint":"synthetic"});
+        core.recovery.quotas = Some(json!({"a":available,"b":{},"c":available}));
+        assert!(core.resume().is_err());
+        assert!(!core.recovery.counting());
+        core.recovery.quotas.as_mut().unwrap()["b"] = json!({"limitReached":true});
+        core.store.index["accounts"][2]["needsReauth"] = json!(true);
+        core.recover_tick();
+        assert!(!core.recovery.counting());
+        assert_eq!(core.recovery.status["state"], "waiting");
+        assert!(core.recovery.retry > ms());
+        core.store.index["accounts"][2]["needsReauth"] = json!(false);
+        core.recovery.retry = 0;
+        core.recover_tick();
+        let warning = core.recovery.warning.as_ref().unwrap();
+        assert_eq!(warning.target.id, "c");
+        assert_eq!(warning.batch, batch);
+        core.recovery.quotas.as_mut().unwrap()["b"] = available;
+        assert!(core.confirm_source("b", &batch, false).is_err());
+        assert_eq!(core.ready_countdown().unwrap()["taskCount"], 1);
+        assert!(
+            core.recovery.journal["excluded"]["b"]["retryAt"]
+                .as_i64()
+                .unwrap()
+                > ms()
+        );
+        assert_eq!(core.cancel_countdown().unwrap(), true);
+        core.recovery = Recovery::default();
+        core.load_recovery().unwrap();
+        assert!(core.recovery.journal["pending"].is_null());
+        assert_eq!(fs::read_to_string(home.join("auth.json")).unwrap(), auth);
+    }
+
+    #[test]
+    fn interrupted_switch_and_unacknowledged_send_are_never_replayed() {
+        let (_tmp, mut core, auth) = fixture();
+        let home = core.store.home.clone();
+        let live = Auth::parse(auth.clone()).unwrap();
         let enabled = ms() - 120000;
         core.store.index = json!({"accounts":[{"id":"dest","identity":live.identity}],"activeAccountId":"dest","settings":{"autoSwitchOnLimit":true,"autoSwitchEnabledAt":enabled}});
         let pending = json!({"stage":"switching","targetId":"dest","enabledAt":enabled,"createdAt":ms(),"jobs":[{"threadId":"t","turnId":"turn","phase":"sending","sentAt":ms()-61000}]});

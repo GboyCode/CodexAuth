@@ -1,9 +1,12 @@
 // Injected before the first page script. The Rust command authorizes each
 // request again using the caller's native webview label.
 (() => {
-  document.addEventListener("DOMContentLoaded", () =>
-    document.documentElement.classList.remove("custom-titlebar"),
-  );
+  // Seed before panel/context.mjs reads the privacy setting on first render.
+  try {
+    for (const [key, value] of Object.entries(__PREFERENCES__)) {
+      if (localStorage.getItem(key) === null) localStorage.setItem(key, value);
+    }
+  } catch { /* The UI can still use its defaults when storage is disabled. */ }
   const listeners = new Map();
   const invoke = (op, ...args) =>
     window.__TAURI_INTERNALS__.invoke("bridge", { op, args }).catch((e) => {
@@ -29,6 +32,33 @@
   };
   for (const [key, op] of Object.entries(__CHANNELS__)) api[key] = (...args) => invoke(op, ...args);
   Object.defineProperty(window, "codexAuth", { value: Object.freeze(api) });
+  if (api.platform === "win32") document.addEventListener("DOMContentLoaded", () => {
+    const bar = document.querySelector(".window-titlebar");
+    if (!bar) return;
+    const maximize = document.getElementById("windowMaximize");
+    const restore = document.getElementById("windowRestore");
+    let frame;
+    const sync = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(async () => {
+        const maximized = await invoke("window:is-maximized");
+        maximize.hidden = maximized;
+        restore.hidden = !maximized;
+      });
+    };
+    const toggle = () => invoke("window:toggle-maximize").then(sync);
+    bar.addEventListener("mousedown", (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      if (event.detail === 2) toggle();
+      else invoke("window:drag");
+    });
+    document.getElementById("windowMinimize").onclick = () => invoke("window:minimize");
+    document.getElementById("windowClose").onclick = () => invoke("window:hide-main");
+    maximize.onclick = restore.onclick = toggle;
+    window.addEventListener("resize", sync);
+    sync();
+  });
   window.codexMessage = {
     ready: () => invoke("message:ready"),
     present: (h) => invoke("message:present", h),

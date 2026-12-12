@@ -17,6 +17,10 @@
       if (!document.querySelector("#accountList")?.childElementCount) throw Error("Account list did not render");
       const tab = document.querySelector("#usageTab");
       if (tab) {
+        const controls = document.querySelectorAll(".window-controls button:not([hidden])");
+        const width = document.querySelector(".window-titlebar").offsetWidth;
+        if (window.codexAuth.platform === "win32" ? controls.length !== 3 || width + 138 !== innerWidth : width)
+          throw Error("Unexpected main title bar");
         tab.click();
         for (let i = 0; i < 60 && document.querySelector("#quotaSource").textContent === "--"; i++) await sleep();
         if (
