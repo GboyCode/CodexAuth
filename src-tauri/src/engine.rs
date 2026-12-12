@@ -1,24 +1,10 @@
-// One private QuickJS context for the shared policies. It owns the account
-// queue. The webview has no reference to this context or to its native API.
+// All modifications of the account index and auth files run on this single owner.
 use crate::{
-    crypto::{self, Vault},
-    data::{self, number, string, Data},
-    desktop,
-    services::{self, Workers},
-    Fail, Result,
+    auth::*, crypto::Vault, desktop, login::Login, portable::Selection, recovery::Recovery,
+    schedule::Schedule, services::Workers, store::Store, updates, Fail, Result,
 };
-use rquickjs::{CatchResultExt, Context, Function, Runtime};
 use serde_json::{json, Value as V};
-use std::{
-    cell::RefCell,
-    collections::HashMap,
-    fs,
-    path::PathBuf,
-    rc::Rc,
-    sync::mpsc,
-    thread,
-    time::{Duration, Instant},
-};
+use std::{path::PathBuf, sync::mpsc, thread, time::Duration};
 use tauri::AppHandle;
 use tokio::sync::oneshot;
 
@@ -29,25 +15,43 @@ pub enum Event {
     Deliver(V),
     ChildEnded(u64),
     Stop,
+    Update(Result<V>, bool, Option<Answer>),
 }
 #[derive(Clone)]
-pub struct Engine(pub Sender);
+pub struct Engine(pub Sender, Arc<AtomicU64>);
 impl Engine {
     pub fn start(app: Option<AppHandle>, profile: Profile) -> Self {
         let (tx, rx) = mpsc::channel();
         let owner = tx.clone();
+        let revision = Arc::new(AtomicU64::new(0));
+        let signal = revision.clone();
         thread::Builder::new()
-            .name("codexauth-policy".into())
+            .name("codexauth-native".into())
             .stack_size(10 * 1024 * 1024)
             .spawn(move || {
-                if run(app, profile, owner, rx).is_err() {
-                    eprintln!("CodexAuth policy worker stopped");
+                if run(app, profile, owner, rx, signal).is_err() {
+                    eprintln!("CodexAuth native worker stopped");
                 }
             })
             .expect("worker thread unavailable");
-        Self(tx)
+        Self(tx, revision)
     }
     pub fn request(&self, op: &str, args: V) -> oneshot::Receiver<std::result::Result<V, String>> {
+        if matches!(
+            op,
+            "shutdown"
+                | "account:delete"
+                | "account:switch"
+                | "account:login-start"
+                | "account:reauth"
+                | "account:import-current"
+                | "account:import-portable"
+                | "codex:restart"
+                | "recovery-countdown:cancel"
+                | "settings:update"
+        ) {
+            self.1.fetch_add(1, Ordering::SeqCst);
+        }
         let (tx, rx) = oneshot::channel();
         let _ = self.0.send(Event::Call(op.into(), args, Some(tx)));
         rx
@@ -58,7 +62,7 @@ impl Engine {
             .map_err(|_| "后台服务已退出。")?
     }
     pub fn send(&self, op: &str, args: V) {
-        let _ = self.0.send(Event::Call(op.into(), args, None));
+        drop(self.request(op, args));
     }
 }
 pub struct Profile {
@@ -72,259 +76,330 @@ impl Profile {
     pub fn root(&self) -> PathBuf {
         self.app_data.join("codex-auth-switcher")
     }
-    fn environment(&self) -> V {
-        #[cfg(target_os = "macos")]
-        let uid = unsafe { libc::getuid() };
-        #[cfg(windows)]
-        let uid = 0;
-        json!({"home":std::env::home_dir(),"appData":self.app_data,"uid":uid,
-      "platform":if cfg!(windows){"win32"}else{"darwin"},
-      "smoke":std::env::args_os().any(|arg|arg=="--smoke-test"),"version":env!("CARGO_PKG_VERSION"),"arch":if cfg!(target_arch="aarch64"){"arm64"}else{"x64"},
-      "isolated":self.isolated,"verifyOnly":self.verify,"packaged":!self.isolated,
-      "env":{"CODEX_HOME":self.home,"LOCALAPPDATA":std::env::var_os("LOCALAPPDATA"),
-        "CODEX_APP_TOOLS_PIPE_PATH":std::env::var_os("CODEX_APP_TOOLS_PIPE_PATH")}})
-    }
 }
-struct Host {
-    app: Option<AppHandle>,
-    profile: Profile,
-    tx: Sender,
-    waiting: HashMap<u64, Answer>,
-    data: Data,
-    workers: Workers,
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
+pub struct Core {
+    pub signal: Arc<AtomicU64>,
+    pub app: Option<AppHandle>,
+    pub store: Store,
+    pub workers: Workers,
+    pub tx: Sender,
+    pub login: Login,
+    pub selection: Option<Selection>,
+    pub schedule: Schedule,
+    pub recovery: Recovery,
+    #[cfg(target_os = "macos")]
+    pub client: Option<String>,
+    pub client_version: V,
+    pub cache: Option<(String, i64, V)>,
+    pub update_pending: bool,
+    pub pending: Option<(String, String, Auth)>,
 }
-fn response(result: Result<V>) -> V {
-    match result {
-        Ok(v) => json!({"value":v}),
-        Err(e) => json!({"error":e}),
-    }
-}
-impl Host {
-    fn call(&mut self, op: &str, a: V, id: u64) -> Result<V> {
-        if self.profile.verify
-            && !matches!(
-                op,
-                "environment"
-                    | "read"
-                    | "stat"
-                    | "list"
-                    | "join"
-                    | "parent"
-                    | "name"
-                    | "resolve"
-                    | "reply"
-                    | "unseal"
-                    | "sha256"
-                    | "backup"
-            )
-        {
-            return Err("只读模式不能修改本地数据。".into());
+impl Core {
+    pub fn new(
+        app: Option<AppHandle>,
+        profile: Profile,
+        tx: Sender,
+        signal: Arc<AtomicU64>,
+    ) -> Self {
+        let mut login = Login::default();
+        login.id = 100;
+        login.status = json!({"state":"idle"});
+        Self {
+            app,
+            tx,
+            signal,
+            store: Store::new(profile),
+            workers: Workers::default(),
+            login,
+            selection: None,
+            schedule: Schedule::new(),
+            recovery: Recovery::default(),
+            client_version: V::Null,
+            cache: None,
+            update_pending: false,
+            pending: None,
+            #[cfg(target_os = "macos")]
+            client: None,
         }
-        let root = self.profile.root();
-        let isolated = self.profile.isolated;
-        if id > 0 {
-            #[cfg(test)]
-            if isolated && ((op == "run" && a[0] == "/usr/bin/pgrep") || op == "powershell") {
-                // Only model an idle desktop. Do not execute system commands from tests.
-                let res = if op == "run" {
-                    Err(Fail {
-                        message: "no process".into(),
-                        code: "EXIT",
-                        exit_code: Some(1),
-                    })
-                } else {
-                    Ok(json!("[]"))
-                };
-                let _ = self.tx.send(Event::Deliver(
-                    json!({"kind":"result","id":id,"data":response(res)}),
-                ));
-                return Ok(V::Null);
+    }
+    pub fn tr<'a>(&self, zh: &'a str, en: &'a str) -> &'a str {
+        if self.store.setting("language") == "en" {
+            en
+        } else {
+            zh
+        }
+    }
+    pub fn worker(&mut self, op: &str, a: V) -> Result<V> {
+        if self.store.profile.isolated {
+            return Err("隔离环境禁止操作客户端。".into());
+        }
+        self.workers
+            .call(op, &a, &self.tx, &self.store.root, &self.store.home)
+    }
+    pub fn ui(&self, op: &str, a: V) -> Result<V> {
+        match &self.app {
+            Some(app) => desktop::foreground(app, op, &a),
+            None => Ok(V::Null),
+        }
+    }
+    pub fn dialog(&self, op: &str, a: V) -> Result<V> {
+        if self.store.profile.isolated {
+            return Err("隔离环境禁止外部操作。".into());
+        }
+        desktop::background(
+            self.app.as_ref().ok_or("窗口不可用。")?,
+            op,
+            &a,
+            &self.store.home,
+            &self.store.root,
+        )
+    }
+    pub fn confirm(&self, message: &str, detail: &str, action: &str) -> Result<bool> {
+        Ok(self.dialog("message",json!([{"language":self.store.setting("language"),"title":"CodexAuth Switch","message":message,"detail":detail,"buttons":[self.tr("取消","Cancel"),action],"primaryId":1,"cancelId":0,"defaultId":0}]))?["response"]==1)
+    }
+    fn start(&mut self) -> Result<V> {
+        self.store.open()?;
+        if self.store.profile.verify {
+            return Ok(json!({"count":self.store.rows().len()}));
+        }
+        self.recover_switch(true)?;
+        self.store.configure()?;
+        self.store.maintenance()?;
+        if !self.store.profile.isolated {
+            #[cfg(windows)]
+            {
+                self.ui("autostart", json!([self.store.setting("launchAtLogin")]))?;
+                self.client_version=crate::processes::powershell("(Get-AppxPackage -Name 'OpenAI.Codex' | Sort-Object Version -Descending | Select-Object -First 1).Version").map_or(V::Null,|s|json!(s));
             }
-            if isolated && !matches!(op, "portable" | "rollout") {
-                return Err("隔离环境禁止外部操作。".into());
+            self.load_recovery()?;
+            let _ = self.worker("watch", json!([1, self.store.home, false]));
+            if cfg!(windows) {
+                let _ = self.worker("watch", json!([2, self.store.home.join("sessions"), true]));
             }
-            let tx = self.tx.clone();
-            let app = self.app.clone();
-            let home = self.profile.home.clone();
-            let op = op.to_owned();
-            thread::spawn(move || {
-                let res = (|| match op.as_str() {
-                    "http" => services::http(&a),
-                    "portable" => crypto::portable(a[0] == true, &a[1], string(&a[2])?),
-                    "run" | "powershell" => services::run(&op, &a),
-                    "rollout" => data::rollout(std::path::Path::new(string(&a[0])?)),
-                    _ => desktop::background(
-                        app.as_ref().ok_or("窗口不可用")?,
-                        &op,
-                        &a,
-                        &home,
-                        &root,
-                    ),
-                })();
-                let _ = tx.send(Event::Deliver(
-                    json!({"kind":"result","id":id,"data":response(res)}),
-                ));
-            });
-            return Ok(V::Null);
+        }
+        self.menu()?;
+        Ok(json!({"settings":self.settings()}))
+    }
+    fn command(&mut self, op: &str, a: V) -> Result<V> {
+        let id = text(&a[0]);
+        if op == "start" {
+            return self.start();
+        }
+        if self.store.profile.verify {
+            return Err("只读核验禁止其他操作。".into());
         }
         match op {
-            "environment" => Ok(self.profile.environment()),
-            "reply" => {
-                if let Some(sender) = self.waiting.remove(&number(&a[0])?) {
-                    let result = match a[1]["error"].as_str() {
-                        Some(e) => Err(e.to_owned()),
-                        None => Ok(a[1]["value"].clone()),
-                    };
-                    let _ = sender.send(result);
+            "shutdown" => {
+                self.flush()?;
+                if self.login.busy() {
+                    self.end_login("cancelled", "已取消登录。")
                 }
-                Ok(V::Null)
+                return Ok(V::Null);
             }
-            "backup" => {
-                if !self.profile.verify {
-                    data::backup(&root)?
+            "state:get" => return Ok(self.state(a[0] == true)),
+            "dashboard:all-accounts" => return Ok(self.dashboard()),
+            "quota:get" => return self.quota(a[0]["force"] == true),
+            "quota:refresh-stale" => return self.stale(),
+            "account:check-quota" => return self.check(id, true),
+            "refreshMenu" => {
+                self.menu()?;
+                return Ok(V::Null);
+            }
+            "account:login-start" => return self.begin_login(id, None),
+            "account:login-open" => return self.reopen(),
+            "account:login-cancel" => {
+                self.end_login("cancelled", "已取消登录。");
+                return Ok(self.login.status.clone());
+            }
+            "account:select-portable" => return self.select_files(),
+            "account:cancel-portable" => {
+                if self.selection.as_ref().is_some_and(|s| s.id == id) {
+                    self.selection = None
                 }
-                Ok(V::Null)
+                return Ok(V::Null);
             }
-            "seal" | "unseal" => {
-                if self.profile.vault.is_none() {
-                    if isolated && cfg!(target_os = "macos") {
-                        return Err("缺少测试密钥。".into());
+            "account:export-portable" => return self.export(id, a[1] == "all"),
+            "account:import-portable" => {
+                self.flush()?;
+                return self.import_files(id, text(&a[1]));
+            }
+            "account:import-current" => {
+                self.flush()?;
+                self.store.sync(Some(id))?;
+            }
+            "account:switch" | "account:delete" | "account:reauth" | "codex:restart" => {
+                self.flush()?;
+                self.invalidate()?;
+                match op {
+                    "account:switch" => {
+                        if !self.switch(id, a[1]["restartCodex"] == true, false)? {
+                            return Ok(json!({"canceled":true}));
+                        }
+                        return Ok(self.state(false));
                     }
-                    let existing = op == "unseal"
-                        || root.join("switch.pending").try_exists()?
-                        || has_blobs(&root.join("accounts"))?
-                        || has_blobs(&root.join("backups"))?
-                        || has_blobs(&root.join("before-tauri-v1/accounts"))?;
-                    self.profile.vault = Some(Vault::open(existing)?);
-                }
-                let vault = self.profile.vault.as_ref().unwrap();
-                let text = string(&a[0])?;
-                Ok(json!(if op == "seal" {
-                    vault.protect(text)?
-                } else {
-                    vault.unprotect(text)?
-                }))
-            }
-            "rpcStart" | "rpcWrite" | "rpcEnd" | "rpcStop" | "terminateDesktop" | "pipeStart"
-            | "pipeWrite" | "pipeClose" | "watch" | "unwatch" => {
-                if isolated && !matches!(op, "watch" | "unwatch") {
-                    return Err("隔离环境禁止客户端操作。".into());
-                }
-                self.workers
-                    .call(op, &a, &self.tx, &root, &self.profile.home)
-            }
-            "tray" | "visible" | "autostart" | "emit" | "show" | "destroy" | "countdown" => {
-                if isolated && op == "autostart" {
-                    return Ok(json!({"openAtLogin":false}));
-                }
-                match &self.app {
-                    Some(app) => desktop::foreground(app, op, &a),
-                    None => Ok(V::Null),
+                    "codex:restart" => {
+                        self.stop_client(false)?;
+                        return self.start_client();
+                    }
+                    _ => self.remove_or_reauth(id, op == "account:reauth")?,
                 }
             }
-            _ => self.data.call(op, &a),
+            "account:update" => {
+                let i = self.store.pos(id)?;
+                let name = text(&a[1]["displayName"]).trim();
+                if !name.is_empty() {
+                    self.store.edit(|idx| {
+                        idx["accounts"][i]["displayName"] = json!(name);
+                        idx["accounts"][i]["updatedAt"] = now();
+                        Ok(())
+                    })?
+                }
+            }
+            "account:reorder" => self.reorder(&a[0])?,
+            "settings:update" => self.update_settings(a[0].clone())?,
+            "bounds" => {
+                self.update_settings(a[0].clone())?;
+                self.menu()?;
+                return Ok(V::Null);
+            }
+            "recovery-countdown:ready" => return self.ready_countdown(),
+            "recovery-countdown:cancel" | "countdownClosed" => return self.cancel_countdown(),
+            _ => return Err("操作不可用。".into()),
         }
+        self.changed();
+        Ok(self.state(false))
+    }
+    fn stream(&mut self, msg: V) {
+        let id = msg["id"].as_u64().unwrap_or(0);
+        if id == 1 || id == 2 {
+            let name = text(&msg["data"]);
+            if name == "auth.json" {
+                self.schedule.sync = ms() + 450
+            }
+            if id == 2 || name.starts_with("logs_") {
+                self.schedule.logs = ms() + 1000;
+            }
+        } else if self.login.busy() && self.login.id == id && msg["event"] == "line" {
+            if let Err(e) = self.login_line(text(&msg["data"])) {
+                self.end_login("error", &e.message)
+            }
+        }
+    }
+    pub fn update(&mut self, automatic: bool, reply: Option<Answer>) {
+        if self.update_pending || self.store.profile.isolated || self.store.profile.verify {
+            answer(reply, Ok(json!({"ok":false,"busy":true})));
+            return;
+        }
+        self.update_pending = true;
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(Event::Update(updates::check(), automatic, reply));
+        });
+    }
+    fn present_update(&self, res: Result<V>, auto: bool) -> Result<V> {
+        let ok = res.is_ok();
+        let data = res.unwrap_or_else(|_| json!({"ok":false}));
+        let newer = data["comparison"] == 1;
+        if auto
+            && (!newer
+                || !["main", "widget"]
+                    .iter()
+                    .any(|label| self.ui("visible", json!([label])).is_ok_and(|v| v == true)))
+        {
+            return Ok(data);
+        }
+        let msg = if newer {
+            format!(
+                "{} v{}",
+                self.tr("发现新版本", "New version"),
+                text(&data["latestVersion"])
+            )
+        } else if ok {
+            self.tr("已是最新版本", "Up to date").into()
+        } else {
+            self.tr("暂时无法检查更新", "Update check failed").into()
+        };
+        let buttons = if newer {
+            json!([
+                self.tr("下载更新", "Download"),
+                self.tr("更新说明", "Release notes"),
+                self.tr("稍后", "Later")
+            ])
+        } else {
+            json!([self.tr("知道了", "OK")])
+        };
+        let response=self.dialog("message",json!([{"title":"CodexAuth Switch","language":self.store.setting("language"),"message":msg,"detail":format!("v{}",crate::state::VERSION),"buttons":buttons,"cancelId":if newer{2}else{0},"defaultId":if auto{2}else{0},"primaryId":0}]))?;
+        if newer && matches!(response["response"].as_u64(), Some(0 | 1)) {
+            self.dialog(
+                "open",
+                json!([data[if response["response"] == 0 {
+                    "url"
+                } else {
+                    "release"
+                }]]),
+            )?;
+        }
+        Ok(data)
     }
 }
-fn has_blobs(dir: &std::path::Path) -> Result<bool> {
-    if !dir.try_exists()? {
-        return Ok(false);
+fn answer(tx: Option<Answer>, result: Result<V>) {
+    if let Some(tx) = tx {
+        let _ = tx.send(result.map_err(|e: Fail| e.message));
     }
-    for entry in fs::read_dir(dir)? {
-        if entry?
-            .path()
-            .extension()
-            .is_some_and(|s| s == "keychain" || s == "dpapi")
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 fn run(
     app: Option<AppHandle>,
     profile: Profile,
     tx: Sender,
     rx: mpsc::Receiver<Event>,
+    signal: Arc<AtomicU64>,
 ) -> Result<()> {
-    let rt = Runtime::new().map_err(|_| "初始化失败。")?;
-    rt.set_max_stack_size(5 * 1024 * 1024);
-    rt.set_memory_limit(512 * 1024 * 1024);
-    let ctx = Context::full(&rt).map_err(|_| "初始化失败。")?;
-    let state = Rc::new(RefCell::new(Host {
-        app,
-        profile,
-        tx,
-        waiting: HashMap::new(),
-        data: Data::default(),
-        workers: Workers::default(),
-    }));
-    let host = state.clone();
-    ctx.with(|ctx| -> rquickjs::Result<()> {
-        ctx.globals().set(
-            "__host",
-            Function::new(ctx.clone(), move |op: String, raw: String, id: u64| {
-                let result = serde_json::from_str(&raw)
-                    .map_err(Fail::from)
-                    .and_then(|args| host.borrow_mut().call(&op, args, id));
-                response(result).to_string()
-            })?,
-        )?;
-        ctx.eval::<(), _>(include_str!(concat!(env!("OUT_DIR"), "/policy.js")))
-            .catch(&ctx)
-            .map_err(|e| {
-                #[cfg(debug_assertions)]
-                eprintln!("policy init: {e}");
-                let _ = e;
-                rquickjs::Error::Exception
-            })
-    })
-    .map_err(|_| "初始化失败。")?;
-    let mut serial = 0;
-    let mut delay = 1;
+    let mut core = Core::new(app, profile, tx, signal);
+    let mut active = false;
+    let mut last = ms();
     loop {
-        let now = Instant::now();
-        let event = rx.recv_timeout(Duration::from_millis(delay));
-        let msg = match event {
+        match rx.recv_timeout(Duration::from_millis(if active { 500 } else { 60000 })) {
             Ok(Event::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Ok(Event::ChildEnded(id)) => {
-                state.borrow_mut().workers.reap(id);
-                Some(json!({"kind":"stream","id":id,"event":"exit"}))
-            }
-            Ok(Event::Call(op, args, reply)) => {
-                serial += 1;
-                if let Some(reply) = reply {
-                    state.borrow_mut().waiting.insert(serial, reply);
+            Ok(Event::Call(op, a, reply)) => {
+                if op == "updates:check" && active {
+                    core.update(false, reply)
+                } else {
+                    let result = if !active && op != "start" && op != "shutdown" {
+                        Err("应用尚未就绪。".into())
+                    } else {
+                        core.command(&op, a)
+                    };
+                    if op == "start" {
+                        active = result.is_ok() && !core.store.profile.verify
+                    }
+                    if op == "shutdown" && result.is_ok() {
+                        active = false
+                    }
+                    answer(reply, result)
                 }
-                Some(json!({"kind":"call","op":op,"args":args,"id":serial}))
             }
-            Ok(Event::Deliver(v)) => Some(v),
-            Err(_) => None,
-        };
-        ctx.with(|ctx| -> rquickjs::Result<()> {
-            let receive: Function = ctx.globals().get("receive")?;
-            if let Some(raw) = msg {
-                receive.call::<_, ()>((raw.to_string(),))?
+            Ok(Event::Update(result, auto, reply)) => {
+                core.update_pending = false;
+                answer(reply, core.present_update(result, auto))
             }
-            if now.elapsed() > Duration::from_millis(delay + 10000) {
-                receive.call::<_, ()>((r#"{"kind":"call","op":"wake","args":[],"id":0}"#,))?;
+            Ok(Event::Deliver(msg)) => core.stream(msg),
+            Ok(Event::ChildEnded(id)) => {
+                core.workers.reap(id);
+                if core.login.id == id && core.login.busy() {
+                    core.end_login("error", "登录程序已关闭，请重试。")
+                }
             }
-            ctx.globals()
-                .get::<_, Function>("tick")?
-                .call::<_, ()>(())?;
-            Ok(())
-        })
-        .map_err(|_| "后台事件异常。")?;
-        while rt.is_job_pending() {
-            rt.execute_pending_job().map_err(|_| "后台操作失败。")?;
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        delay = ctx
-            .with(|ctx| {
-                ctx.globals()
-                    .get::<_, Function>("delay")?
-                    .call::<_, u64>(())
-            })
-            .map_err(|_| "定时器异常。")?;
+        if active && !core.store.profile.isolated && ms() - last >= 450 {
+            let elapsed = ms() - last;
+            last = ms();
+            core.tick(elapsed)
+        }
     }
     Ok(())
 }

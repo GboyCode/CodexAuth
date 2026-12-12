@@ -1,6 +1,6 @@
 {
   "name": "codexauth-switch",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Local Windows and macOS account switcher for Codex App.",
   "author": "GboyCode",
@@ -81,10 +81,8 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.0",
-    "buffer": "^6.0.3",
     "electron": "^39.8.10",
-    "electron-builder": "^26.8.1",
-    "esbuild": "^0.28.2"
+    "electron-builder": "^26.8.1"
   },
   "build": {
     "appId": "local.codexauth.switch",

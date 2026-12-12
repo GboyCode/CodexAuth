@@ -1,0 +1,683 @@
+use crate::{
+    auth::*,
+    engine::Core,
+    jobs::{self, BUSY},
+    quota,
+    store::{atomic, read},
+    Result,
+};
+use serde_json::{json, Value as V};
+use std::{
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
+const PATH: &str = "auto-recovery.json";
+const UNKNOWN: &str = "未能确认账号或任务状态，已暂缓自动切换。";
+const MANUAL: &str = "未能确认恢复结果，请在 Codex 检查任务。不会重复发送。";
+struct Candidate {
+    id: String,
+    fingerprint: String,
+    credit: V,
+}
+struct Warning {
+    source: String,
+    target: Candidate,
+    batch: V,
+    details: V,
+    deadline: Option<Instant>,
+    last: i64,
+}
+#[derive(Default)]
+pub struct Recovery {
+    pub journal: V,
+    status: V,
+    warning: Option<Warning>,
+    generation: u64,
+    retry: i64,
+}
+impl Recovery {
+    pub fn counting(&self) -> bool {
+        self.warning.is_some()
+    }
+    pub fn status(&self, enabled: bool) -> V {
+        if !enabled {
+            json!({"state":"disabled","message":"自动切换已关闭。"})
+        } else if self.status.is_null() {
+            json!({"state":"watching","message":"正在监听额度耗尽的任务。"})
+        } else {
+            self.status.clone()
+        }
+    }
+}
+fn windows(q: &V) -> impl Iterator<Item = &V> {
+    std::iter::once(q)
+        .chain(q["additional"].as_array().into_iter().flatten())
+        .flat_map(|b| [&b["session"], &b["weekly"]])
+        .filter(|w| w.is_object())
+}
+fn tier(row: &V) -> u8 {
+    let q = &row["quotaSnapshot"];
+    let mut p = plan(&row["identity"]);
+    if p.is_empty() {
+        p = plan(q)
+    }
+    match p.as_str() {
+        "plus" => 0,
+        "business" if q["session"]["windowMinutes"].as_f64() == Some(300.) => 1,
+        "business"
+            if q.get("session") == Some(&V::Null)
+                && q["weekly"]["windowMinutes"].as_f64().unwrap_or(0.) >= 10080. =>
+        {
+            2
+        }
+        "business" => 3,
+        _ => 4,
+    }
+}
+fn retry_at(q: &V) -> i64 {
+    let depleted = windows(q).any(|w| w["usedPercent"].as_f64().unwrap_or(0.) >= 98.);
+    windows(q)
+        .filter(|w| !depleted || w["usedPercent"].as_f64().unwrap_or(0.) >= 98.)
+        .filter_map(|w| w["resetsAt"].as_f64())
+        .map(|t| (t * 1000.) as i64)
+        .filter(|t| *t > ms())
+        .max()
+        .unwrap_or(ms() + 1800000)
+}
+fn excluded(row: &V, record: &V) -> bool {
+    let q = &row["quotaSnapshot"];
+    let confirmed = record["confirmedAt"].as_i64().unwrap_or(0);
+    if confirmed > 0 && time(&q["checkedAt"]) > confirmed && quota::available(q) == Some(true) {
+        return false;
+    }
+    record
+        .as_i64()
+        .or_else(|| record["retryAt"].as_i64())
+        .unwrap_or(confirmed.saturating_add(1800000))
+        > ms()
+}
+fn remember(j: &mut V, batch: &V) -> Result<()> {
+    let ids = j["handled"].as_array_mut().ok_or(UNKNOWN)?;
+    for job in batch.as_array().ok_or(UNKNOWN)? {
+        let id = json!(jobs::id(job));
+        if !ids.contains(&id) {
+            ids.push(id)
+        }
+    }
+    ids.drain(..ids.len().saturating_sub(1000));
+    Ok(())
+}
+fn parse(s: Option<String>) -> Result<V> {
+    let Some(s) = s else {
+        return Ok(json!({"version":2,"handled":[],"excluded":{},"pending":null}));
+    };
+    let mut v: V = serde_json::from_str(&s)?;
+    if !matches!(v["version"].as_i64(), Some(1 | 2))
+        || !v["handled"]
+            .as_array()
+            .is_some_and(|a| a.iter().all(V::is_string))
+        || !v["excluded"].is_object()
+    {
+        return Err(UNKNOWN.into());
+    }
+    let p = &v["pending"];
+    if !p.is_null()
+        && (!p.is_object()
+            || !p["jobs"].as_array().is_some_and(|a| {
+                !a.is_empty()
+                    && a.iter()
+                        .all(|j| j["threadId"].is_string() && j["turnId"].is_string())
+            }))
+    {
+        return Err(UNKNOWN.into());
+    }
+    v["version"] = json!(2);
+    Ok(v)
+}
+impl Core {
+    fn status(&mut self, state: &str, message: &str) {
+        if self.recovery.status["state"] != state || self.recovery.status["message"] != message {
+            self.recovery.status = json!({"state":state,"message":message,"updatedAt":now()});
+            let _ = self.ui("emit", json!(["*","state:changed",{"scope":"recovery"}]));
+        }
+    }
+    pub fn load_recovery(&mut self) -> Result<()> {
+        match read(&self.store.root.join(PATH)).and_then(parse) {
+            Ok(j) => {
+                self.recovery.journal = j;
+                self.recovery.generation = self.signal.load(Ordering::SeqCst);
+                if self.store.setting("autoSwitchOnLimit") != true {
+                    self.invalidate()?
+                }
+            }
+            Err(_) => self.status("attention", "自动恢复记录损坏，已暂停自动切换。"),
+        }
+        Ok(())
+    }
+    fn persist(&self) -> Result<()> {
+        self.store.writable()?;
+        atomic(
+            &self.store.root.join(PATH),
+            &self.recovery.journal.to_string(),
+        )
+    }
+    pub fn invalidate(&mut self) -> Result<()> {
+        if self.recovery.warning.take().is_some() {
+            let _ = self.ui("destroy", json!([]));
+        }
+        self.recovery.retry = 0;
+        if !self.recovery.journal["pending"].is_null() {
+            self.recovery.journal["pending"] = V::Null;
+            self.persist()?
+        }
+        if !self.recovery.journal.is_null() {
+            self.recovery.status = V::Null
+        }
+        Ok(())
+    }
+    pub fn ready_countdown(&mut self) -> Result<V> {
+        let Some(w) = &mut self.recovery.warning else {
+            return Ok(V::Null);
+        };
+        let show = w.deadline.is_none();
+        if show {
+            w.deadline = Some(
+                Instant::now() + Duration::from_secs(w.details["seconds"].as_u64().unwrap_or(30)),
+            );
+            w.last = ms()
+        }
+        let details = w.details.clone();
+        if show {
+            self.ui("show", json!([]))?;
+        }
+        Ok(details)
+    }
+    pub fn cancel_countdown(&mut self) -> Result<V> {
+        let Some(w) = self.recovery.warning.take() else {
+            return Ok(json!(false));
+        };
+        let _ = self.ui("destroy", json!([]));
+        remember(&mut self.recovery.journal, &w.batch)?;
+        self.persist()?;
+        self.status("watching", "已取消本次自动切换。");
+        Ok(json!(true))
+    }
+    pub fn assert_active(&self, id: &str) -> Result<()> {
+        self.store.writable()?;
+        if self.store.profile.isolated
+            || self.store.setting("autoSwitchOnLimit") != true
+            || self.signal.load(Ordering::SeqCst) != self.recovery.generation
+            || self.store.index["activeAccountId"] != id
+            || self.store.current()?.key()
+                != key(&self.store.rows()[self.store.pos(id)?]["identity"])
+        {
+            return Err(UNKNOWN.into());
+        }
+        Ok(())
+    }
+    fn cutoff(&self) -> Result<i64> {
+        let i = self.store.pos(text(&self.store.index["activeAccountId"]))?;
+        let enabled = self
+            .store
+            .setting("autoSwitchEnabledAt")
+            .as_i64()
+            .filter(|s| *s > 0)
+            .ok_or(UNKNOWN)?;
+        Ok(enabled.max(time(&self.store.rows()[i]["lastSwitchedAt"])))
+    }
+    pub fn validate_batch(&self, batch: &V, strict: bool) -> Result<()> {
+        let fresh = self.scan_jobs(self.cutoff()?, strict)?;
+        // An active goal between turns may appear as an idle thread.
+        if strict
+            && jobs::goals(&self.store.home)?
+                .values()
+                .any(|g| g["status"] == "active" && !fresh.iter().any(|j| j["goal"] == *g))
+        {
+            return Err(BUSY.into());
+        }
+        if !batch
+            .as_array()
+            .is_some_and(|a| !a.is_empty() && a.iter().all(|j| fresh.contains(j)))
+        {
+            return Err(BUSY.into());
+        }
+        Ok(())
+    }
+    fn confirm_source(&mut self, id: &str, batch: &V, spend: bool) -> Result<()> {
+        self.assert_active(id)?;
+        let jobs = batch.as_array().ok_or(BUSY)?;
+        if jobs.iter().any(|j| j["authRevoked"] == true) {
+            let i = self.store.pos(id)?;
+            if self.store.rows()[i]["needsReauth"] != true {
+                let _ = self.online(id, false, false);
+            }
+            if self.store.rows()[i]["needsReauth"] == true || cfg!(windows) && !spend {
+                return Ok(());
+            }
+            return Err(UNKNOWN.into());
+        }
+        let q = match self.online(id, false, false) {
+            Ok(q) => q,
+            Err(_) if cfg!(windows) && !spend => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let exhausted = q["allowed"] == false
+            || q["limitReached"] == true
+            || windows(&q).any(|w| {
+                w["usedPercent"].as_f64() == Some(100.)
+                    && w["resetsAt"].as_f64().unwrap_or(0.) * 1000. > ms() as f64
+            });
+        if quota::available(&q) != Some(false)
+            || jobs.iter().any(|j| j["switchOnly"] == true) && !exhausted
+        {
+            return Err(UNKNOWN.into());
+        }
+        Ok(())
+    }
+    fn candidate(&mut self, source: &str) -> Result<Candidate> {
+        let mut rows = vec![];
+        for row in self.store.rows() {
+            let id = text(&row["id"]);
+            if id == source
+                || row["needsReauth"] == true
+                || excluded(row, &self.recovery.journal["excluded"][id])
+            {
+                continue;
+            }
+            let q = &row["quotaSnapshot"];
+            let depleted = windows(q).any(|w| {
+                w["usedPercent"].as_f64().is_some_and(|p| p >= 98.)
+                    && w["resetsAt"]
+                        .as_f64()
+                        .is_none_or(|t| t <= 0. || t * 1000. > ms() as f64)
+            });
+            if depleted && !(cfg!(windows) && self.store.setting("autoResetOnWeeklyLimit") == true)
+            {
+                continue;
+            }
+            let next = windows(q)
+                .filter_map(|w| w["resetsAt"].as_f64().map(|v| v as i64))
+                .filter(|s| *s > ms() / 1000)
+                .min()
+                .unwrap_or(i64::MAX);
+            let used = windows(q)
+                .filter_map(|w| w["usedPercent"].as_f64().map(|v| (v * 100.) as i64))
+                .max()
+                .unwrap_or(10001);
+            rows.push((tier(row), next, used, id.to_owned()))
+        }
+        rows.sort();
+        let mut credits = vec![];
+        let unresolved = self.store.rows().iter().any(|r| {
+            !r["autoResetAttempt"].is_null()
+                && !matches!(
+                    text(&r["autoResetAttempt"]["status"]),
+                    "verified" | "not-sent"
+                )
+        });
+        for (priority, _, _, id) in rows {
+            self.assert_active(source)?;
+            let Ok(q) = self.online(&id, false, false) else {
+                continue;
+            };
+            let fingerprint = text(&q["authFingerprint"]).to_owned();
+            if quota::available(&q) == Some(true) {
+                return Ok(Candidate {
+                    id,
+                    fingerprint,
+                    credit: V::Null,
+                });
+            }
+            if unresolved {
+                continue;
+            }
+            if let Ok(card) = self.card(&id, &q) {
+                credits.push((priority, card["expires"].as_i64(), id, fingerprint, card))
+            }
+        }
+        let (_, _, id, fingerprint, credit) = credits
+            .into_iter()
+            .min_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)))
+            .ok_or("暂无已确认可用的备用账号。")?;
+        Ok(Candidate {
+            id,
+            fingerprint,
+            credit,
+        })
+    }
+    fn watch(&mut self) -> Result<()> {
+        self.recovery.generation = self.signal.load(Ordering::SeqCst);
+        let source = text(&self.store.index["activeAccountId"]).to_string();
+        if source.is_empty() {
+            return Ok(());
+        }
+        let mut list = self.scan_jobs(self.cutoff()?, false)?;
+        list.retain(|j| {
+            !self.recovery.journal["handled"]
+                .as_array()
+                .is_some_and(|items| items.contains(&json!(jobs::id(j))))
+        });
+        if list.is_empty() {
+            if self.recovery.status["state"] == "waiting" {
+                self.status("watching", "正在监听额度耗尽的任务。")
+            }
+            return Ok(());
+        }
+        if list.iter().any(|j| j["switchOnly"] != true) {
+            list.retain(|j| j["switchOnly"] != true)
+        } else {
+            list.truncate(1)
+        }
+        let revoked = list.iter().any(|j| j["authRevoked"] == true);
+        let batch = V::Array(list);
+        self.confirm_source(&source, &batch, false)?;
+        let target = self.candidate(&source)?;
+        self.assert_active(&source)?;
+        self.validate_batch(&batch, true)?;
+        let seconds = self
+            .store
+            .setting("autoSwitchCountdownSeconds")
+            .as_u64()
+            .filter(|n| (1..=300).contains(n))
+            .unwrap_or(30);
+        let details = json!({"targetLabel":self.store.rows()[self.store.pos(&target.id)?]["displayName"],"taskCount":batch.as_array().map_or(0,|a|a.iter().filter(|j|j["switchOnly"]!=true).count()),"usesReset":!target.credit.is_null(),"authRevoked":revoked,"seconds":seconds});
+        self.ui("countdown", json!([]))?;
+        self.recovery.warning = Some(Warning {
+            source,
+            target,
+            batch,
+            details,
+            deadline: None,
+            last: ms(),
+        });
+        self.status("countdown", "即将切换账号，可在倒计时窗口取消。");
+        Ok(())
+    }
+    fn countdown(&mut self) -> Result<()> {
+        let w = self.recovery.warning.as_mut().ok_or(UNKNOWN)?;
+        let gap = ms() - w.last;
+        let Some(deadline) = w.deadline else {
+            if gap > 10000 {
+                self.cancel_countdown()?;
+            }
+            return Ok(());
+        };
+        if !(0..=5000).contains(&gap) {
+            self.cancel_countdown()?;
+            return Ok(());
+        }
+        w.last = ms();
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .as_secs_f64()
+            .ceil() as u64;
+        w.details["seconds"] = json!(left);
+        let details = w.details.clone();
+        if self.ui("visible", json!(["countdown"]))? != true {
+            self.cancel_countdown()?;
+            return Ok(());
+        }
+        if left > 0 {
+            self.ui(
+                "emit",
+                json!(["countdown", "recovery-countdown:changed", details]),
+            )?;
+            return Ok(());
+        }
+        let Warning {
+            source,
+            target,
+            batch,
+            ..
+        } = self.recovery.warning.take().ok_or(UNKNOWN)?;
+        self.ui("destroy", json!([]))?;
+        self.confirm_source(&source, &batch, !target.credit.is_null())?;
+        self.validate_batch(&batch, true)?;
+        let id = &target.id;
+        let mut q = self.online(id, false, false)?;
+        if q["authFingerprint"] != target.fingerprint {
+            return Err(UNKNOWN.into());
+        }
+        if quota::available(&q) != Some(true) && !target.credit.is_null() {
+            self.redeem(id, &q, &target.credit, &source, &batch)?;
+            q = self.online(id, false, false)?;
+        }
+        if quota::available(&q) != Some(true)
+            || q["authFingerprint"] != target.fingerprint
+            || hash(&self.store.saved(id)?.raw) != target.fingerprint
+        {
+            return Err(UNKNOWN.into());
+        }
+        self.assert_active(&source)?;
+        self.validate_batch(&batch, true)?;
+        let retry = retry_at(&self.store.rows()[self.store.pos(&source)?]["quotaSnapshot"]);
+        let j = &mut self.recovery.journal;
+        j["pending"] = json!({"stage":"switching","enabledAt":self.store.setting("autoSwitchEnabledAt"),"sourceId":source,"targetId":id,"createdAt":ms(),"jobs":batch});
+        remember(j, &batch)?;
+        j["excluded"][&source] = json!({"confirmedAt":ms(),"retryAt":retry});
+        self.persist()?;
+        self.switch(id, true, true)?;
+        self.recovery.journal["pending"]["stage"] = json!("switched");
+        self.persist()?;
+        self.status("resuming", "已切换账号，正在核对原任务。");
+        Ok(())
+    }
+    fn resume(&mut self) -> Result<()> {
+        let p = self.recovery.journal["pending"].clone();
+        let id = text(&p["targetId"]);
+        if p["stage"] != "switched"
+            || p["enabledAt"] != *self.store.setting("autoSwitchEnabledAt")
+            || self.store.index["activeAccountId"] != id
+            || !(0..=120000).contains(&ms().saturating_sub(p["createdAt"].as_i64().unwrap_or(0)))
+        {
+            self.invalidate()?;
+            self.status("attention", MANUAL);
+            return Ok(());
+        }
+        self.assert_active(id)?;
+        let list = p["jobs"].as_array().ok_or(UNKNOWN)?;
+        let Some(i) = list
+            .iter()
+            .position(|j| !matches!(text(&j["phase"]), "done" | "skipped" | "uncertain"))
+        else {
+            self.invalidate()?;
+            if list.iter().any(|j| j["phase"] != "done") {
+                self.status("attention", MANUAL)
+            } else {
+                self.status("resumed", "已切换账号并确认恢复任务。")
+            }
+            return Ok(());
+        };
+        let j = &list[i];
+        let thread = text(&j["threadId"]);
+        let phase = text(&j["phase"]);
+        let turn = self.read_turn(thread)?;
+        let sent = matches!(phase, "sent" | "sending");
+        let mut navigate = false;
+        let next = if turn["id"] != j["turnId"] {
+            if !sent {
+                "skipped"
+            } else if self.confirmed(j, &turn)?
+                && same_goal(&j["goal"], jobs::goals(&self.store.home)?.get(thread))
+            {
+                navigate = p["navigationAttempted"] != true;
+                "done"
+            } else {
+                "uncertain"
+            }
+        } else if sent {
+            if ms().saturating_sub(j["sentAt"].as_i64().unwrap_or(0)) < 60000 {
+                return Ok(());
+            }
+            "uncertain"
+        } else if phase != "waiting" {
+            "uncertain"
+        } else {
+            if quota::available(&self.online(id, false, false)?) != Some(true) {
+                return Err(UNKNOWN.into());
+            }
+            self.assert_active(id)?;
+            if j["switchOnly"] == true {
+                navigate = true;
+                "done"
+            } else {
+                let goal = jobs::goals(&self.store.home)?;
+                let fresh = jobs::from_turn(
+                    thread,
+                    &self.read_turn(thread)?,
+                    goal.get(thread).unwrap_or(&V::Null),
+                    false,
+                    p["enabledAt"].as_i64().ok_or(UNKNOWN)?,
+                );
+                if fresh.as_ref() != Some(j) {
+                    "skipped"
+                } else {
+                    // After this commit, only an acknowledgement can advance the job.
+                    let record = &mut self.recovery.journal["pending"]["jobs"][i];
+                    record["phase"] = json!("sending");
+                    record["sentAt"] = json!(ms());
+                    self.persist()?;
+                    if j["goal"]["status"] == "usageLimited" {
+                        self.resume_goal(&j["goal"], id)?
+                    }
+                    self.send_job(j, id)?;
+                    "sent"
+                }
+            }
+        };
+        let record = &mut self.recovery.journal["pending"];
+        record["jobs"][i]["phase"] = json!(next);
+        if navigate {
+            record["navigationAttempted"] = json!(true)
+        }
+        self.persist()?;
+        if navigate {
+            self.assert_active(id)?;
+            let _ = self.navigate(thread, false);
+        }
+        Ok(())
+    }
+    pub fn recover_tick(&mut self) {
+        if self.recovery.journal.is_null() || ms() < self.recovery.retry {
+            return;
+        }
+        let pending = !self.recovery.journal["pending"].is_null();
+        let result = if pending {
+            self.resume()
+        } else if self.recovery.counting() {
+            self.countdown()
+        } else {
+            self.watch()
+        };
+        if let Err(e) = result {
+            if self.recovery.warning.is_some() {
+                let _ = self.cancel_countdown();
+            }
+            self.recovery.retry = ms()
+                + if pending {
+                    5000
+                } else if e.message == BUSY {
+                    10000
+                } else {
+                    60000
+                };
+            self.status("waiting", if e.message == BUSY { BUSY } else { UNKNOWN })
+        }
+    }
+}
+fn same_goal(g: &V, other: Option<&V>) -> bool {
+    g.is_null()
+        || other.is_some_and(|v| {
+            matches!(text(&v["status"]), "active" | "complete")
+                && ["goalId", "objectiveHash", "createdAt", "tokenBudget"]
+                    .iter()
+                    .all(|k| g[*k] == v[*k])
+        })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn journal_rejects_malformed_and_deduplicates() {
+        assert!(parse(Some(r#"{"version":1,"handled":{},"excluded":{}}"#.into())).is_err());
+        let mut j = parse(None).unwrap();
+        let batch = json!([{"threadId":"t","turnId":"v"}]);
+        remember(&mut j, &batch).unwrap();
+        remember(&mut j, &batch).unwrap();
+        assert_eq!(j["handled"], json!(["t:v"]));
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod replay {
+    use super::*;
+    use crate::engine::Profile;
+    use rusqlite::Connection;
+    use std::{fs, sync::mpsc};
+
+    #[test]
+    fn interrupted_switch_and_unacknowledged_send_are_never_replayed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        fs::create_dir(&home).unwrap();
+        let profile = Profile {
+            home: home.clone(),
+            app_data: tmp.path().to_owned(),
+            isolated: false,
+            verify: false,
+            vault: None,
+        };
+        let mut core = Core::new(None, profile, mpsc::channel().0, Default::default());
+        fs::create_dir(&core.store.root).unwrap();
+        let auth = crate::tests::auth("test");
+        let live = Auth::parse(auth.clone()).unwrap();
+        fs::write(home.join("auth.json"), &auth).unwrap();
+        let enabled = ms() - 120000;
+        core.store.index = json!({"accounts":[{"id":"dest","identity":live.identity}],"activeAccountId":"dest","settings":{"autoSwitchOnLimit":true,"autoSwitchEnabledAt":enabled}});
+        let pending = json!({"stage":"switching","targetId":"dest","enabledAt":enabled,"createdAt":ms(),"jobs":[{"threadId":"t","turnId":"turn","phase":"sending","sentAt":ms()-61000}]});
+        core.recovery.journal =
+            json!({"version":2,"handled":["t:turn"],"pending":pending,"excluded":{}});
+        core.persist().unwrap();
+        core.resume().unwrap();
+        assert!(core.recovery.journal["pending"].is_null());
+        assert_eq!(core.recovery.status["state"], "attention");
+        for (name,sql) in [
+            ("state","CREATE TABLE threads(id,archived,source,originator,history_mode,rollout_path); INSERT INTO threads VALUES('t',0,'vscode','Codex Desktop','paginated','test');"),
+            ("thread_history","CREATE TABLE thread_turns(thread_id,turn_id,status,completed_at,error_json,rollout_byte_offset,rollout_end_byte_offset,rollout_ordinal); INSERT INTO thread_turns VALUES('t','turn','failed',1,NULL,0,0,0);"),
+            ("queue","CREATE TABLE queued_items(id);"),
+        ]{Connection::open(home.join(format!("{name}_1.sqlite"))).unwrap().execute_batch(sql).unwrap();}
+        core.recovery.journal["pending"] = pending;
+        core.recovery.journal["pending"]["stage"] = json!("switched");
+        core.persist().unwrap();
+        core.recovery = Recovery::default();
+        core.load_recovery().unwrap();
+        core.resume().unwrap();
+        assert_eq!(
+            core.recovery.journal["pending"]["jobs"][0]["phase"],
+            "uncertain"
+        );
+        core.resume().unwrap();
+        assert_eq!(core.recovery.status["state"], "attention");
+        assert_eq!(fs::read_to_string(home.join("auth.json")).unwrap(), auth);
+        core.recovery.warning = Some(Warning {
+            source: "dest".into(),
+            target: Candidate {
+                id: "alt".into(),
+                fingerprint: "synthetic".into(),
+                credit: V::Null,
+            },
+            batch: json!([{"threadId":"t","turnId":"second"}]),
+            details: json!({"seconds":10}),
+            deadline: None,
+            last: ms(),
+        });
+        assert_eq!(core.ready_countdown().unwrap()["seconds"], 10);
+        assert_eq!(core.cancel_countdown().unwrap(), true);
+        assert_eq!(core.cancel_countdown().unwrap(), false);
+        core.load_recovery().unwrap();
+        assert_eq!(
+            core.recovery.journal["handled"],
+            json!(["t:turn", "t:second"])
+        );
+    }
+}

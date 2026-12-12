@@ -4,7 +4,7 @@
 
 English README | [中文说明](README.md)
 
-> Version 0.2.0 on this branch uses Tauri 2 and Rust with the existing `src/ui` interface. QuickJS runs shared business rules inside the app. The installed build runs without Electron or Node.js. See the [migration guide](docs/tauri.md).
+> Version 0.2.1 on this branch uses Tauri 2 and Rust with the existing `src/ui` interface. Rust handles accounts, quotas, sign-in, switching and task recovery. The system WebView renders the UI. The installed build runs without Electron or Node.js. See the [migration guide](docs/tauri.md).
 
 CodexAuth Switch is a local Windows and macOS desktop utility for quickly switching between multiple Codex App login accounts.
 
@@ -323,7 +323,7 @@ The `release` directory is a local build artifact and is not committed to Git by
 
 ```text
 src-tauri/src/                      Rust / Tauri 2
-src-tauri/policy/                   QuickJS
+src-tauri/src/channels.json         WebView IPC
 src/main.js                         Electron instance, startup and shutdown
 src/main/                           Account, quota, process, window, tray and IPC controllers
 src/accounts/                       Account index queue, switch preparation and rollback

@@ -28,7 +28,7 @@ fn startup() {
     call(&e, "start", json!([]));
     let state = call(&e, "state:get", json!([false]));
     assert_eq!(state["accounts"], json!([]));
-    assert_eq!(state["version"], "0.2.0");
+    assert_eq!(state["version"], env!("CARGO_PKG_VERSION"));
     call(&e, "shutdown", json!([]));
     e.0.send(Event::Stop).unwrap();
 }
@@ -38,7 +38,7 @@ use std::{
     io::Write,
     process::{Command, Stdio},
 };
-fn auth(name: &str) -> String {
+pub(crate) fn auth(name: &str) -> String {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     let token=format!("fake.{}.test",URL_SAFE_NO_PAD.encode(json!({"sub":name,"email":format!("{name}@example.test"),"https://api.openai.com/auth":{"chatgpt_account_id":"test-workspace","chatgpt_plan_type":"plus"}}).to_string()));
     json!({"auth_mode":"chatgpt","tokens":{"id_token":token,"access_token":token,"refresh_token":"synthetic-only"}}).to_string()
@@ -240,9 +240,8 @@ fn interrupted_switch() {
 
 #[test]
 fn read_only_quota_sources() {
-    use crate::data::Data;
     let dir = tempfile::tempdir().unwrap();
-    let mut d = Data::default();
+
     let path = dir.path().join("sample.sqlite");
     rusqlite::Connection::open(&path)
         .unwrap()
@@ -250,18 +249,12 @@ fn read_only_quota_sources() {
             "CREATE TABLE quotas(id INTEGER, label TEXT); INSERT INTO quotas VALUES(42,'demo')",
         )
         .unwrap();
-    let db = d.call("dbOpen", &json!([path])).unwrap();
-    let rows = d
-        .call(
-            "dbQuery",
-            &json!([db, "SELECT label FROM quotas WHERE id=?", [42]]),
-        )
+    let db = data::readonly(&path).unwrap();
+    let label: String = db
+        .query_row("SELECT label FROM quotas WHERE id=?", [42], |r| r.get(0))
         .unwrap();
-    assert_eq!(rows, json!([{"label":"demo"}]));
-    assert!(d
-        .call("dbExec", &json!([db, "DELETE FROM quotas"]))
-        .is_err());
-    d.call("dbClose", &json!([db])).unwrap();
+    assert_eq!(label, "demo");
+    assert!(db.execute_batch("DELETE FROM quotas").is_err());
     let sample=json!({"type":"event_msg","timestamp":"2026-12-01T08:00:00Z","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":34}},"unrelated":"private"}}).to_string();
     let record = format!(
         "{}\n{}\n{}",
@@ -334,4 +327,78 @@ fn mismatched_store_stops_before_migration() {
     );
     assert!(!store.join("before-tauri-v1").exists());
     e.0.send(Event::Stop).unwrap();
+}
+#[test]
+fn quota_requires_known_windows_and_correct_workspace() {
+    let now = auth::ms();
+    let mut d = json!({"account_id":"w","rate_limit":{"primary_window":{"used_percent":12,"limit_window_seconds":604800,"reset_at":now/1000+1000}}});
+    let q = quota::usage(&d, "w", now).unwrap();
+    assert!(q["session"].is_null());
+    assert_eq!(q["weekly"]["windowMinutes"].as_f64(), Some(10080.));
+    assert_eq!(quota::available(&q), Some(true));
+    assert!(quota::usage(&d, "other", now).is_err());
+    d["additional_rate_limits"] = json!([{"limit_id":"model","rate_limit":{"primary_window":{"used_percent":12,"limit_window_seconds":18000}}}]);
+    assert_eq!(quota::available(&quota::usage(&d, "w", now).unwrap()), None);
+    let w = &mut d["additional_rate_limits"][0]["rate_limit"]["primary_window"];
+    w["reset_at"] = json!(now / 1000 + 2000);
+    w["used_percent"] = json!(98);
+    assert_eq!(
+        quota::available(&quota::usage(&d, "w", now).unwrap()),
+        Some(false)
+    );
+}
+#[test]
+fn native_failures_are_scoped_to_turn_and_goal_budget() {
+    let mut turn =
+        json!({"id":"n","status":"failed","completedAt":5,"error":{"message":"HTTP 429"}});
+    let job = |t: &Value, g: &Value| jobs::from_turn("t", t, g, false, 4000);
+    assert!(job(&turn, &Value::Null).is_none());
+    turn["error"]["codexErrorInfo"] = json!("usageLimitExceeded");
+    assert_eq!(jobs::id(&job(&turn, &Value::Null).unwrap()), "t:n");
+    assert!(jobs::from_turn("t", &turn, &Value::Null, false, 5001).is_none());
+    turn["error"] = json!({"codexErrorInfo":"unauthorized","message":"Your access token could not be refreshed because your refresh token was revoked."});
+    assert_eq!(job(&turn, &Value::Null).unwrap()["authRevoked"], true);
+    let goal = json!({"status":"usageLimited","updatedAt":4600,"goalId":"g","tokenBudget":500,"tokensUsed":500});
+    assert!(job(&turn, &goal).is_none());
+    turn["status"] = json!("completed");
+    assert!(job(&turn, &Value::Null).is_none());
+    assert_eq!(
+        jobs::from_turn("t", &turn, &Value::Null, true, 4000).unwrap()["switchOnly"],
+        true
+    );
+}
+#[test]
+fn configuration_keeps_comments_tables_and_newlines() {
+    let raw="\u{feff}cli_auth_credentials_store = 'keyring' # keep\r\n[custom]\r\ncli_auth_credentials_store = 'other'\r\n";
+    let next = store::config(raw).unwrap();
+    assert_eq!(next, raw.replace("'keyring'", "\"file\""));
+    assert_eq!(store::config(&next).unwrap(), next);
+    assert!(store::config("[broken").is_err());
+}
+#[test]
+fn login_url_is_limited_to_official_and_loopback() {
+    assert!(login::official("https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback").is_ok());
+    for u in [
+        "http://auth.openai.com",
+        "https://auth.openai.com.invalid",
+        "https://auth.openai.com/?redirect_uri=https://example.test/auth/callback",
+        "https://example.test@chatgpt.com",
+    ] {
+        assert!(login::official(u).is_err())
+    }
+}
+#[test]
+fn local_project_recovery_keeps_remote_projects_private() {
+    let user = |s: &str| json!({"userId":"workspace","chatgptUserId":s});
+    let key = |s: &str| auth::hash(&json!([s, "workspace"]).to_string());
+    let state = "electron-account-renderer-state-v1";
+    let src = json!({state:{"owner":key("a"),"inactive":{}},"local-projects":{"project":{"id":"project","name":"local","rootPaths":["/tmp/test"]},"remote":{"id":"remote","name":"remote","rootPaths":["/tmp/test"],"hostId":"ssh"}},"project-order":["project","remote"]});
+    let next = projects::change(&src.to_string(), &user("a"), &user("b"))
+        .unwrap()
+        .unwrap();
+    let data: Value = serde_json::from_str(&next).unwrap();
+    let target = &data[state]["inactive"][key("b")]["globals"];
+    assert_eq!(target["project-order"], json!(["project"]));
+    assert!(target["local-projects"]["remote"].is_null());
+    assert!(projects::change(&src.to_string(), &user("c"), &user("b")).is_err());
 }

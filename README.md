@@ -4,7 +4,7 @@
 
 [English README](README.en.md) | 中文说明
 
-> 此分支的 0.2.0 使用 Tauri 2 和 Rust，继续加载原有的 `src/ui` 界面。应用内的 QuickJS 运行共享业务规则，安装包无需 Electron 或 Node.js。升级及回退步骤见 [Tauri 迁移说明](docs/tauri.md)。
+> 此分支的 0.2.1 使用 Tauri 2，账号、额度、登录、切换和任务恢复均由 Rust 处理。系统 WebView 继续加载原有的 `src/ui` 界面。安装版无需 Electron 或 Node.js。升级及回退步骤见 [Tauri 迁移说明](docs/tauri.md)。
 
 CodexAuth Switch 是一个 Windows 与 macOS 本地桌面工具，用来在多个 Codex App 登录账号之间快速切换。
 
@@ -336,7 +336,7 @@ release/
 
 ```text
 src-tauri/src/                      Rust / Tauri 2
-src-tauri/policy/                   QuickJS
+src-tauri/src/channels.json         WebView IPC
 src/main.js                         Electron 单实例、启动和退出
 src/main/                           账号、额度、进程、窗口、托盘和 IPC 模块
 src/accounts/                       账号索引队列、切换准备与加密回滚

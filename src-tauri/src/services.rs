@@ -13,11 +13,11 @@ use std::{
     time::Duration,
 };
 use wait_timeout::ChildExt;
-const QUOTA: &str = "https://chatgpt.com/backend-api/wham/usage";
-const RESET: &str = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
-const SUB: &str = "https://chatgpt.com/backend-api/subscriptions?account_id=";
-const TOKEN: &str = "https://auth.openai.com/oauth/token";
-const RELEASES: &str = "https://api.github.com/repos/GboyCode/CodexAuth/releases";
+pub const QUOTA: &str = "https://chatgpt.com/backend-api/wham/usage";
+pub const RESET: &str = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
+pub const SUB: &str = "https://chatgpt.com/backend-api/subscriptions?account_id=";
+pub const TOKEN: &str = "https://auth.openai.com/oauth/token";
+pub const RELEASES: &str = "https://api.github.com/repos/GboyCode/CodexAuth/releases";
 fn valid(url: &str, method: &str) -> bool {
     match method {
         "GET" => {

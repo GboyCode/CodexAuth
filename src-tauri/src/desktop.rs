@@ -657,8 +657,7 @@ mod tests {
     use super::*;
     #[test]
     fn window_contract() {
-        let channels: V =
-            serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/channels.json"))).unwrap();
+        let channels: V = serde_json::from_str(include_str!("channels.json")).unwrap();
         for op in channels.as_object().unwrap().values().filter_map(V::as_str) {
             assert!(
                 ["main", "widget", "countdown"]

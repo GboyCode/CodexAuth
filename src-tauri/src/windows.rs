@@ -16,10 +16,7 @@ pub fn build(app: &AppHandle, label: &str, page: &str) -> Result<Window> {
             "__PLATFORM__",
             if cfg!(windows) { "win32" } else { "darwin" },
         )
-        .replace(
-            "__CHANNELS__",
-            include_str!(concat!(env!("OUT_DIR"), "/channels.json")),
-        );
+        .replace("__CHANNELS__", include_str!("channels.json"));
     let expected = format!("/{page}");
     let mut b = Builder::new(app, label, WebviewUrl::App(page.into()))
         .title("CodexAuth Switch")
