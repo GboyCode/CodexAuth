@@ -107,7 +107,7 @@ async function validateConfigWrite() {
     } : realRequire(name), __dirname: path.dirname(filename),
     process: { ...process, env: { ...process.env, CODEX_HOME: root } },
     Buffer, console, setTimeout, clearTimeout, setInterval, clearInterval });
-    vm.runInContext(await fs.readFile(filename, "utf8"), context);
+    require("./main-fixture").loadMain(context);
     const configPath = path.join(root, "config.toml");
     const original = 'developer_instructions = """\ncli_auth_credentials_store = "auto"\n"""\n"cli_auth_credentials_store" = "auto"\n';
     const expected = original.replace('"cli_auth_credentials_store" = "auto"', '"cli_auth_credentials_store" = "file"');

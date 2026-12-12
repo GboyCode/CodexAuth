@@ -1469,3 +1469,6 @@ html[lang="en"] .account-card { grid-template-columns: minmax(0, 1fr) 240px 240p
 }
 /* macOS keeps quota views, without local token statistics or desktop widgets. */
 html.mac-platform [data-windows-only], html.mac-platform [data-local-usage] { display: none !important; }
+
+#diagnosticsInfo { white-space: pre-line; }
+#diagnosticText { width: 100%; margin-top: 8px; color: var(--text); background: var(--soft); }

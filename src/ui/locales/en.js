@@ -1,5 +1,18 @@
 (function (root) {
   const messages = {
+    "后台额度刷新和定时保活可分别关闭。手动查询、自动切换、Windows 订阅检查与更新检查独立运行。": "Background quota refresh and keep-alive have separate switches. Manual checks, auto-switch, Windows subscription checks and update checks run independently.",
+    "备用账号定时保活": "Keep standby accounts signed in",
+    "启动、唤醒及每 6 小时检查，按需联网续期。额度查询也可能触发续期。": "Checks at startup, on wake and every 6 hours. Quota checks can also renew credentials.",
+    "复制脱敏诊断报告": "Copy redacted diagnostics",
+    "诊断报告": "Diagnostics",
+    "已复制脱敏报告": "Redacted report copied",
+    "登录正常": "Signed in",
+    "最近查询 {0}": "Last checked {0}",
+    "预计刷新 {0}": "Next refresh around {0}",
+    "上次保活检查 {0}": "Last keep-alive check {0}",
+    "上次额度查询尝试 {0}": "Last quota attempt {0}",
+    "调度读取失败，{0} 重试": "Schedule unavailable, retrying at {0}",
+    "限流暂停至 {0}": "Rate limited until {0}",
     "额度": "Quota",
     "{0} · 剩余 {1} / 已用 {2}": "{0} · {1} remaining / {2} used",
     "快照时间：{0}": "Snapshot: {0}",

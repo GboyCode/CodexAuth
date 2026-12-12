@@ -9,6 +9,7 @@ const AUTH_REVOKED_GOAL_CONTINUE_PROMPT = "刚才本任务的目标因原 Codex 
 const AUTH_REVOKED_TURN_RE = /^Your access token could not be refreshed because your refresh token (?:was revoked|has expired|was already used)\.(?:\s+Please log out and sign in again\.)?$/i;
 const POLL_MS = 3000;
 const THREAD_CACHE_MS = 30000;
+const MAX_THREAD_READS = 64;
 const MAX_SNAPSHOT_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const MIN_REMAINING_PERCENT = 2;
 const UNKNOWN_RESET_RETRY_MS = 30 * 60 * 1000;
@@ -618,38 +619,52 @@ function createAutoRecovery(deps) {
       const list = await deps.bridge.listThreads(anchor);
       if (!allowed()) return;
       const cutoff = Math.max(since, accounts.activeSince || 0);
-      const metadata = deps.getLocalThreads ? await deps.getLocalThreads() : null;
-      if (!allowed()) return;
       const goals = await deps.bridge.listGoals?.() ?? [];
       if (!allowed()) return;
-      const goalMap = new Map(goals.map((goal) => [goal.threadId, goal]));
-      const candidates = new Map(localThreads(list).map((thread) => [thread.id, thread]));
+      const goalMap = new Map(goals.map(goal => [goal.threadId, goal]));
+      const recentGoals = goals.filter(goal => goal.updatedAt >= cutoff).map(goal => goal.threadId);
+      const metadata = deps.getLocalThreads ? await deps.getLocalThreads({ cutoff, recentGoals }) : null;
+      if (!allowed()) return;
+      const candidates = new Map(localThreads(list).map(thread => [thread.id, thread]));
       for (const thread of metadata ?? []) {
-        if (!candidates.has(thread.id) && Math.max(thread.updatedAt * 1000, goalMap.get(thread.id)?.updatedAt ?? 0) >= cutoff)
-          candidates.set(thread.id, { ...thread, kind: "codex", hostId: "local" });
+        if (!candidates.has(thread.id)) candidates.set(thread.id, { ...thread, kind: "codex", hostId: "local" });
       }
+      const work = [];
+      for (const thread of candidates.values()) {
+        const goal = goalMap.get(thread.id);
+        if ((thread.status?.type ?? thread.status) === "active"
+          || Math.max(Number(thread.updatedAt) * 1000 || 0, goal?.updatedAt ?? 0) < cutoff) {
+          candidates.delete(thread.id);
+          continue;
+        }
+        const signature = JSON.stringify([cutoff, thread.updatedAt, thread.status, goal]);
+        const entry = cache.get(thread.id);
+        if (entry?.signature !== signature || entry.running || now() - entry.checkedAt >= THREAD_CACHE_MS) {
+          work.push({ id: thread.id, signature, checkedAt: entry?.checkedAt ?? -Infinity });
+        }
+      }
+      for (const id of cache.keys()) if (!candidates.has(id)) cache.delete(id);
+      // Keep small summaries only. Oldest-first prevents a busy thread starving the rest.
+      work.sort((a, b) => a.checkedAt - b.checkedAt);
+      for (const { id, signature } of work.slice(0, MAX_THREAD_READS)) {
+        const result = await deps.bridge.readThread(id);
+        if (!allowed()) return;
+        const current = deps.bridge.listGoals ? { ...result, goal: goalMap.get(id) ?? null } : result;
+        cache.set(id, { signature, checkedAt: now(), job: recoveryJob(current, cutoff),
+          running: ["inProgress", "running"].includes(result.turns?.[0]?.status) });
+      }
+      const pendingReads = new Set(work.slice(MAX_THREAD_READS).map(item => item.id));
       const failures = [];
       let finished = null;
-      for (const thread of candidates.values()) {
-        if ((thread.status?.type ?? thread.status) === "active") { cache.delete(thread.id); continue; }
-        if (Math.max(Number(thread.updatedAt) * 1000 || 0, goalMap.get(thread.id)?.updatedAt ?? 0) < cutoff) continue;
-        const signature = `${thread.updatedAt}:${JSON.stringify(thread.status)}`;
-        let entry = cache.get(thread.id);
-        if (entry?.signature !== signature || now() - entry.checkedAt >= THREAD_CACHE_MS
-          || ["inProgress", "running"].includes(entry.result.turns?.[0]?.status)) {
-          const result = await deps.bridge.readThread(thread.id);
-          if (!allowed()) return;
-          entry = { signature, result, checkedAt: now() }; cache.set(thread.id, entry);
-        }
-        const result = deps.bridge.listGoals ? { ...entry.result, goal: goalMap.get(thread.id) ?? null } : entry.result;
-        const job = recoveryJob(result, cutoff);
+      for (const id of candidates.keys()) {
+        if (pendingReads.has(id)) continue;
+        const job = cache.get(id)?.job;
         if (!job || journal.handled.includes(jobKey(job))) continue;
         if (job.switchOnly) {
           if (!finished || job.completedAt > finished.completedAt) finished = job;
-        } else failures.push(job);
+        } else failures.push({ ...job });
       }
-      if (!failures.length && finished) failures.push(finished);
-      if (cache.size > 200) cache.clear();
+      if (!failures.length && finished && !pendingReads.size) failures.push({ ...finished });
       const recoveredScan = scanFailed;
       scanFailed = false;
       if (!failures.length) {

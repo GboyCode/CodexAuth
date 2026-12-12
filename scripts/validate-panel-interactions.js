@@ -27,6 +27,15 @@ function installFixture(appVersion, platform = "win32") {
     quota, usage, calls: [], allTotalTokens: 9999,
   };
   const copy = (value) => structuredClone(value);
+  fixture.timers = new Set();
+  const start = window.setInterval;
+  const stop = window.clearInterval;
+  window.setInterval = (callback, delay, ...args) => {
+    const id = start(callback, delay, ...args);
+    if ([5000, 8000, 60000].includes(delay)) fixture.timers.add(id);
+    return id;
+  };
+  window.clearInterval = id => { fixture.timers.delete(id); stop(id); };
   window.codexAuth = {
     platform,
     getState: async () => copy(fixture.snapshot),
@@ -95,6 +104,16 @@ async function run() {
     await win.loadFile(path.resolve(__dirname, "../src/ui/index.html"));
     await settle();
     assert.equal(await evaluate("document.querySelectorAll('.account-card').length"), 4);
+    assert.equal(await evaluate(`(async () => {
+      const button = document.querySelector('[data-account-id=backup] .account-action.primary');
+      const card = button.closest('.account-card');
+      const previous = codexAuth.getState;
+      let reads = 0;
+      codexAuth.getState = async () => { reads++; return previous(); };
+      await Promise.all(Array.from({length: 40}, () => panelFixture.notify({scope:'accounts'})));
+      codexAuth.getState = previous;
+      return reads <= 2 && reads > 0 && button.isConnected && card === button.closest('.account-card');
+    })()`), true, "bursts coalesce and keep the original account controls");
     assert.equal(await evaluate("document.querySelector('#accountLoginPanel').hidden"), true);
     assert.equal(await evaluate("document.querySelector('[data-account-id=current] .account-action.primary') === null"), true);
     assert.match(await evaluate("document.querySelector('[data-account-id=unknown] .account-quota-preview').textContent"), /--/);
@@ -142,7 +161,17 @@ async function run() {
     await click('[data-account-id="backup"] .account-more');
     await click('#renameAccountBtn');
     await evaluate("document.querySelector('#renameInput').value = '备用工作账号'");
+    await evaluate(`(() => {
+      const read = codexAuth.getState;
+      const stale = structuredClone(panelFixture.snapshot);
+      codexAuth.getState = () => new Promise(resolve => {
+        panelFixture.finishRead = () => resolve(stale);
+        codexAuth.getState = read;
+      });
+      panelFixture.pending = panelFixture.notify({scope: 'accounts'});
+    })()`);
     await click('#renameOk');
+    await evaluate("panelFixture.finishRead(); panelFixture.pending");
     assert.equal(await evaluate("document.querySelector('[data-account-id=backup] .account-name').textContent"), "备用工作账号");
     await click('[data-account-id="current"] .account-more');
     await click('#deleteAccountBtn');
@@ -167,7 +196,7 @@ async function run() {
     assert.equal(await evaluate("panelFixture.snapshot.current.email"), "work@example.com");
     await click('#cancelAccountLoginBtn');
     assert.equal(await evaluate("document.querySelector('#accountLoginPanel').hidden"), true);
-    await evaluate("renderAccountLogin({state: 'done', message: '账号已添加，可在列表中选择切换；当前 Codex 登录未改变。'})");
+    await evaluate("panelFixture.snapshot.accountLogin = {state: 'done', message: '账号已添加，可在列表中选择切换；当前 Codex 登录未改变。'}; panelFixture.notify({scope: 'accounts'})");
     assert.equal(await evaluate("document.querySelector('#accountLoginPanel').hidden"), true, "success explanations do not remain on the page");
     await click('[popovertarget="transferMenu"]'); await click('#importCredentialsBtn');
     assert.equal(await evaluate("panelFixture.calls.some(call => call[0] === 'import-file')"), true);
@@ -177,6 +206,11 @@ async function run() {
     await click('#transferCancel');
 
     await click('#settingsBtn');
+    assert.equal(await evaluate("document.querySelector('#tokenKeepAlive').checked"), true);
+    await click('#tokenKeepAlive');
+    assert.equal(await evaluate("panelFixture.snapshot.settings.tokenKeepAlive"), false);
+    await click('#tokenKeepAlive');
+    assert.equal(await evaluate("panelFixture.snapshot.settings.tokenKeepAlive"), true);
     assert.equal(await evaluate("document.querySelector('#autoResetOnWeeklyLimit').disabled"), true);
     assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').disabled"), true);
     assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').value"), "30");
@@ -258,6 +292,17 @@ async function run() {
     assert.equal(await evaluate("document.querySelector('#sessionPercent').textContent"), "剩余 80%");
     assert.equal(await evaluate("!!document.querySelector('#totalTokens')"), false);
     assert.equal(await evaluate("panelFixture.calls.some(c => c[0] === 'local-usage')"), false);
+    assert.equal(await evaluate(`(async () => {
+      const card = document.querySelector('.all-account-card');
+      const meter = card.querySelector('.all-account-meter');
+      await panelFixture.notify({scope:'quota'});
+      return card.isConnected && meter.isConnected;
+    })()`), true, "quota updates reuse overview rows and meters");
+    assert.equal(await evaluate("panelFixture.timers.size"), 1);
+    await evaluate("Object.defineProperty(document,'hidden',{configurable:true,value:true}); document.dispatchEvent(new Event('visibilitychange'))");
+    assert.equal(await evaluate("panelFixture.timers.size"), 0, "hide stops dashboard polling");
+    await evaluate("delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))");
+    assert.equal(await evaluate("panelFixture.timers.size"), 1, "show restarts exactly one timer");
     await capture('usage');
     await click('#settingsBtn');
     await click('input[name="language"][value="en"]');
@@ -470,7 +515,7 @@ async function run() {
     await evaluate("Object.defineProperty(document, 'hidden', {configurable:true, value:true}); document.dispatchEvent(new Event('visibilitychange')); macIntervals.find(timer => timer.delay === 60000).callback(); panelFixture.notify({scope:'quota'})");
     await settle();
     assert.equal(await evaluate("panelFixture.calls.length"), callsBeforeHidden, "hidden menu panel does not poll quota");
-    assert.equal(await evaluate("refreshTimer"), null, "hidden menu panel removes its refresh timer entirely");
+    assert.equal(await evaluate("panelFixture.timers.size"), 0, "hidden menu panel removes its refresh timer entirely");
     await evaluate("delete document.hidden");
     const heights = [];
     await evaluate("panelFixture.allAccounts = structuredClone(panelFixture.snapshot.accounts)");

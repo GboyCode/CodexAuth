@@ -30,13 +30,11 @@
     const next = normalizeLanguage(value);
     const changed = language !== next;
     language = next;
-    if (root.document) {
+    if (root.document && changed) {
       root.document.documentElement.lang = language;
       try { root.localStorage.setItem("codexauth.language", language); } catch {}
-      if (changed) {
-        apply();
-        root.document.dispatchEvent(new CustomEvent("languagechange"));
-      }
+      apply();
+      root.document.dispatchEvent(new CustomEvent("languagechange"));
     }
     return changed;
   }

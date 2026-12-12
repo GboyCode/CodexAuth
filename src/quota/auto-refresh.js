@@ -104,6 +104,22 @@ function createAutoQuotaRefresher(deps) {
   let nextTimer = null;
   let wakeTimer = null;
   let globalBackoffUntil = 0;
+  let earliestStart = 0;
+  let syncRevision = 0;
+  let failures = 0;
+  let retryAt = null;
+  let lastSyncAt = null;
+  let lastRunAt = null;
+
+  function recordAttempt(result) {
+    lastRunAt = now();
+    earliestStart = lastRunAt + minAccountGapMs;
+    if (result?.httpStatus === 429) {
+      const retry = Number(result.retryAt);
+      globalBackoffUntil = Math.max(lastRunAt + rateLimitBackoffMs, Number.isFinite(retry) ? retry : 0);
+    }
+  }
+
   const nextRunByAccount = new Map();
 
   const jitter = (min, max) => Math.round(min + random() * Math.max(0, max - min));
@@ -179,13 +195,13 @@ function createAutoQuotaRefresher(deps) {
 
   function armNextTimer(currentNow) {
     if (nextTimer) { clearTimer(nextTimer); nextTimer = null; }
-    if (!enabled || stopped || nextRunByAccount.size === 0) return;
+    if (!enabled || stopped || wakeTimer || nextRunByAccount.size === 0) return;
     let earliest = null;
     for (const entry of nextRunByAccount.values()) {
       if (earliest === null || entry.dueAt < earliest) earliest = entry.dueAt;
     }
     if (earliest === null) return;
-    const targetAt = Math.max(earliest, globalBackoffUntil);
+    const targetAt = Math.max(earliest, globalBackoffUntil, earliestStart);
     const delay = Math.min(MAX_TIMEOUT_MS, Math.max(0, targetAt - currentNow));
     const myGen = generation;
     nextTimer = setTimer(() => {
@@ -196,15 +212,29 @@ function createAutoQuotaRefresher(deps) {
     nextTimer?.unref?.();
   }
 
-  async function syncSchedule({ spreadOverdue = false } = {}) {
+  async function syncSchedule({ spreadOverdue = false, index } = {}) {
     if (nextTimer) { clearTimer(nextTimer); nextTimer = null; }
     if (!enabled || stopped) return;
     const myGen = generation;
+    const revision = ++syncRevision;
+    const current = () => enabled && !stopped && myGen === generation && revision === syncRevision;
     let list;
-    try { list = await deps.listAccounts(); } catch { return; }
-    if (!enabled || stopped || myGen !== generation) return;
-
+    try { list = index ?? await deps.listAccounts(); }
+    catch {
+      if (!current()) return;
+      const delay = Math.min(300000, 5000 * 2 ** Math.min(failures++, 6));
+      retryAt = now() + delay;
+      nextTimer = setTimer(() => {
+        if (current()) syncSchedule({ spreadOverdue }).catch(() => {});
+      }, delay);
+      nextTimer?.unref?.();
+      return;
+    }
+    if (!current()) return;
+    failures = 0;
+    retryAt = null;
     const currentNow = now();
+    lastSyncAt = currentNow;
     const { eligible } = eligibleAccountsFrom(list);
     const eligibleIds = new Set(eligible.map((a) => a.id));
     for (const id of [...nextRunByAccount.keys()]) {
@@ -250,13 +280,19 @@ function createAutoQuotaRefresher(deps) {
       }
     }
 
+    // Delayed timers (sleep, busy desktop or rate limit) must not drain in a burst.
+    let floor = Math.max(currentNow, globalBackoffUntil, earliestStart);
+    for (const entry of [...nextRunByAccount.values()].sort((a, b) => a.dueAt - b.dueAt)) {
+      entry.dueAt = Math.max(floor, entry.dueAt);
+      floor = entry.dueAt + minAccountGapMs;
+    }
     armNextTimer(currentNow);
   }
 
   async function runDueOne() {
     if (!enabled || stopped || inFlight) return { ran: false, refreshed: 0 };
     const currentNow = now();
-    if (currentNow < globalBackoffUntil) {
+    if (wakeTimer || currentNow < Math.max(globalBackoffUntil, earliestStart)) {
       armNextTimer(currentNow);
       return { ran: false, refreshed: 0, backoff: true };
     }
@@ -286,7 +322,7 @@ function createAutoQuotaRefresher(deps) {
       for (const [id, entry] of nextRunByAccount.entries()) {
         const account = byId.get(id);
         if (!account) continue;
-        if (entry.dueAt <= nowTick + 1000 && (!dueEntry || entry.dueAt < dueEntry.dueAt)) {
+        if (entry.dueAt <= nowTick && (!dueEntry || entry.dueAt < dueEntry.dueAt)) {
           dueAccount = account;
           dueEntry = entry;
         }
@@ -309,11 +345,9 @@ function createAutoQuotaRefresher(deps) {
           ? await deps.refreshActiveAccount(dueAccount.id, { reason: dueEntry.reason })
           : await deps.refreshBackupAccount(dueAccount.id, { reason: dueEntry.reason });
         if (result?.refreshed) refreshed = 1;
-        if (result?.httpStatus === 429) {
-          globalBackoffUntil = now() + rateLimitBackoffMs;
-        }
+        recordAttempt(result);
       } catch {
-        // Best-effort background refresh; never interrupt normal usage.
+        recordAttempt(null);
       }
       if (enabled && !stopped && myGen === generation) {
         scheduleNextSlotAfterRun(dueAccount.id, now());
@@ -358,10 +392,9 @@ function createAutoQuotaRefresher(deps) {
             ? await deps.refreshActiveAccount(account.id, { reason })
             : await deps.refreshBackupAccount(account.id, { reason });
           if (result?.refreshed) refreshed++;
-          if (result?.httpStatus === 429) {
-            globalBackoffUntil = now() + rateLimitBackoffMs;
-            break;
-          }
+          recordAttempt(result);
+          if (result?.httpStatus === 429) break;
+          if (myGen !== generation) break;
           scheduleNextSlotAfterRun(account.id, now());
         } catch {
           // Best-effort background refresh; never interrupt normal usage.
@@ -378,7 +411,10 @@ function createAutoQuotaRefresher(deps) {
 
   function configure(nextEnabled) {
     const flag = nextEnabled === true;
-    if (flag === enabled && !stopped) return;
+    if (flag === enabled && !stopped) {
+      if (flag) syncSchedule().catch(() => {});
+      return;
+    }
     enabled = flag;
     generation++;
     clearTimers();
@@ -389,7 +425,7 @@ function createAutoQuotaRefresher(deps) {
 
   function onWake() {
     if (!enabled || stopped) return;
-    if (wakeTimer) clearTimer(wakeTimer);
+    clearTimers();
     const delay = jitter(wakeDelayMinMs, wakeDelayMaxMs);
     const myGen = generation;
     wakeTimer = setTimer(() => {
@@ -419,6 +455,8 @@ function createAutoQuotaRefresher(deps) {
     runNow: (options = {}) => runPass({ maxAgeMs: options.maxAgeMs ?? DEFAULT_STALE_AGE_MS, reason: options.reason ?? "on-demand" }),
     runDueOne,
     onWake,
+    accountsChanged: index => syncSchedule({ index }),
+    getStatus: () => ({ enabled, lastSyncAt, lastRunAt, retryAt, globalBackoffUntil }),
     scheduleNextReset: () => syncSchedule(),
     getSchedule,
     stop,

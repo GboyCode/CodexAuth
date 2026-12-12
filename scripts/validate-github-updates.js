@@ -96,7 +96,7 @@ async function main() {
     BrowserWindow:{fromWebContents:()=>null}, shell:{openExternal:async(url)=>opened.push(url)},
     dialog:{showMessageBox:async(options)=>{dialogs.push(options);return {response};}}};
   const context=vm.createContext({require:(name)=>name==="electron"?electron:realRequire(name),__dirname:path.dirname(filename),process,Buffer,console,setTimeout,clearTimeout,setInterval,clearInterval});
-  vm.runInContext(fs.readFileSync(filename,"utf8"),context);
+  require("./main-fixture").loadMain(context);
   context.showAppMessageBox=async(_parent,options)=>{dialogs.push(options);return {response};};
   context.result=selectRelease(fixture(),"0.1.14","win32","x64");
   vm.runInContext("updateChecker = {check: async () => result}",context);

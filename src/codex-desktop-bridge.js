@@ -177,16 +177,23 @@ function createDesktopBridge({ request = pipeRequest, platform = process.platfor
 
 // Only metadata is read; credentials and conversation contents stay out of this query.
 async function readLocalThreadAnchor(codexHome) {
-  return (await readLocalThreadMetadata(codexHome))[0]?.id ?? null;
+  return (await readLocalThreadMetadata(codexHome, { anchor: true }))[0]?.id ?? null;
 }
 
-async function readLocalThreadMetadata(codexHome) {
+async function readLocalThreadMetadata(codexHome, { anchor = false, cutoff = 0, recentGoals = [] } = {}) {
   const names = (await fs.readdir(codexHome)).filter((name) => /^state_\d+\.sqlite$/.test(name))
     .sort((a, b) => Number(b.match(/\d+/)[0]) - Number(a.match(/\d+/)[0]));
   if (!names.length) return [];
   const { DatabaseSync } = require("node:sqlite");
   const db = new DatabaseSync(path.join(codexHome, names[0]), { readOnly: true });
-  try { return db.prepare("SELECT id, updated_at AS updatedAt FROM threads WHERE archived = 0 ORDER BY updated_at DESC").all(); }
+  try {
+    const select = "SELECT id, updated_at AS updatedAt FROM threads WHERE archived = 0";
+    if (anchor) return db.prepare(select + " ORDER BY updated_at DESC LIMIT 1").all();
+    // Keep the pre-restart idle check exhaustive, even for old threads.
+    if (!cutoff) return db.prepare(select + " ORDER BY updated_at DESC").all();
+    return db.prepare(select + " AND (updated_at >= ? OR id IN (SELECT value FROM json_each(?))) ORDER BY updated_at DESC")
+      .all(Math.floor(cutoff / 1000), JSON.stringify(recentGoals));
+  }
   finally { db.close(); }
 }
 

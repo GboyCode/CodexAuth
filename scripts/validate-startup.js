@@ -36,7 +36,7 @@ async function scenario(target, fail = false) {
     __dirname: path.dirname(filename), process: { ...process, platform: quietMac ? "darwin" : "win32" }, Buffer, console: { error() {} }, setTimeout, clearTimeout,
     setInterval: (callback) => { const timer = { callback, unref() {} }; intervals.add(timer); return timer; },
     clearInterval: (timer) => intervals.delete(timer) });
-  vm.runInContext(fs.readFileSync(filename, "utf8"), context);
+  require("./main-fixture").loadMain(context);
   assert.equal(context.normalizeSettings({ autoResetBusiness: true }).autoResetOnWeeklyLimit, false,
     "legacy Team-only opt-in must not silently authorize Plus resets");
   assert.equal(context.normalizeSettings({ autoResetOnWeeklyLimit: true }).autoResetOnWeeklyLimit, true);
@@ -82,6 +82,7 @@ async function scenario(target, fail = false) {
   for (const name of ["ensureStoreDirs", "cleanupLoginSessions", "recoverStoreIfNeeded", "ensureCodexFileCredentialStore", "migratePlaintextBackups",
     "cleanupStoreArtifacts", "cleanupMismatchedQuotaSnapshots", "startAuthWatcher", "startLocalLogWatcher", "startSessionsWatcher", "startSessionsPolling", "startAutoRecovery"])
     context[name] = async () => {};
+  context.switchTransaction = () => ({ recover: async () => {} });
   context.syncLaunchAtLoginFromSettings = async () => ({});
   context.hydrateStoredAccountMetadata = async () => { await metadata; if (fail) throw new Error("fixture startup failure"); };
   context.installNetworkGuards = () => {};

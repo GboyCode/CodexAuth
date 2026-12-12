@@ -18,7 +18,7 @@ async function run() {
   const preload = path.join(root, "fixture.cjs");
   await fs.writeFile(preload, `(${installFixture.toString()})("test", "darwin");
     const {ipcRenderer} = require("electron");
-    codexAuth.fitMacPanel = height => ipcRenderer.invoke("native-test:fit", height);
+    codexAuth.fitMacPanel = height => { panelFixture.panelHeight = height; return ipcRenderer.invoke("native-test:fit", height); };
     codexAuth.onMacPanelVisibility = callback => ipcRenderer.on("mac-panel:visibility", (_event, payload) => callback(payload));`);
   const helper = path.join(root, "focus-fixture");
   execFileSync("/usr/bin/swiftc", [path.join(__dirname, "mac-focus-fixture.swift"), "-o", helper]);
@@ -45,12 +45,15 @@ async function run() {
     win.webContents.sendInputEvent({type:"keyDown", keyCode:"Tab"});
     win.webContents.sendInputEvent({type:"keyUp", keyCode:"Tab"});
     await waitFor(() => win.webContents.executeJavaScript("document.activeElement.id === 'checkUpdatesBtn' && document.activeElement.matches(':focus-visible')"), "keyboard Tab still focuses the version button visibly");
+    win.webContents.send("mac-panel:visibility", {visible: true});
+    assert.equal(await win.webContents.executeJavaScript("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(document.activeElement.id))))"),
+      "checkUpdatesBtn", "late activation must preserve keyboard focus");
     assert.equal(win.hasShadow(), false);
     assert.equal(win.getBounds().width, 320);
     assert.equal(app.dock.isVisible(), false, "accessory app has no running Dock icon");
     await win.webContents.executeJavaScript("panelFixture.savedAccounts = structuredClone(panelFixture.snapshot.accounts); panelFixture.snapshot.accounts = panelFixture.savedAccounts.slice(0,3); panelFixture.notify({scope:'accounts'})");
     await waitFor(async () => {
-      const state = await win.webContents.executeJavaScript("({count: document.querySelectorAll('.account-row').length, height:lastMacPanelHeight})");
+      const state = await win.webContents.executeJavaScript("({count: document.querySelectorAll('.account-row').length, height:panelFixture.panelHeight})");
       return state.count === 3 && win.getBounds().height === state.height;
     }, "native height fits three accounts");
     const threeHeight = win.getBounds().height;
@@ -66,7 +69,7 @@ async function run() {
     assert.equal(win.isVisible(), true, "reopening cancels the pending hide");
     external = spawn(helper, [], {stdio:"ignore"});
     await waitFor(() => !win.isVisible(), "activating another native application must dismiss the panel");
-    await waitFor(() => win.webContents.executeJavaScript("refreshTimer === null"), "hiding must remove the quota timer");
+    await waitFor(() => win.webContents.executeJavaScript("panelFixture.timers.size === 0"), "hiding must remove the quota timer");
     await panel.show();
     await waitFor(() => win.isVisible() && win.isFocused(), "panel must reopen and regain focus");
     await waitFor(() => win.webContents.executeJavaScript("document.activeElement.matches('.widget')"), "reopening resets previous button focus to the panel");
@@ -78,7 +81,7 @@ async function run() {
     main.destroy();
     panel.hide();
     await waitFor(() => !win.isVisible(), "explicit close works");
-    await waitFor(() => win.webContents.executeJavaScript("refreshTimer === null"), "reopened panel stops its timer on close");
+    await waitFor(() => win.webContents.executeJavaScript("panelFixture.timers.size === 0"), "reopened panel stops its timer on close");
     const quotaCalls = await win.webContents.executeJavaScript("panelFixture.calls.length");
     app.getAppMetrics();
     await new Promise(resolve => setTimeout(resolve, 5000));

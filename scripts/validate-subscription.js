@@ -30,9 +30,9 @@ assert.equal(subscriptionFromClaims([payload(), payload({ chatgpt_subscription_a
 assert.deepEqual(Object.keys(normalizeSubscription({ ...snapshot, access_token: "FAKE-secret" })).sort(), ["activeUntil", "checkedAt", "source"]);
 assert.equal(normalizeSubscription({ ...snapshot, source: "quota-reset" }), null);
 
-const main = fs.readFileSync(path.resolve(__dirname, "../src/main.js"), "utf8");
-const sandbox = vm.createContext({ Buffer, normalizeSubscription, subscriptionFromClaims });
-vm.runInContext(main.slice(main.indexOf("function base64UrlDecode("), main.indexOf("function tokenExpirySeconds(")), sandbox);
+const sandbox = vm.createContext({ Buffer, process: { ...process, platform: "win32" }, console, setTimeout, clearTimeout,
+  require: name => name === "electron" ? { app: {} } : require("node:module").createRequire(path.resolve(__dirname, "../src/main.js"))(name) });
+require("./main-fixture").loadMain(sandbox, "main/dashboard");
 const token = (data) => `FAKE.${Buffer.from(JSON.stringify(data)).toString("base64url")}.signature`;
 const parsed = sandbox.extractIdentity({ tokens: { access_token: token(payload({ chatgpt_subscription_active_until: undefined })),
   id_token: token(payload()) } });
@@ -84,14 +84,11 @@ assert.equal(display(null).label, "到期 未知");
   const { requestJson } = require("../src/quota/online-accounts");
   await assert.rejects(requestJson(subscriptionUrl("workspace-a"), { method: "POST" }), /地址/);
 
-  sandbox.accountSubscription = accountSubscription;
-  sandbox.isMac = false;
   sandbox.waitForIndexMutations = async () => {};
   sandbox.readIndex = async () => ({ accounts: [{ id: "saved-a", displayName: "Test account", identity: parsed }] });
   sandbox.readCurrentAuth = async () => ({ identity: parsed });
   sandbox.identityKey = (value) => `${value.userId}:${value.subject}`;
   sandbox.normalizePublicQuotaSnapshot = () => null;
-  vm.runInContext(main.slice(main.indexOf("async function getAllAccountsQuotaSummary("), main.indexOf("\nfunction createWindow(")), sandbox);
   const summary = await sandbox.getAllAccountsQuotaSummary();
   assert.equal(summary.accounts[0].subscription.activeUntil, snapshot.activeUntil,
     "subscription dates are available even when quota has no snapshot");

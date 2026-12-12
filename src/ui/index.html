@@ -173,6 +173,7 @@
           </div>
           <label class="toggle-row"><span id="restartAfterSwitchLabel" data-i18n="切换后重启 Codex">切换后重启 Codex</span><input id="restartAfterSwitch" type="checkbox" checked /></label>
           <label class="toggle-row"><span><span data-i18n="后台自动刷新额度">后台自动刷新额度</span><small class="setting-note" data-i18n="各账号 1–2 小时随机错时更新，额度重置到点自动复核">各账号 1–2 小时随机错时更新，额度重置到点自动复核</small></span><input id="autoRefreshQuota" type="checkbox" checked /></label>
+          <label class="toggle-row"><span><span data-i18n="备用账号定时保活">备用账号定时保活</span><small class="setting-note" data-i18n="启动、唤醒及每 6 小时检查，按需联网续期。额度查询也可能触发续期。">启动、唤醒及每 6 小时检查，按需联网续期。额度查询也可能触发续期。</small></span><input id="tokenKeepAlive" type="checkbox" checked /></label>
           <div id="loginItemControl" hidden>
             <label class="toggle-row"><span data-i18n="登录时启动">登录时启动</span><input id="launchAtLogin" type="checkbox" /></label>
             <p id="loginItemStatus" class="small-copy" role="status"></p>
@@ -209,11 +210,13 @@
           <p class="small-copy" data-i18n="登录失效后，重新登录并保存即可。">登录失效后，重新登录并保存即可。</p>
           <p id="platformLabel" class="small-copy"></p>
           <p id="diagnosticsInfo" class="small-copy" role="status" data-i18n="读取中">读取中</p>
+          <button class="ghost-btn" id="copyDiagnostics" data-i18n="复制脱敏诊断报告">复制脱敏诊断报告</button>
+          <textarea readonly hidden id="diagnosticText" rows="6" aria-label="诊断报告" data-i18n-aria-label="诊断报告"></textarea>
           <p id="recoveryInfo" class="small-copy" hidden></p>
         </details>
         <details data-windows-only class="local-diagnostics settings-section">
           <summary data-i18n="数据说明">数据说明</summary>
-          <p id="quotaModeHint" class="small-copy" data-i18n="当前账号读取在线额度与本地日志；备用账号仅在手动刷新或自动切换前查询。">当前账号读取在线额度与本地日志；备用账号仅在手动刷新或自动切换前查询。</p>
+          <p id="quotaModeHint" class="small-copy" data-i18n="后台额度刷新和定时保活可分别关闭。手动查询、自动切换、Windows 订阅检查与更新检查独立运行。">后台额度刷新和定时保活可分别关闭。手动查询、自动切换、Windows 订阅检查与更新检查独立运行。</p>
 
         </details>
         <section class="app-about settings-section" aria-label="关于" data-i18n-aria-label="关于">
@@ -281,7 +284,7 @@
     <script src="./i18n.js"></script>
     <script src="./shared-quota.js"></script>
     <script src="./login-item-ui.js"></script>
-    <script src="./app.js"></script>
+    <script type="module" src="./app.mjs"></script>
     <script src="./updates.js"></script>
     <script src="./glass.js"></script>
   </body>

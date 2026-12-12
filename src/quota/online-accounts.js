@@ -414,7 +414,7 @@ function createOnlineAccounts(deps) {
       const content = context.content, auth = JSON.parse(content), fp = digest(content);
       const attempt = attempts.get(id);
       if (attempt?.fingerprint === fp && attempt.retryAt > now()) return { renewed: false };
-      if (!shouldRenew(auth, now())) return { renewed: false };
+      if (deps.keepAliveEnabled?.() === false || !shouldRenew(auth, now())) return { renewed: false };
       let response;
       try {
         response = await request(TOKEN_URL, { method: "POST", body: { client_id: CLIENT_ID,

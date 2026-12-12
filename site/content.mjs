@@ -29,7 +29,7 @@ export const translations = {
   statExplanation: "The scope affects local usage only, not the current account quota. Cached input and reasoning output are already included in the totals.",
   restartOnSwitch: "Restart Codex after switching",
   autoSwitch: "Auto-switch when quota runs out",
-  autoSwitchHelp: "Windows: restart Codex and resume the task, with 15 seconds to cancel before switching.",
+  autoSwitchHelp: "Windows: restart Codex and resume the task, with 30 seconds to cancel before switching.",
   autoReset: "Use reset credits automatically",
   autoResetHelp: "Requires auto-switch. When no account is available, use one reset credit for a backup account with exhausted weekly quota. You can cancel before it is used.",
   screenshotsTitle: "View the desktop interface · Sample accounts",

@@ -83,7 +83,7 @@ async function validatePersistence() {
     ? { app: { requestSingleInstanceLock: () => false, quit() {}, on() {} } }
     : name === "./subscription-client" ? { createSubscriptionReader: (value) => { deps = value; return {}; } } : realRequire(name),
     process, __dirname: path.dirname(filename), console, Buffer, setTimeout, clearTimeout, setInterval, clearInterval });
-  vm.runInContext(fs.readFileSync(filename, "utf8"), sandbox);
+  require("./main-fixture").loadMain(sandbox);
   const identity = { userId: "workspace", subject: "person", planType: "plus" };
   const subscription = { source: "online-subscription", activeUntil: "2026-11-09T00:00:00.000Z", checkedAt: new Date(NOW).toISOString() };
   const account = { id: "saved", identity: { ...identity }, subscription: clone(subscription) };

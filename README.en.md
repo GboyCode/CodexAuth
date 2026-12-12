@@ -30,13 +30,13 @@ Codex account switcher, Codex multi account, Codex App account manager, OpenAI C
 
 - **Sign-in and account management**: official browser authentication from the panel, automatic encrypted import without logging out, existing-login import, account names and switching.
 - **Credential protection and migration**: Windows DPAPI / macOS Keychain snapshots, backups before changes, password-encrypted `.codexauth` import/export, and stale-credential warnings.
-- **Automatic recovery (Windows, opt-in)**: native quota-failure detection, a customizable cancellable countdown (15 seconds by default), idle-task and live-quota checks, and continuation of eligible tasks and goals.
+- **Automatic recovery (Windows and macOS, opt-in)**: native quota-failure detection, a customizable cancellable countdown (30 seconds by default), idle-task and live-quota checks, and continuation of eligible tasks and goals.
 - **Account selection**: Plus, five-hour Business, then weekly-only Business; skip unreset windows with at most 2% remaining, and try Business with unknown quota last.
 - **Quota overview** shows session and weekly balances, reset times and saved account snapshots.
 - **Widget and privacy display**: main window, tray and quick-switch widget; hide emails in the quota overview and expand credential-storage or compatibility details.
 - **Updates and project links**: checks on startup and prompts when a newer release is available, with manual checks, GitHub and developer WeChat links.
 
-Windows keeps its desktop widget. On macOS the outer menu bar ring shows the remaining session quota and the inner ring shows the remaining weekly quota. Hover for percentages, account and snapshot time, or click to open the account panel. Both platforms support optional automatic recovery. Enabling it watches paginated Codex turns for quota failures. A compatible desktop with thread queue support is required. The cancellable countdown defaults to 15 seconds. Recovery reopens the original chat and brings it forward after queueing the continuation. If a completed turn uses the last of the five-hour or weekly allowance, a live quota check precedes the countdown. The switcher then returns to the completed chat without submitting another message. The macOS menu bar refreshes the current account’s local snapshot every minute with immediate manual refresh; when SQLite has no quota snapshot, at most five recent session files are read. Native macOS sign-in, Keychain, Tahoe icons and menu bar interactions still require end-to-end testing.
+Windows keeps its desktop widget. On macOS the outer menu bar ring shows the remaining session quota and the inner ring shows the remaining weekly quota. Hover for percentages, account and snapshot time, or click to open the account panel. Both platforms support optional automatic recovery. Enabling it watches paginated Codex turns for quota failures. A compatible desktop with thread queue support is required. The cancellable countdown defaults to 30 seconds. Recovery reopens the original chat and brings it forward after queueing the continuation. If a completed turn uses the last of the five-hour or weekly allowance, a live quota check precedes the countdown. The switcher then returns to the completed chat without submitting another message. The macOS menu bar refreshes the current account’s local snapshot every minute with immediate manual refresh; when SQLite has no quota snapshot, at most five recent session files are read. Native macOS sign-in, Keychain, Tahoe icons and menu bar interactions still require end-to-end testing.
 
 ## Screenshots
 
@@ -77,7 +77,7 @@ CodexAuth Switch is intentionally scoped to the local Codex login file and the a
 - It does not delete `~/.codex/sessions`.
 - It does not write to `logs_2.sqlite`.
 - It does not upload credentials, account data, logs or usage to the project author or third parties. User-triggered official sign-in and continuation communicate with OpenAI through Codex.
-- Codex owns active-account quota reads and renewal; updated `auth.json` contents are synchronized into encrypted snapshots.
+- Codex renews the active login. CodexAuth synchronizes the latest `auth.json` into encrypted snapshots and supports read-only online quota checks on macOS.
 - Standby quota reads send the access token and workspace ID to `https://chatgpt.com/backend-api/wham/usage`. A manual refresh also reads the reset balance from `wham/rate-limit-reset-credits` on the same host. Only opt-in reset recovery can call `/consume`. Refresh credentials go to `https://auth.openai.com/oauth/token`. No conversation or usage logs are sent, and redirects are refused.
 
 Features that intentionally affect Codex App runtime state include account switching, reauth, deleting the active account, restarting Codex App, and opt-in automatic switching and continuation. These actions may update `config.toml`, replace or remove the current `auth.json`, and restart Codex App so the new local login state takes effect. Automatic continuation also asks the local Codex interface to verify the active account's quota and send a continuation prompt; Codex itself performs the associated service requests.
@@ -108,9 +108,9 @@ Backups created before operating on the active login are stored in:
 - Windows: `%APPDATA%\codex-auth-switcher\backups`
 - macOS: `~/Library/Application Support/codex-auth-switcher/backups`
 
-Codex renews the active account, and CodexAuth watches and encrypts the latest `auth.json`. Standby credentials renew only during a manual quota refresh or pre-switch check, when the access token expires within five minutes, or the last renewal is older than seven days or unknown. A quota HTTP 401 permits one renewal and retry. Renewal shares the account-mutation queue with switching, importing and deletion. Replacement credentials are atomically encrypted before further queries or mutations; failed writes retain the pending replacement, block account changes and are retried before exit.
+Codex renews the active account, and CodexAuth watches and encrypts the latest `auth.json`. Standby credentials can renew during scheduled keep-alive or quota checks when the access token expires within five minutes, or the last renewal is older than seven days or unknown. A quota HTTP 401 permits one renewal and retry. Renewal shares the account-mutation queue with switching, importing and deletion. Replacement credentials are atomically encrypted before further queries or mutations; failed writes retain the pending replacement, block account changes and are retried before exit.
 
-Renewal does not guarantee a permanent login. Definitively expired, revoked or reused refresh tokens require sign-in again; network errors and rate limits retain credentials and back off. There is no background renewal without a quota check, so accounts left unused for a long time may need to sign in again. Separate sign-ins per machine are recommended because concurrent refresh-token rotation on different machines can invalidate saved copies.
+Renewal does not guarantee a permanent login. Definitively expired, revoked or reused refresh tokens require sign-in again; network errors and rate limits retain credentials and back off. An inactive account may still need a new sign-in. Separate sign-ins per machine are recommended because concurrent refresh-token rotation on different machines can invalidate saved copies.
 
 The newest 60 encrypted backups are retained. Atomic-write temporary files older than one hour are cleaned at startup so long-running switching and usage tracking do not create unbounded cache growth.
 
@@ -121,10 +121,10 @@ When switching accounts, the app:
 1. Decrypts and validates the target snapshot and identity.
 2. Checks for conflicts before stopping the desktop and its app-server when restart is enabled, or requires clients to be closed first. Manual switching on Windows lists conflicting CLI or daemon processes by name, PID and path, with options to cancel or end them and continue. Automatic switching reports conflicts without ending independent processes.
 3. Reads the final old credential, saves it, and creates an encrypted backup; backup failure blocks replacement.
-4. Rechecks client shutdown and target identity, then atomically replaces `auth.json` through a temporary file.
-5. Reads back the identity, updates saved account metadata and starts Codex if enabled.
+4. Writes an encrypted journal, verifies Codex has exited and atomically replaces each affected project, backup, login and installation file.
+5. Verifies the files, commits the account index and starts Codex if enabled.
 
-The temporary-file plus atomic-rename approach reduces the chance that Codex App reads a partially written `auth.json`.
+After an interruption, the next launch uses the index commit ID to decide whether to roll back. Recovery only rewrites files that still match the interrupted switch. A conflict preserves the external change and the encrypted `switch.pending` journal.
 
 On Windows, restart stops the desktop process group belonging to the Codex installation. On macOS, it detects the current `ChatGPT` or legacy `Codex` application process, waits for it to exit, and relaunches it through Launch Services.
 
@@ -144,21 +144,25 @@ This does not bypass or replace official login. The real login still happens ins
 
 ### Automatic Switching and Continuation
 
-The optional recovery toggle is off by default. Every 3 seconds it checks local tasks for explicit new quota failures or goals in `usageLimited`. A nearly empty widget estimate alone does not trigger switching.
+The optional recovery toggle is off by default. Every 3 seconds it checks local tasks for new quota failures, revoked login interruptions or goals in `usageLimited`. A nearly empty widget estimate alone does not trigger switching.
 
 Native quota exhaustion during context compaction also triggers recovery, even when the desktop interface omits the error code or the widget balance has not caught up. Ordinary compaction failures, network errors and manual interruptions do not trigger recovery.
 
 Before switching, live local task states are read through the desktop interface without requiring the interrupted task to remain running. Paginated history checks omit old messages so oversized history cannot block the reminder. Failed reads or running tasks still defer switching.
 
-The Switch countdown setting accepts whole numbers from 1 to 300 seconds and defaults to 15. Adjust with − / + or type a value, then click Confirm (or press Enter) to save locally. A Saved label confirms success; closing settings discards unconfirmed edits. Changes apply to the next countdown; an already visible reminder keeps its original duration. Account switches and reset-card reminders share this setting.
+The Switch countdown setting accepts whole numbers from 1 to 300 seconds and defaults to 30. Adjust with − / + or type a value, then click Confirm (or press Enter) to save locally. A Saved label confirms success; closing settings discards unconfirmed edits. Changes apply to the next countdown; an already visible reminder keeps its original duration. Account switches and reset-card reminders share this setting.
 
 Candidates are grouped as Plus, Business with a five-hour limit, weekly-only Business, Business with unknown windows, then other plans. Within a group, the nearest reset comes first, with remaining balance breaking ties. Missing records can be checked online; reauthentication flags and known unreset exhaustion exclude accounts. Live availability is required before the cancellable countdown and queried again afterward, before closing Codex. Unknown or failed checks keep the current account. All returned model pools are retained and checked conservatively: a pool with 2% or less remaining or incomplete data blocks automatic switching. A passed reset is not proof of replenishment. Other work must finish first, and target identity and availability are still verified through Codex after switching. Goal objective, budget and accounting are preserved.
 
-This continues existing context rather than restoring process state. Manual account operations cancel pending recovery; uncertain sends are never replayed. Recovery tries to open the first confirmed task once. Requires a compatible Windows desktop interface and never automatically consumes reset credits.
+This continues existing context rather than restoring process state. Manual account operations cancel pending recovery; uncertain sends are never replayed. Recovery tries to open the first confirmed task once. Requires a compatible desktop interface. Using reset credits requires separate opt-in on Windows.
 
 ### Quota Mode
 
-On Windows, active-account quota is read through Codex every 30 seconds, with local logs and timestamped snapshots as fallback. Other platforms retain local reads for the active account. Standby accounts are queried only on manual refresh or before automatic switching, with renewal when needed; there are no startup or periodic batch queries. Closing Codex therefore leaves no standby polling requests, while manual refresh remains available in expanded account details. Requests share a one-minute cache, deduplicate concurrent reads and back off on failure. The post-countdown query bypasses the success cache. Quota sources use consistent online snapshot, local snapshot and local cache labels. Failed checks preserve the last successful snapshot and its timestamp, with an error; an old snapshot never authorizes automatic switching.
+On Windows, active-account quota is read through Codex every 30 seconds, with local logs and timestamped snapshots as fallback. macOS supports both local and online checks. Requests share a one-minute cache, deduplicate concurrent reads and back off on failure. The post-countdown query bypasses the success cache. Quota sources use consistent online snapshot, local snapshot and local cache labels. Failed checks preserve the last successful snapshot and its timestamp, with an error; an old snapshot never authorizes automatic switching.
+
+- **Background quota refresh** is enabled by default. Standby accounts and the macOS active account normally refresh every 1–2 hours. Scheduled checks run at least five minutes apart. Resets can advance checks, while rate limits and large account lists may delay them. Opening Usage also checks snapshots older than 15 minutes.
+- **Keep standby accounts signed in** is enabled by default. Checks run about 90 seconds after launch, after waking and every six hours. Quota queries can still renew credentials when this setting is off. Closing the Codex desktop alone does not stop CodexAuth background requests.
+- The two settings are independent. Manual checks, automatic recovery, Windows subscription checks at startup and hourly, and update checks run separately. Expand an account to see its last check and next scheduled refresh. Settings → Storage and diagnostics can copy a redacted report with version, platform, counts and scheduling status. It excludes account identifiers, paths and credentials.
 
 ### Weekly Reset Fallback (Windows, Optional)
 
@@ -166,7 +170,7 @@ The automatic-switch settings include an opt-in weekly reset fallback, disabled 
 
 Card details are read only when reset fallback is needed. The plan priority above is preserved; accounts within the same group are ranked by their earliest-expiring eligible full reset, with known expiration before an unspecified date and stable account-ID order for ties. Expired or malformed dates are excluded. Each account also uses its earliest eligible card. Details have a one-minute cache and failure backoff, with no periodic polling.
 
-The cancellable warning uses the configured duration (15 seconds by default) and identifies the one-credit redemption. Quota and card details are fetched fresh afterward; if the selected card or expiration changes, selection and countdown must run again instead of silently spending a different card. After checking idle tasks, the original failure, identity, settings and expiration, the selected card is redeemed. Switching requires a fresh successful quota check afterward. Account, credit and idempotency identifiers are persisted before POST. An uncertain result or quota that remains unavailable pauses further automatic redemptions across restarts, without retrying POST or spending another card. Check Codex Usage and refresh that account to confirm recovery. The same exhaustion window cannot be redeemed twice.
+The cancellable warning uses the configured duration (30 seconds by default) and identifies the one-credit redemption. Quota and card details are fetched fresh afterward; if the selected card or expiration changes, selection and countdown must run again instead of silently spending a different card. After checking idle tasks, the original failure, identity, settings and expiration, the selected card is redeemed. Switching requires a fresh successful quota check afterward. Account, credit and idempotency identifiers are persisted before POST. An uncertain result or quota that remains unavailable pauses further automatic redemptions across restarts, without retrying POST or spending another card. Check Codex Usage and refresh that account to confirm recovery. The same exhaustion window cannot be redeemed twice.
 
 According to [OpenAI's reset documentation](https://help.openai.com/en/articles/20001498-how-banked-codex-resets-work), a full reset changes the weekly reset date. Requests use the machine's current network route; there is no per-account IP isolation or new periodic polling. Redemption requires a running Codex recovery flow. The signed-in account remains managed by Codex; this feature redeems only standby Plus / Business accounts. Tokens are sent only to the fixed official `wham/rate-limit-reset-credits` and `/consume` endpoints on `https://chatgpt.com/backend-api/`.
 
@@ -200,7 +204,7 @@ ws://
 wss://
 ```
 
-Renderer pages remain offline and receive no credentials or network access. The main process queries standby quota and renews credentials at fixed official HTTPS endpoints, and delegates active-account quota reads to Codex. Saved online results are bound to the account identity and encrypted credential version.
+Renderer pages remain offline and receive no credentials or network access. The main process queries standby quota and renews credentials at fixed official HTTPS endpoints, and reads active-account quota through Codex or an online check on macOS. Saved online results are bound to the account identity and encrypted credential version.
 
 The app checks for updates once, three seconds after startup; manual checks remain available in Settings. These main-process HTTPS requests use this repository's fixed public GitHub endpoint without reading GitHub login data or Codex credentials. Startup checks only prompt for a newer release; current or older releases and network failures stay silent. Only matching OS and architecture installer links within this repository are accepted. Download opens the browser after a click; installation remains manual.
 
@@ -255,10 +259,11 @@ The app clears the current local login and restarts Codex App. You then complete
 
 ## Development
 
-### Syntax Check
+### Automated checks
 
 ```powershell
-npm run lint
+npm run verify
+npm run test:ui
 ```
 
 ### Validate Quota Logic
@@ -306,13 +311,18 @@ The `release` directory is a local build artifact and is not committed to Git by
 
 ## Project Structure
 
+[Main process module guide (Chinese)](docs/main-process.md) · [Renderer module guide (Chinese)](docs/renderer.md)
+
 ```text
-src/main.js                         Electron main process, local file access, account switching, quota logic
+src/main.js                         Electron instance, startup and shutdown
+src/main/                           Account, quota, process, window, tray and IPC controllers
+src/accounts/                       Account index queue, switch preparation and rollback
+src/quota/                          Quota sources, caches and scheduling
 src/preload.js                      Safe IPC bridge
 src/ui/index.html                   Main window page
-src/ui/app.js                       Main window renderer logic
+src/ui/app.mjs                      Main window entry and src/ui/panel/ modules
 src/ui/widget.html                  Floating quick-view widget page
-src/ui/widget.js                    Floating widget renderer logic
+src/ui/widget.mjs                   Floating widget entry and src/ui/widget/ modules
 scripts/generate-icon.js            Local icon generation
 scripts/start-dev-hidden.ps1        Hidden debug start script
 scripts/validate-quota-estimate.js  Quota replay validation script

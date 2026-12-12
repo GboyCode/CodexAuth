@@ -91,21 +91,15 @@ async function run() {
     }
     await evaluate(`document.body.classList.remove('pinned')`);
 
-    const mainSource = await fs.readFile(path.resolve(__dirname, "../src/main.js"), "utf8");
     const pinContext = vm.createContext({
-      widgetAlwaysOnTop: false, widgetWindow: win, widgetResizeSession: null,
-      widgetManualSize: false, widgetDockState: { collapsed: false },
-      createWidgetWindow: () => win,
-      finishWidgetResize: () => { pinContext.widgetResizeSession = null; },
-      expandWidgetDock: () => {}, resetWidgetDockState: () => {}, scheduleWidgetDockCheck: () => {},
-      screen: { getCursorScreenPoint: () => ({ x: 100, y: 100 }) },
-      VALID_RESIZE_EDGES: new Set(["nw"]),
+      require: name => name === "electron" ? { app, screen: { getCursorScreenPoint: () => ({ x: 100, y: 100 }) } }
+        : require("node:module").createRequire(path.resolve(__dirname, "../src/main.js"))(name),
+      process, console, setTimeout, clearTimeout, setInterval, clearInterval,
     });
-    for (const name of ["setWidgetTopmost", "startWidgetResize", "updateWidgetResize", "collapseWidgetToDock", "collapseWidgetDock"]) {
-      const start = mainSource.indexOf(`function ${name}(`);
-      const end = mainSource.indexOf("\nfunction ", start + 1);
-      vm.runInContext(mainSource.slice(start, end), pinContext);
-    }
+    const controller = require("./main-fixture").loadMain(pinContext, "main/widget");
+    pinContext.widgetWindow = win;
+    pinContext.createWidgetWindow = () => win;
+    pinContext.finishWidgetResize = () => { pinContext.widgetResizeSession = null; };
     ipcMain.handle("widget-test:set-pinned", (_event, pinned) => pinContext.setWidgetTopmost(pinned));
     assert.equal(pinContext.startWidgetResize("nw").ok, true);
     const originalBounds = win.getBounds();
@@ -133,13 +127,14 @@ async function run() {
         assert.equal(pinContext.widgetResizeSession, null, "pinning cancels an active edge resize");
         assert.equal(pinContext.startWidgetResize("nw").ok, false);
         assert.equal(pinContext.updateWidgetResize().ok, false);
-        assert.equal(pinContext.collapseWidgetToDock().ok, false);
-        pinContext.collapseWidgetDock({ force: true });
+        assert.equal(controller.collapseWidgetToDock().ok, false);
+        assert.equal(controller.collapseWidgetToDock().reason, "pinned");
         assert.deepEqual(win.getBounds(), originalBounds, "pinning and rejected movement must retain the position");
       }
     }
     assert.equal(pinContext.startWidgetResize("nw").ok, true, "unpinning restores edge resize");
     pinContext.finishWidgetResize();
+    controller.clearWidgetDockTimers();
     await evaluate(`(async () => {
       widgetFixture.failNextPin = true;
       document.querySelector('#pinBtn').click();
@@ -148,14 +143,12 @@ async function run() {
     assert.equal(await evaluate(`document.body.classList.contains('pinned')`), false, "failed pinning restores the unlocked UI");
     assert.equal(win.isMovable(), true);
 
-    const sizingConstants = mainSource.match(/^const WIDGET_(?:BASE_HEIGHT|ACCOUNT_ROW_DELTA|MIN_ACCOUNT_ROWS) = .+;$/gm).join("\n");
-    const sizingFunction = mainSource.slice(mainSource.indexOf("function widgetHeightForAccounts("), mainSource.indexOf("function widgetMaxHeightForBounds("));
-    const heightForAccounts = vm.runInNewContext(`${sizingConstants}\n${sizingFunction}\nwidgetHeightForAccounts`);
+    const heightForAccounts = pinContext.widgetHeightForAccounts;
     await evaluate(`widgetFixture.allAccounts = [...widgetFixture.snapshot.accounts]`);
     for (const count of [2, 7]) {
       const height = heightForAccounts(count);
       win.setContentSize(304, height);
-      await evaluate(`widgetFixture.snapshot.accounts = widgetFixture.allAccounts.slice(0, ${count}); refresh(true)`);
+      await evaluate(`widgetFixture.snapshot.accounts = widgetFixture.allAccounts.slice(0, ${count}); widgetFixture.notify({ scope: "accounts" })`);
       await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
       const layout = await evaluate(`(() => {
         const list = document.querySelector('.account-list');
@@ -177,7 +170,7 @@ async function run() {
     })()`);
     win.webContents.sendInputEvent({ type: "mouseDown", ...point, button: "left", clickCount: 1 });
     // Reproduce a timer refresh landing between pointerdown and click, with slight hand movement.
-    await evaluate(`refresh(true)`);
+    await evaluate(`widgetFixture.notify({ scope: "accounts" })`);
     win.webContents.sendInputEvent({ type: "mouseMove", x: point.x + 3, y: point.y + 2, modifiers: ["leftButtonDown"] });
     win.webContents.sendInputEvent({ type: "mouseUp", x: point.x + 3, y: point.y + 2, button: "left", clickCount: 1 });
     assert.equal(await evaluate(`document.querySelectorAll('.account-quota-popover').length`), 1,
@@ -190,7 +183,7 @@ async function run() {
       const popup = document.querySelector('.account-quota-popover');
       first.focus();
       widgetFixture.snapshot.accounts[0].quotaSnapshot.weekly = { usedPercent: 55, remainingPercent: 45 };
-      await refresh(true);
+      await widgetFixture.notify({ scope: "accounts" });
       check(rows()[0] === first, 'refresh must preserve account row identity');
       check(document.activeElement === first, 'refresh must preserve keyboard focus');
       check(document.querySelector('.account-quota-popover') === popup, 'refresh must preserve the open popup');
@@ -231,7 +224,7 @@ async function run() {
       const list = document.querySelector('#accountList');
       list.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: data, clientY: 10000 }));
       const draggedIds = rows().map(row => row.dataset.accountId).join();
-      renderAccounts(widgetFixture.snapshot);
+      await widgetFixture.notify({ scope: "accounts" });
       check(rows().map(row => row.dataset.accountId).join() === draggedIds, 'an in-flight refresh must not interrupt dragging');
       list.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }));
       await new Promise(resolve => setTimeout(resolve, 0));
@@ -242,12 +235,15 @@ async function run() {
       const beforeCancel = rows().map(row => row.dataset.accountId).join();
       handle.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: data }));
       list.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: data, clientY: 0 }));
+      widgetFixture.snapshot.accounts[0].displayName = 'changed during drag';
+      await widgetFixture.notify({ scope: "accounts" });
       handle.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: data }));
       check(rows().map(row => row.dataset.accountId).join() === beforeCancel && widgetFixture.orders.length === 1,
         'cancelling drag must restore order without saving');
       await new Promise(resolve => setTimeout(resolve, 300));
+      check(rows()[0].querySelector('strong').textContent === 'changed during drag', 'cancelling a drag flushes deferred updates');
       rows()[0].querySelector('button').click();
-      await refresh(true);
+      await widgetFixture.notify({ scope: "accounts" });
       check(rows()[0].querySelector('button').disabled && rows()[0].querySelector('button').textContent === '切换中',
         'refresh must not re-enable a pending account switch');
       widgetFixture.finishSwitch();
@@ -267,7 +263,7 @@ async function run() {
       check(!document.querySelector('#toast').classList.contains('show'), 'cancel must not show a success toast');
       rows()[0].click();
       widgetFixture.snapshot.accounts.shift();
-      await refresh(true);
+      await widgetFixture.notify({ scope: "accounts" });
       check(!document.querySelector('.account-quota-popover'), 'removing the open account must close its popup');
       rows()[0].click();
       widgetFixture.popupBeforeTimer = document.querySelector('.account-quota-popover');
@@ -286,7 +282,7 @@ async function run() {
     assert.equal(await evaluate("document.querySelector('#refreshBtn').textContent"), "Refresh");
     assert.equal(await evaluate("document.querySelector('#sessionReset').textContent"), "No data");
     assert.equal(await evaluate("document.documentElement.scrollWidth > innerWidth"), false, "English widget does not overflow");
-    await evaluate("destroyAccountPopover()");
+    await evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
     const englishPreview = path.resolve(__dirname, "../output/playwright/widget-en.png");
     await fs.mkdir(path.dirname(englishPreview), {recursive: true});
     await fs.writeFile(englishPreview, (await win.webContents.capturePage()).toPNG());

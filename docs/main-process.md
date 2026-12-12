@@ -1,0 +1,25 @@
+# Electron 主进程
+
+入口 `src/main.js` 负责单实例、初始化顺序和退出。业务模块放在 `src/main/`，每个服务管理自己的定时器和监听器。新增加的长期任务需要在服务的 `dispose()` 中释放，并由入口的退出流程调用。
+
+## 从功能定位代码
+
+| 功能 | 从这里开始 | 相关模块 |
+| --- | --- | --- |
+| 渲染进程请求 | `ipc.js` | `src/preload.js`、`navigation.js`、`dialogs.js` |
+| 登录、切换、导入导出 | `login.js`、`account-actions.js`、`portable.js` | `identity.js`、`vault.js`、`auth-watcher.js` |
+| 索引写入与恢复 | `account-store.js` | `files.js`、`paths.js`、`src/accounts/` |
+| 展示数据 | `app-state.js`、`account-views.js` | `preferences.js`、`settings.js`、`src/diagnostics.js` |
+| 本地额度 | `dashboard.js`、`local-quota.js` | `quota-watchers.js`、`quota-cache.js`、`snapshots.js` |
+| 在线额度与保活 | `quota-refresh.js`、`quota-actions.js` | `subscriptions.js`、`src/quota/` |
+| 自动恢复 | `recovery.js` | `src/auto-recovery.js`、`src/mac-recovery.js` |
+| 客户端进程 | `codex-processes.js` | `commands.js`、`config.js` |
+| 窗口、托盘与更新 | `windows.js`、`tray.js`、`updates.js` | `notifications.js`、`views.js` |
+| 浮窗 | `widget.js` | `widget-dock.js`、`widget-geometry.js` |
+
+## 维护约定
+
+- 账号操作通过 `runAccountOperation` 串行执行。索引变更通过 `mutateIndex` 提交。已经持有队列的操作调用相应的内部函数，避免重复等待同一个队列。
+- `runtime.js` 保存跨服务共享的运行状态和服务实例，`views.js` 保存窗口及托盘引用。各模块私有状态留在所属文件。模块之间保持单向依赖，托盘刷新通过 `notifications.bindTray` 注册。
+- 将界面需要的字段投影到公开账号数据。诊断报告只保留允许的字段。不要把凭据、原始账号记录或恢复日志交给渲染进程。
+- `npm run verify` 检查语法、主进程模块依赖、IPC、退出清理和业务回归。界面运行 `npm run test:ui`，macOS 另运行 `npm run macos:validate`。测试使用模拟账号与隔离目录。

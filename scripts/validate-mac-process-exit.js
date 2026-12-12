@@ -17,7 +17,7 @@ async function scenario({ exitAt = 450, scanError = false } = {}) {
     __dirname: path.dirname(filename), process: { ...process, platform: 'darwin', env: {} },
     Buffer, console, Date: { now: () => now }, setTimeout, clearTimeout, setInterval, clearInterval,
   });
-  vm.runInContext(fs.readFileSync(filename, 'utf8'), context);
+  require("./main-fixture").loadMain(context);
   context.wait = async ms => { now += ms; };
   context.runProcess = async (command, args) => {
     const xIdx = args.indexOf('-x');

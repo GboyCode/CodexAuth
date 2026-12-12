@@ -24,7 +24,7 @@ async function run() {
     __dirname: path.dirname(filename), process: { ...process, platform: "darwin", env: {} },
     Buffer, console, setTimeout: unexpected, setInterval: unexpected, clearTimeout() {}, clearInterval() {},
   });
-  vm.runInContext(fs.readFileSync(filename, "utf8"), context);
+  require("./main-fixture").loadMain(context);
   context.getSubscriptions = unexpected;
   context.getOnlineAccounts = unexpected;
   context.walkSessionFiles = unexpected;

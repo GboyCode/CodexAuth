@@ -110,7 +110,7 @@ async function storage(root) {
   } : name === "node:child_process" ? { spawn() { throw new Error("unexpected process"); } } : realRequire(name),
     __dirname: path.dirname(filename), process: { ...process, env: { ...process.env, CODEX_HOME: home } },
     Buffer, console, setTimeout, clearTimeout, setInterval, clearInterval });
-  vm.runInContext(await fs.readFile(filename, "utf8"), sandbox);
+  require("./main-fixture").loadMain(sandbox);
   sandbox.protectText = async (value) => `VAULT:${Buffer.from(value).toString("base64")}`;
   sandbox.unprotectText = async (value) => Buffer.from(value.trim().slice(6), "base64").toString();
   await sandbox.ensureStoreDirs();

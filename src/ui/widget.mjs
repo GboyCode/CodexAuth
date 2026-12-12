@@ -1,0 +1,71 @@
+import { renderQuotaWindows } from "./shared/meters.mjs";
+import { createPoll, createRefreshQueue } from "./shared/refresh.mjs";
+import { api, identityLabel, q, t } from "./shared/ui.mjs";
+import { renderAccounts, wireRows } from "./widget/accounts.mjs";
+import { els, isMacPanel, showToast } from "./widget/context.mjs";
+import { restartArmed, wireControls } from "./widget/controls.mjs";
+import { wirePanelFocus } from "./widget/layout.mjs";
+import { wirePopover } from "./widget/popover.mjs";
+import { deferWhileDragging, wireReorder } from "./widget/reorder.mjs";
+
+document.body.classList.toggle("mac-tray-panel", isMacPanel);
+const REFRESH_MS = isMacPanel ? 60000 : 5000;
+
+function renderQuotaFreshness(quota) {
+  els.quotaFreshness.textContent = q.quotaFreshnessLabel(quota, { compact: true, inline: true });
+  els.quotaFreshness.title = q.quotaFreshnessLabel(quota, { compact: true });
+}
+
+function render(snapshot, dashboard) {
+  if (window.CodexI18n.setLanguage(snapshot?.settings?.language)) {
+    const label = document.body.classList.contains("pinned") ? t("取消钉住：恢复拖动") : t("钉住：置顶并锁定位置");
+    els.pinBtn.title = label;
+    els.pinBtn.setAttribute("aria-label", label);
+    if (restartArmed) els.restartBtn.textContent = t("确认重启");
+  }
+  els.currentIdentity.textContent = snapshot.current?.exists ? identityLabel(snapshot.current) : t("未检测到登录");
+  const quota = dashboard?.quota;
+  renderQuotaWindows(els, quota, true);
+  renderQuotaFreshness(quota);
+  els.resetCreditsInfo.textContent = q.resetCreditsLabel(quota?.resetCredits, { compact: true, inline: true });
+  els.resetCreditsInfo.title = q.resetCreditsLabel(quota?.resetCredits);
+  renderAccounts(snapshot);
+}
+
+const readWidget = createRefreshQueue(async force => {
+  if (deferWhileDragging(force)) return;
+  try {
+    const [snapshot, dashboard] = await Promise.all([
+      api.getState(), api.getQuota(isMacPanel && force ? { force: true } : undefined),
+    ]);
+    if (deferWhileDragging(force)) return;
+    render(snapshot, dashboard);
+    if (force) showToast(t("已刷新本地数据"));
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : String(error));
+  }
+});
+
+function refresh(silent = true, queue = true) {
+  if (deferWhileDragging(!silent)) return;
+  return readWidget({ force: !silent, queue });
+}
+
+wirePanelFocus();
+wireControls();
+wirePopover(refresh);
+wireReorder(refresh);
+wireRows(refresh);
+els.refreshBtn.addEventListener("click", () => refresh(false));
+api.onStateChanged(payload => {
+  if (document.hidden) return;
+  if (payload?.scope === "accounts" || payload?.scope === "quota") return refresh();
+});
+
+const poll = createPoll(REFRESH_MS, () => refresh(true, false));
+function syncVisibility() {
+  poll(!document.hidden);
+  if (!document.hidden) refresh();
+}
+document.addEventListener("visibilitychange", syncVisibility);
+syncVisibility();

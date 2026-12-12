@@ -34,7 +34,7 @@ function fixture(store) {
     __dirname: path.dirname(filename), process, Buffer, console, setInterval, clearInterval,
     setTimeout: (fn) => { timers.set(++timerId, fn); return timerId; },
     clearTimeout: (id) => timers.delete(id), initialSettings: clone(store.value.settings) });
-  vm.runInContext(fs.readFileSync(filename, "utf8"), context);
+  require("./main-fixture").loadMain(context);
   vm.runInContext("runtimeSettings = normalizeSettings(initialSettings)", context);
   context.currentWidgetBoundsForPersistence = () => anchor;
   context.hardenWindowNavigation = () => {};

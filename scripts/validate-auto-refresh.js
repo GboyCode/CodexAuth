@@ -206,5 +206,46 @@ const {
   assert.equal(disabled.ran, false);
   refresher.stop();
 
+  scheduledTimers.clear();
+  let unavailable = false;
+  const list = { accounts: [] };
+  const attempts = [];
+  const scheduler = createAutoQuotaRefresher({
+    now: () => clock, random: () => 0, setTimeout: fakeSetTimeout, clearTimeout: fakeClearTimeout,
+    listAccounts: async () => { if (unavailable) throw Error("temporary"); return list; },
+    refreshBackupAccount: async () => {
+      attempts.push(clock);
+      return attempts.length === 1 ? { httpStatus: 429, retryAt: clock + 3600000 } : { refreshed: true };
+    },
+  });
+  const advance = async () => {
+    assert.equal(scheduledTimers.size, 1);
+    const timer = [...scheduledTimers.values()][0];
+    clock = timer.fireAt;
+    scheduledTimers.delete(timer.id);
+    timer.fn();
+    await tick();
+  };
+  scheduler.configure(true);
+  await tick();
+  assert.equal(scheduledTimers.size, 0);
+  list.accounts = ["a", "b", "c"].map(id => ({ id }));
+  await scheduler.accountsChanged(list);
+  assert.equal(scheduledTimers.size, 1);
+  unavailable = true;
+  await scheduler.scheduleNextReset();
+  assert.equal(scheduler.getStatus().retryAt, clock + 5000);
+  unavailable = false;
+  await advance();
+  assert.equal(scheduler.getStatus().retryAt, null);
+  await advance();
+  await advance();
+  await advance();
+  assert.equal(attempts.length, 3);
+  assert.ok(attempts[1] - attempts[0] >= 3600000);
+  assert.ok(attempts[2] - attempts[1] >= DEFAULT_MIN_ACCOUNT_GAP_MS);
+  scheduler.stop();
+  assert.equal(scheduledTimers.size, 0);
+
   console.log("Auto quota refresh validation passed: 1-2h per-account randomized staggering, minimum spacing, single-account ticks, reset pull-in, wake re-spread, 429 backoff and deferred startup.");
 })().catch((error) => { console.error(error); process.exitCode = 1; });

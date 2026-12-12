@@ -112,11 +112,12 @@ assert.ok(Object.hasOwn(english, AUTH_REVOKED_REASON), "English translation for 
 
 // 5. The poller must not be gated to Windows only.
 const main = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
-const poller = main.match(/function startAuthRevocationPolling\(\) \{[\s\S]*?\n\}/)?.[0] ?? "";
+const watcher = fs.readFileSync(path.join(__dirname, "../src/main/auth-watcher.js"), "utf8");
+const poller = watcher.match(/function startAuthRevocationPolling\(\) \{[\s\S]*?\n\}/)?.[0] ?? "";
 assert.ok(poller, "startAuthRevocationPolling exists");
 assert.ok(!/isMac/.test(poller), "revocation polling runs on macOS too");
 assert.match(main, /startAuthRevocationPolling\(\);/, "polling is started");
-assert.ok(!/writeTextAtomic|atomicWriteAuth|renew/.test(main.match(/async function checkActiveAuthRevocation[\s\S]*?\n\}/)?.[0] ?? "x"),
+assert.ok(!/writeTextAtomic|atomicWriteAuth|renew/.test(watcher.match(/async function checkActiveAuthRevocation[\s\S]*?\n\}/)?.[0] ?? "x"),
   "revocation check never writes auth.json or refreshes tokens");
 
 console.log("auth revocation validation passed");

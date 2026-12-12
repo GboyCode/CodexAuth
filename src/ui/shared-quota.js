@@ -1,5 +1,21 @@
 (function initSharedQuotaUi(global) {
   const t = (...args) => global.CodexI18n.t(...args);
+  const formats = {
+    clock: { hour: "2-digit", minute: "2-digit" },
+    calendar: { month: "numeric", day: "numeric" },
+    stamp: { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" },
+    expiry: { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" },
+    shortDate: { month: "2-digit", day: "2-digit" },
+  };
+  const formatters = new Map();
+
+  function formatDateTime(date, style = "stamp") {
+    const locale = global.CodexI18n.locale();
+    const key = locale + "/" + style;
+    if (!formatters.has(key)) formatters.set(key, new Intl.DateTimeFormat(locale, formats[style]));
+    return formatters.get(key).format(date);
+  }
+
   function clampPercent(value) {
     if (value === null || value === undefined || value === "") return null;
     const number = Number(value);
@@ -48,16 +64,10 @@
     const now = new Date();
     const tomorrow = new Date(now);
     tomorrow.setDate(now.getDate() + 1);
-    const time = new Intl.DateTimeFormat(window.CodexI18n.locale(), {
-      hour: "2-digit",
-      minute: "2-digit",
-    }).format(date);
+    const time = formatDateTime(date, "clock");
     if (date.toDateString() === now.toDateString()) return t("{0} 重置", time);
     if (date.toDateString() === tomorrow.toDateString()) return t("明天 {0} 重置", time);
-    const day = new Intl.DateTimeFormat(window.CodexI18n.locale(), {
-      month: "numeric",
-      day: "numeric",
-    }).format(date);
+    const day = formatDateTime(date, "calendar");
     return t("{0} {1} 重置", day, time);
   }
 
@@ -69,16 +79,10 @@
     const now = new Date();
     const tomorrow = new Date(now);
     tomorrow.setDate(now.getDate() + 1);
-    const time = new Intl.DateTimeFormat(window.CodexI18n.locale(), {
-      hour: "2-digit",
-      minute: "2-digit",
-    }).format(date);
+    const time = formatDateTime(date, "clock");
     if (date.toDateString() === now.toDateString()) return t("{0}重置", time);
     if (date.toDateString() === tomorrow.toDateString()) return t("明天{0}", time);
-    return new Intl.DateTimeFormat(window.CodexI18n.locale(), {
-      month: "numeric",
-      day: "numeric",
-    }).format(date);
+    return formatDateTime(date, "calendar");
   }
 
   function quotaWindowLabel(kind, window) {
@@ -153,18 +157,10 @@
     if (!Number.isFinite(diffMs)) return t("更新时间未知");
     const seconds = Math.max(0, Math.round(diffMs / 1000));
     if (options.compact === true && options.inline) {
-      const time = new Intl.DateTimeFormat(window.CodexI18n.locale(), {
-        hour: "2-digit",
-        minute: "2-digit",
-      }).format(date);
+      const time = formatDateTime(date, "clock");
       return `${compactQuotaFreshnessStatus(quota, seconds)} ${time}`;
     }
-    const time = new Intl.DateTimeFormat(window.CodexI18n.locale(), {
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-    }).format(date);
+    const time = formatDateTime(date, "stamp");
     return `${compactQuotaFreshnessStatus(quota, seconds)} · ${time}`;
   }
 
@@ -172,12 +168,7 @@
     if (!value) return t("更新时间未知");
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return t("更新时间未知");
-    return t("更新 {0}", new Intl.DateTimeFormat(window.CodexI18n.locale(), {
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-    }).format(date));
+    return t("更新 {0}", formatDateTime(date, "stamp"));
   }
 
   function formatRemainingText(window) {
@@ -220,14 +211,12 @@
     const until = typeof subscription?.activeUntil === "string" ? Date.parse(subscription.activeUntil) : NaN;
     if (!Number.isFinite(until)) return { label: t("到期 未知"), title: t("暂无到期日期") };
     const date = new Date(until);
-    const fullDate = new Intl.DateTimeFormat(window.CodexI18n.locale(), {
-      year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
-    }).format(date);
+    const fullDate = formatDateTime(date, "expiry");
     const checkedAt = Date.parse(subscription.checkedAt);
     let title = t("到期 {0}", fullDate);
     if (Number.isFinite(checkedAt)) title += t("\n更新 {0}", new Date(checkedAt).toLocaleDateString(window.CodexI18n.locale()));
     title += t("\n不代表自动扣费日。");
-    const label = t("到期 {0}", new Intl.DateTimeFormat(window.CodexI18n.locale(), { month: "2-digit", day: "2-digit" }).format(date));
+    const label = t("到期 {0}", formatDateTime(date, "shortDate"));
     if (until <= now) return { label: t("{0} · 待更新", label), title: t("{0}\n日期已过，待更新。", title) };
     return {
       label,
@@ -250,6 +239,7 @@
     isEstimatedWindow,
     displayRemainingPercent,
     displayUsedPercent,
+    formatDateTime,
     formatPlanType,
     relativeReset,
     quotaWindowLabel,

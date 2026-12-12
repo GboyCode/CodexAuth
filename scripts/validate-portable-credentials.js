@@ -42,7 +42,7 @@ async function main() {
         showOpenDialog: async (_window, options) => ({ canceled, filePaths: options.properties.includes("openDirectory") ? [exportParent] : selectedPaths ?? [selectedFile] }) },
     } : realRequire(name), __dirname: path.dirname(filename), process: { ...process, env: { ...process.env, CODEX_HOME: home } },
       Buffer, console, setTimeout, clearTimeout, setInterval, clearInterval });
-    vm.runInContext(await fs.readFile(filename, "utf8"), sandbox);
+    require("./main-fixture").loadMain(sandbox);
     sandbox.showAppMessageBox = async (_parent, options) => {
       assert.equal(options.defaultId, 0); assert.equal(options.cancelId, 0);
       confirmations++; return { response: confirmed };

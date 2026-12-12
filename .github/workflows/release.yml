@@ -41,10 +41,13 @@ jobs:
         run: npm ci
 
       - name: Check source
-        run: npm run lint && npm run platform:validate && npm run codex-config:validate && npm run usage:validate && npm run local-data:validate && npm run browser-cache:validate && npm run startup:validate && npm run portable:validate && npm run updates:validate && npm run auto-recovery:validate && npm run account-login:validate && npm run account-safety:validate && npm run subscription:validate
+        run: npm run verify
 
       - name: Validate icon rendering at 100% and 200% scale
         run: npm run icon:validate
+
+      - name: Validate desktop interactions
+        run: npm run test:ui
 
       - name: Build installer
         run: npm run pack:win
@@ -77,7 +80,7 @@ jobs:
         run: npm ci
 
       - name: Check source
-        run: npm run lint && npm run platform:validate && npm run codex-config:validate && npm run usage:validate && npm run local-data:validate && npm run browser-cache:validate && npm run startup:validate && npm run portable:validate && npm run updates:validate && npm run auto-recovery:validate && npm run account-login:validate && npm run account-safety:validate && npm run subscription:validate
+        run: npm run verify
 
       - name: Validate icon rendering at 100% and 200% scale
         run: npm run icon:validate

@@ -133,7 +133,7 @@ async function validateManualDispatch() {
       getStatus: () => ({ error: "Codex 本地接口响应超时，请稍后重试。" }),
     }) } : realRequire(name),
     process: { ...process, platform: "win32" }, __dirname: path.dirname(filename), console, Buffer, setTimeout, clearTimeout, setInterval, clearInterval });
-  vm.runInContext(fs.readFileSync(filename, "utf8"), sandbox);
+  require("./main-fixture").loadMain(sandbox);
   sandbox.dashboardScope = async () => scope;
   sandbox.broadcastStateChanged = () => {};
   sandbox.getSubscriptions = () => ({ check: async () => {} });
@@ -163,10 +163,11 @@ async function validateIntegration() {
     : name === "./quota/desktop-quota" ? { quotaFromDesktopUsage, createDesktopQuotaReader: () => ({ read: () => native }) } : realRequire(name),
     process: { ...process, platform: "win32" }, __dirname: path.dirname(filename), console, Buffer, Date: class extends Date { static now() { return clock; } },
     setTimeout, clearTimeout, setInterval, clearInterval });
-  vm.runInContext(fs.readFileSync(filename, "utf8"), sandbox);
+  require("./main-fixture").loadMain(sandbox);
   const old = { ...quotaFromDesktopUsage(usage(33), scope, stamp(-120000)), source: "local" };
   sandbox.readLatestLocalQuota = async () => old;
-  sandbox.readLatestSqliteRateLimitQuota = async () => null;
+  let sqlReads = 0;
+  sandbox.readLatestSqliteRateLimitQuota = async () => { sqlReads++; return null; };
   sandbox.readLocalRecords = async () => [];
   sandbox.readLocalResetCredits = async () => null;
   const account = { id: scope.accountId, identity: { planType: "plus" }, lastSwitchedAt: scope.since, quotaSnapshot: old };
@@ -192,8 +193,10 @@ async function validateIntegration() {
   assert.equal(await sandbox.saveAccountQuotaSnapshot(scope.accountId, { ...native, checkedAt: stamp(10000) }, scope.since), false);
   old.checkedAt = stamp(15000);
   assert.equal((await sandbox.readBestLocalQuota(scope, [])).source, "local-desktop", "a newer local event cannot replace a fresh official baseline");
+  assert.equal(sqlReads, 0, "fresh desktop data skips the quota fallback query");
   native = { ...native, checkedAt: stamp(-120000) };
   assert.equal((await sandbox.readBestLocalQuota(scope, [])).source, "local", "newer logs take over when native snapshot is stale");
+  assert.equal(sqlReads, 1, "stale snapshots still query the fallback");
   sandbox.readLatestLocalQuota = async () => ({ ...old, limitId: "base_model_inference", planType: null,
     session: null, weekly: { usedPercent: 4, windowMinutes: 10080 } });
   assert.equal((await sandbox.readBestLocalQuota(scope, [])).session.usedPercent, 100,

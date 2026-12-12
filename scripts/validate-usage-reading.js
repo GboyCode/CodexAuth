@@ -2,7 +2,6 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
-const vm = require("node:vm");
 const zlib = require("node:zlib");
 const { createRecordCache, parseRecordFile, aggregateUsage } = require("../src/quota/local-records");
 const { createLocalDataCache } = require("../src/quota/local-data-cache");
@@ -114,8 +113,8 @@ async function validateCache() {
 }
 
 async function validateOverviewRefresh() {
-  const source = await fs.readFile(path.join(__dirname, "../src/ui/app.js"), "utf8");
-  const first = deferred(), elements = new Map(), calls = [];
+  const { createBatchRefresh } = await import("../src/ui/panel/batch.mjs");
+  const first = deferred(), calls = [];
   let paints = 0;
   const api = {
     getAllAccountsQuota: async () => ({ accounts: ["active", "offline", "reauth", "empty-quota"].map(id => ({ id })) }),
@@ -127,19 +126,20 @@ async function validateOverviewRefresh() {
       return { refreshed: true, available: false };
     },
   };
-  const sandbox = vm.createContext({ window: { codexAuth: api, CodexQuotaUI: {}, CodexI18n: require("../src/ui/i18n") },
-    document: { documentElement: { classList: { toggle() {} } }, querySelector: (key) => {
-      if (!elements.has(key)) elements.set(key, { setAttribute(name, value) { this[name] = value; }, removeAttribute(name) { delete this[name]; } });
-      return elements.get(key);
-    } }, console });
-  vm.runInContext(source.replace(/wireEvents\(\);\s*refresh\(true\)\.catch\([^\n]+\);\s*$/, ""), sandbox);
-  sandbox.renderAllAccountsQuota = async () => { paints++; };
-  const pending = sandbox.refreshAllAccountsQuota();
+  const button = {
+    setAttribute(name, value) { this[name] = value; },
+    removeAttribute(name) { delete this[name]; },
+  };
+  const status = {};
+  const { refreshAllAccountsQuota, overviewQuotaFailure } = createBatchRefresh({
+    api, els: { overviewRefreshBtn: button, overviewRefreshStatus: status }, t: require("../src/ui/i18n").t,
+    flashRefreshState() {}, renderAllAccountsQuota: async () => { paints++; },
+  });
+  const pending = refreshAllAccountsQuota();
   await new Promise(resolve => setImmediate(resolve));
-  const button = elements.get("#overviewRefreshBtn"), status = elements.get("#overviewRefreshStatus");
   assert.equal(button.disabled, true);
   assert.equal(button.textContent, "刷新中 0/4");
-  await sandbox.refreshAllAccountsQuota();
+  await refreshAllAccountsQuota();
   assert.equal(calls.length, 1, "repeated clicks cannot start overlapping batches");
   first.resolve({ refreshed: true }); await pending;
   assert.deepEqual(calls, ["active", "offline", "reauth", "empty-quota"]);
@@ -147,14 +147,14 @@ async function validateOverviewRefresh() {
   assert.match(status.textContent, /已刷新 2\/4 个账号 · 2 个失败/);
   assert.equal(button.disabled, false); assert.equal(button["aria-busy"], undefined);
   assert.equal(button.textContent, "刷新");
-  assert.match(sandbox.overviewQuotaFailure({ id: "reauth" }), /重新登录/);
-  assert.equal(sandbox.overviewQuotaFailure({ id: "reauth", quotaSnapshot: { checkedAt: new Date(Date.now() + 1000).toISOString() } }), null,
+  assert.match(overviewQuotaFailure({ id: "reauth" }), /重新登录/);
+  assert.equal(overviewQuotaFailure({ id: "reauth", quotaSnapshot: { checkedAt: new Date(Date.now() + 1000).toISOString() } }), null,
     "a newer successful background update clears the batch failure display");
   api.getAllAccountsQuota = async () => ({ accounts: [] });
-  await sandbox.refreshAllAccountsQuota();
+  await refreshAllAccountsQuota();
   assert.equal(status.textContent, "暂无账号"); assert.equal(calls.length, 4);
   api.getAllAccountsQuota = async () => { throw new Error("list failed"); };
-  await sandbox.refreshAllAccountsQuota();
+  await refreshAllAccountsQuota();
   assert.equal(status.textContent, "list failed"); assert.equal(button.disabled, false);
 }
 

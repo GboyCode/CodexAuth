@@ -1,0 +1,89 @@
+import { renderAccounts } from "./panel/accounts.mjs";
+import { wireAccountActions } from "./panel/actions.mjs";
+import { els, state } from "./panel/context.mjs";
+import { loadDashboard, renderQuotaPanel, syncDashboardPoll, wireDashboard } from "./panel/dashboard.mjs";
+import { showToast } from "./panel/feedback.mjs";
+import { renderAccountLogin, wireLogin } from "./panel/login.mjs";
+import { paintOverview, wireOverview } from "./panel/overview.mjs";
+import { renderSettings, wireSettings } from "./panel/settings.mjs";
+import { renderStatus, wireStatus } from "./panel/status.mjs";
+import { wireTransfer } from "./panel/transfer.mjs";
+import { createRefreshQueue } from "./shared/refresh.mjs";
+import { api, t } from "./shared/ui.mjs";
+
+document.documentElement.classList.toggle("custom-titlebar", api.platform === "win32");
+document.documentElement.classList.toggle("mac-platform", api.platform === "darwin");
+
+let revision = 0;
+
+function render(snapshot) {
+  revision++;
+  const languageChanged = window.CodexI18n.setLanguage(snapshot?.settings?.language);
+  renderAccountLogin(snapshot.accountLogin);
+  state.snapshot = snapshot;
+  document.documentElement.classList.toggle("mac-platform", (snapshot.platform || api.platform) === "darwin");
+  renderSettings(snapshot);
+  renderStatus(snapshot);
+  renderAccounts(snapshot);
+  if (languageChanged) {
+    const quotaDashboard = state.quotaDashboard;
+    if (quotaDashboard) renderQuotaPanel(quotaDashboard);
+    paintOverview();
+  }
+}
+
+// A response started before an action completed must not undo that action.
+const readState = createRefreshQueue(async () => {
+  const started = revision;
+  const snapshot = await api.getState();
+  if (started !== revision) return;
+  render(snapshot);
+  if (state.activePage === "usage") await loadDashboard(true);
+});
+
+async function refresh(silent = false) {
+  await readState();
+  if (!silent) showToast(t("已刷新"));
+}
+
+function report(error) {
+  showToast(error.message);
+}
+
+wireSettings(render);
+wireStatus();
+wireDashboard();
+wireOverview();
+wireLogin(render);
+wireTransfer(render);
+wireAccountActions({ render, refresh });
+
+document.querySelectorAll("[data-close-dialog]").forEach((button) => {
+  button.addEventListener("click", () => document.getElementById(button.dataset.closeDialog).close());
+});
+els.refreshBtn.addEventListener("click", () => refresh(false).catch(report));
+els.widgetBtn.addEventListener("click", () => api.showWidget().catch(report));
+
+api.onStateChanged(payload => {
+  if (document.hidden) {
+    state.dirtyOnVisible = true;
+    return;
+  }
+  if (payload?.scope === "quota" && state.activePage === "usage") {
+    return loadDashboard(true).catch(report);
+  }
+  return refresh(true).catch(report);
+});
+
+document.addEventListener("visibilitychange", () => {
+  syncDashboardPoll();
+  if (document.hidden) return;
+  if (state.dirtyOnVisible) {
+    state.dirtyOnVisible = false;
+    refresh(true).catch(report);
+  } else if (state.activePage === "usage") {
+    loadDashboard(true).catch(report);
+  }
+});
+
+refresh(true).catch(report);

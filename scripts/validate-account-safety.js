@@ -47,7 +47,7 @@ async function storage() {
         } }) } : realRequire(name),
       __dirname: path.dirname(filename), process: { ...process, env: { ...process.env, CODEX_HOME: home } },
       Buffer, console, setTimeout, clearTimeout, setInterval, clearInterval });
-    vm.runInContext(await fs.readFile(filename, "utf8"), sandbox);
+    require("./main-fixture").loadMain(sandbox);
     sandbox.showAppMessageBox = async (_win, options) => { prompts.push(options); return { response: confirm }; };
     sandbox.protectText = async (text) => `VAULT:${Buffer.from(text).toString("base64")}`;
     sandbox.unprotectText = async (text) => Buffer.from(text.trim().slice(6), "base64").toString();
@@ -174,6 +174,27 @@ async function storage() {
     const projectState = { "local-projects": { p1: { id: "p1", name: "fixture", rootPaths: [home] } },
       "electron-persisted-atom-state": {}, [ACCOUNT_STATE_KEY]: { owner: rendererOwner(records.a.identity), inactive: {} } };
     await fs.writeFile(projectStatePath, JSON.stringify(projectState));
+    running = false;
+    const save = sandbox.saveAccountAuth;
+    sandbox.saveAccountAuth = async () => { throw new Error("vault full"); };
+    await assert.rejects(sandbox.switchAccount(records.b.id), /vault full/);
+    assert.equal(await fs.readFile(authFile, "utf8"), aOld);
+    sandbox.saveAccountAuth = save;
+    const originalWrite = sandbox.writeIndex;
+    sandbox.writeIndex = async () => { throw new Error("index write failed"); };
+    await fs.writeFile(projectStatePath + ".bak", "original");
+    await assert.rejects(sandbox.switchAccount(records.b.id), /index write failed/);
+    assert.equal(await fs.readFile(projectStatePath, "utf8"), JSON.stringify(projectState));
+    assert.equal(await fs.readFile(projectStatePath + ".bak", "utf8"), "original");
+    await fs.rm(authFile);
+    await fs.rm(installationFile);
+    await assert.rejects(sandbox.switchAccount(records.b.id), /index write failed/);
+    await assert.rejects(fs.stat(authFile), { code: "ENOENT" });
+    await assert.rejects(fs.stat(installationFile), { code: "ENOENT" });
+    await fs.writeFile(authFile, aOld);
+    await fs.writeFile(installationFile, legacyDiskId);
+    sandbox.writeIndex = originalWrite;
+    running = true;
     await sandbox.switchAccount(records.b.id, { restartCodex: true });
     assert.equal(starts, 1); assert.equal((await sandbox.readIndex()).activeAccountId, records.b.id);
     assert.equal(await fs.readFile(authFile, "utf8"), bNew);
@@ -181,7 +202,7 @@ async function storage() {
     const preparedState = JSON.parse(await fs.readFile(projectStatePath, "utf8"));
     assert.equal(preparedState[ACCOUNT_STATE_KEY].inactive[rendererOwner(records.b.identity)].globals["local-projects"].p1.name, "fixture");
     const projectBackups = (await fs.readdir(sandbox.backupsDir())).filter(name => name.startsWith("codex-project-state-"));
-    assert.equal(projectBackups.length, 1);
+    assert.equal(projectBackups.length, 2);
     assert.ok((await fs.readFile(path.join(sandbox.backupsDir(), projectBackups[0]), "utf8")).startsWith("VAULT:"), "project snapshots use encrypted storage");
     await fs.rm(projectStatePath);
     // Rollback restores both auth.json and installation_id if index persistence fails after file swap.

@@ -85,7 +85,7 @@ Windows 使用 32px 自定义标题区域和原生窗口控制按钮，标题栏
 
 浮窗滑块名称为 **背景不透明度**，范围 0–100%，默认 98%。0% 表示常态背景完全透明，100% 表示窗口背景不透明。
 
-`widget.js` 同时设置 `--widget-alpha` 和 `--panel-alpha`。外框、额度卡片、账号区域、装饰高光、边框和阴影都必须使用这些变量，不能再为其中一层写死背景 alpha。设置通过本机 `localStorage` 的 `codex-auth-widget-opacity` 保存，重新打开后恢复，包括 0%。
+`src/ui/widget/controls.mjs` 同时设置 `--widget-alpha` 和 `--panel-alpha`。外框、额度卡片、账号区域、装饰高光、边框和阴影都必须使用这些变量，不能再为其中一层写死背景 alpha。设置通过本机 `localStorage` 的 `codex-auth-widget-opacity` 保存，重新打开后恢复，包括 0%。
 
 这里调整各背景层的强度，不对整个窗口或容器设置统一 `opacity`。文字、按钮、设置面板保留可读性与操作能力；多层叠加后的像素 alpha 不必等于滑块百分比，但 0% 时上述常态底色必须清空。系统减少透明度或高对比度设置优先于滑块，使用实色表面。
 
@@ -130,10 +130,10 @@ Windows 使用 32px 自定义标题区域和原生窗口控制按钮，标题栏
 | 共享配色、字体、基础动效与可访问性 | [theme.css](src/ui/theme.css) |
 | 玻璃材质与背景透明度联动 | [glass.css](src/ui/glass.css) |
 | 指针高光与调度 | [glass.js](src/ui/glass.js) |
-| 主窗口布局与账号卡片 | [styles.css](src/ui/styles.css)、[app.js](src/ui/app.js) |
-| 额度浮窗与透明度持久化 | [widget.css](src/ui/widget.css)、[widget.js](src/ui/widget.js) |
+| 主窗口布局与账号卡片 | [styles.css](src/ui/styles.css)、[accounts.mjs](src/ui/panel/accounts.mjs) |
+| 额度浮窗与透明度持久化 | [widget.css](src/ui/widget.css)、[controls.mjs](src/ui/widget/controls.mjs) |
 | 自动切换倒计时外观 | [recovery-countdown.css](src/ui/recovery-countdown.css) |
-| Windows 标题栏窗口选项 | [main.js](src/main.js) 的 `createWindow()` |
+| Windows 标题栏窗口选项 | [windows.js](src/main/windows.js) 的 `createWindow()` |
 | 平台标识桥接 | [preload.js](src/preload.js) 的 `platform` |
 | 应用内 / 无背景图标源文件 | [codex-monochrome.svg](src/ui/assets/codex-monochrome.svg)、[codex-monochrome-no-bg.svg](src/ui/assets/codex-monochrome-no-bg.svg) |
 | 安装包与托盘图标生成 | [generate-icon.js](scripts/generate-icon.js) |
