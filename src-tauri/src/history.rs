@@ -16,6 +16,15 @@ use std::{
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
+
+const RUNNING: &str = "仍有 Codex 任务在运行，结束后会重新检查。";
+const QUEUED: &str = "Codex 仍有消息排队，队列清空后会重新检查。";
+const SYNCING: &str = "部分本地任务记录尚未同步，稍后重新检查。";
+
+fn waiting(reason: &str) -> crate::Fail {
+    crate::Fail::new("RECOVERY_WAIT", reason)
+}
+
 fn open(home: &Path) -> Result<Connection> {
     let db = data::readonly(&data::database(home, "state")?)?;
     for (alias, name) in [("history", "thread_history"), ("queue", "queue")] {
@@ -94,11 +103,26 @@ fn caught_up(
     path: &str,
     physical: Option<&str>,
     turn: &V,
+    retired: bool,
 ) -> Result<()> {
-    let offset=db.query_row("SELECT next_rollout_byte_offset FROM history.thread_history_projection_state WHERE thread_id=?",[physical.unwrap_or(id)],|r|r.get::<_,u64>(0))?;
+    let offset = db.query_row(
+        "SELECT next_rollout_byte_offset FROM history.thread_history_projection_state WHERE thread_id=?",
+        [physical.unwrap_or(id)], |r|r.get::<_,u64>(0),
+    )?;
     let stat = match fs::metadata(path) {
         Ok(stat) => stat,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && physical.is_none() => return Ok(()),
+        // A retired account copy may have lost its rollout. Only accept a
+        // paired copy from before the cutoff with a projected terminal turn.
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && (physical.is_none()
+                    || retired
+                        && turn["end"]
+                            .as_u64()
+                            .is_some_and(|end| end > 0 && end <= offset)) =>
+        {
+            return Ok(())
+        }
         Err(e) => return Err(e.into()),
     };
     if stat.len() != offset {
@@ -117,7 +141,15 @@ fn caught_up(
         if item["type"] != "event_msg" {
             return Err(BUSY.into());
         }
-        if p["type"] == "thread_settings_applied" {
+        // A finished command may report its result after task_complete.
+        // Still require the matching terminal marker behind these records.
+        if p["type"] == "thread_settings_applied"
+            || (p["type"] == "item_completed"
+                && p["turn_id"] == turn["id"]
+                && (p["thread_id"] == id || p["thread_id"].as_str() == physical)
+                && p["item"]["type"] == "CommandExecution"
+                && p["item"]["status"] == "completed")
+        {
             continue;
         }
         let after = fs::metadata(path)?;
@@ -153,40 +185,66 @@ impl Core {
     pub fn scan_jobs(&self, cutoff: i64, strict: bool) -> Result<Vec<V>> {
         let home = &self.store.home;
         let db = open(home)?;
-        if db.query_row("SELECT EXISTS(SELECT 1 FROM queue.queued_items) OR EXISTS(SELECT 1 FROM history.thread_turns WHERE status='inProgress')",[],|r|r.get::<_,bool>(0))?{return Err(BUSY.into())}
+        // Discovery only finds work to recover. A running task is normal
+        // unless we actually have a switch to perform.
+        if strict {
+            let (running, queued): (bool, bool) = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM history.thread_turns WHERE status='inProgress'),
+                        EXISTS(SELECT 1 FROM queue.queued_items)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if running {
+                return Err(waiting(RUNNING));
+            }
+            if queued {
+                return Err(waiting(QUEUED));
+            }
+        }
         let goals = jobs::goals(home)?;
         let mut stmt=db.prepare("SELECT id,updated_at,history_mode,source,originator,rollout_path FROM threads WHERE archived=0 ORDER BY updated_at DESC")?;
         let mut rows = stmt.query([])?;
         let mut found = vec![];
         while let Some(row) = rows.next()? {
             let id: String = row.get(0)?;
+            let goal = goals.get(&id).unwrap_or(&V::Null);
+            let historical = row
+                .get::<_, i64>(1)?
+                .saturating_mul(1000)
+                .max(goal["updatedAt"].as_i64().unwrap_or(0))
+                < cutoff;
+            let eligible = !historical
+                && row.get::<_, String>(3)? == "vscode"
+                && row.get::<_, String>(4)? == "Codex Desktop"
+                && Uuid::parse_str(&id).is_ok();
+            if !strict && !eligible {
+                continue;
+            }
             let path: String = row.get(5)?;
             let pair = physical(&id, &path);
             let current = match pair.map(|p| turn(&db, p)).transpose()?.flatten() {
-                Some(t) => t,
-                None => turn(&db, &id)?.ok_or(BUSY)?,
+                Some(t) => Some(t),
+                None if strict && pair.is_some() => return Err(waiting(SYNCING)),
+                None => turn(&db, &id)?,
             };
-            if row.get::<_, String>(2)? != "paginated"
-                || !matches!(
-                    text(&current["status"]),
-                    "completed" | "failed" | "interrupted"
-                )
-            {
-                return Err(BUSY.into());
-            }
+            let paginated = row.get::<_, String>(2)? == "paginated";
+            let Some(current) = current.filter(|t| {
+                paginated && matches!(text(&t["status"]), "completed" | "failed" | "interrupted")
+            }) else {
+                if strict {
+                    return Err(waiting(SYNCING));
+                }
+                continue;
+            };
             if strict {
-                caught_up(&db, &id, &path, pair, &current)?
+                let retired = historical
+                    && current["completedAt"]
+                        .as_f64()
+                        .is_some_and(|t| t > 0. && t * 1000. < cutoff as f64);
+                caught_up(&db, &id, &path, pair, &current, retired)
+                    .map_err(|_| waiting(SYNCING))?;
             }
-            let goal = goals.get(&id).unwrap_or(&V::Null);
-            if row.get::<_, String>(3)? != "vscode"
-                || row.get::<_, String>(4)? != "Codex Desktop"
-                || Uuid::parse_str(&id).is_err()
-                || row
-                    .get::<_, i64>(1)?
-                    .saturating_mul(1000)
-                    .max(goal["updatedAt"].as_i64().unwrap_or(0))
-                    < cutoff
-            {
+            if !eligible {
                 continue;
             }
             let ended =

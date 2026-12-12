@@ -46,6 +46,8 @@
     "检查中": "Checking",
     "即将切换": "Switching soon",
     "当前账号的在线额度尚未确认耗尽，已暂缓切换。": "Waiting for online confirmation that the current account is out of quota.",
+    "仍有 Codex 任务在运行，结束后会重新检查。": "A Codex task is still running. Will check again when it finishes.",
+    "Codex 仍有消息排队，队列清空后会重新检查。": "Codex has queued messages. Will check again when the queue is empty.",
     "部分本地任务记录尚未同步，稍后重新检查。": "Some local task records have not caught up. Will check again.",
     "其他任务仍在运行、排队或状态未确认，已暂缓切换。": "Other work is running, queued, or unconfirmed. Switching is on hold.",
     "无法核对 Codex 的分页任务记录或消息队列，请更新 Codex 桌面版后重试。": "Cannot verify paginated Codex history or the message queue. Update Codex and try again.",

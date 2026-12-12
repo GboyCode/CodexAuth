@@ -452,6 +452,10 @@ impl Core {
             list.truncate(1)
         }
         let batch = V::Array(list);
+        // Check the whole desktop before querying accounts, then again after
+        // network activity, before switching and immediately before exit.
+        #[cfg(target_os = "macos")]
+        self.validate_batch(&batch, true)?;
         self.confirm_source(&source, &batch, false)?;
         self.warn_switch(source, batch)
     }
@@ -699,15 +703,16 @@ impl Core {
             if self.recovery.warning.is_some() {
                 let _ = self.cancel_countdown();
             }
+            let waiting = e.code == "RECOVERY_WAIT" || e.message == BUSY;
             self.recovery.retry = ms()
                 + if pending {
                     5000
-                } else if e.message == BUSY {
+                } else if waiting {
                     10000
                 } else {
                     60000
                 };
-            self.status("waiting", if e.message == BUSY { BUSY } else { UNKNOWN })
+            self.status("waiting", if waiting { &e.message } else { UNKNOWN })
         }
     }
 }
@@ -784,6 +789,127 @@ mod replay {
         let auth = crate::tests::auth("test");
         fs::write(home.join("auth.json"), &auth).unwrap();
         (tmp, core, auth)
+    }
+
+    #[test]
+    fn two_limits_wait_for_live_work_but_not_retired_account_copies() {
+        let (_tmp, mut core, auth) = fixture();
+        let home = core.store.home.clone();
+        let enabled = ms() - 120000;
+        let recent = ms() / 1000 - 30;
+        let old = recent - 3600;
+        let live = Auth::parse(auth.clone()).unwrap();
+        core.store.index = json!({
+            "accounts":[{"id":"active","identity":live.identity},{"id":"backup"}],
+            "activeAccountId":"active","settings":{"autoSwitchOnLimit":true,"autoSwitchEnabledAt":enabled}
+        });
+        core.recovery.journal = parse(None).unwrap();
+        core.recovery.quotas = Some(json!({"active":{"limitReached":true},
+            "backup":{"session":{"usedPercent":2,"resetsAt":ms()/1000+300},"authFingerprint":"mock"}}));
+        let state = Connection::open(home.join("state_1.sqlite")).unwrap();
+        state.execute_batch("CREATE TABLE threads(id,archived,source,originator,history_mode,rollout_path,updated_at);").unwrap();
+        let history = Connection::open(home.join("thread_history_1.sqlite")).unwrap();
+        history.execute_batch("CREATE TABLE thread_turns(thread_id,turn_id,status,completed_at,error_json,rollout_byte_offset,rollout_end_byte_offset,rollout_ordinal);
+            CREATE TABLE thread_history_projection_state(thread_id,next_rollout_byte_offset);").unwrap();
+        let queue = Connection::open(home.join("queue_1.sqlite")).unwrap();
+        queue
+            .execute_batch("CREATE TABLE queued_items(id);")
+            .unwrap();
+        let add = |logical: &str, physical: &str, updated, status: &str, len: i64| {
+            let path = home.join(format!(
+                "rollout-2026-12-11T10-00-00-{logical}_{physical}.jsonl"
+            ));
+            state
+                .execute(
+                    "INSERT INTO threads VALUES(?1,0,'vscode','Codex Desktop','paginated',?2,?3)",
+                    rusqlite::params![logical, path.to_str(), updated],
+                )
+                .unwrap();
+            history
+                .execute(
+                    "INSERT INTO thread_turns VALUES(?1,'turn',?2,?3,?4,0,?5,1)",
+                    rusqlite::params![
+                        physical,
+                        status,
+                        updated,
+                        r#"{"codexErrorInfo":"usageLimitExceeded"}"#,
+                        len
+                    ],
+                )
+                .unwrap();
+            history
+                .execute(
+                    "INSERT INTO thread_history_projection_state VALUES(?1,?2)",
+                    rusqlite::params![physical, len],
+                )
+                .unwrap();
+            path
+        };
+        let first = uuid();
+        add(&first, &first, recent, "inProgress", 0);
+        core.recover_tick();
+        assert_eq!(core.recovery.status(true)["state"], "watching");
+        let second = uuid();
+        add(&second, &second, recent, "failed", 0);
+        core.recover_tick();
+        assert!(text(&core.recovery.status["message"]).contains("在运行"));
+        assert!(!core.recovery.counting());
+        history
+            .execute(
+                "UPDATE thread_turns SET status='failed' WHERE thread_id=?",
+                [&first],
+            )
+            .unwrap();
+        queue
+            .execute_batch("INSERT INTO queued_items VALUES(1)")
+            .unwrap();
+        assert!(core.watch().unwrap_err().message.contains("排队"));
+        queue.execute_batch("DELETE FROM queued_items").unwrap();
+
+        let logical = uuid();
+        let copy = uuid();
+        let marker =
+            json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn"}});
+        let done = json!({"type":"event_msg","payload":{"type":"item_completed","thread_id":logical,
+            "turn_id":"turn","item":{"type":"CommandExecution","status":"completed"}}});
+        let settings = json!({"type":"event_msg","payload":{"type":"thread_settings_applied"}});
+        let log = format!("{marker}\n{done}\n{settings}\n");
+        let path = add(&logical, &copy, old, "completed", log.len() as i64);
+        fs::write(&path, &log).unwrap();
+        let gone = uuid();
+        add(&gone, &uuid(), old, "completed", 123);
+        state
+            .execute(
+                "UPDATE threads SET updated_at=? WHERE id=?",
+                rusqlite::params![recent, gone],
+            )
+            .unwrap();
+        assert!(core.watch().unwrap_err().message.contains("同步"));
+        state
+            .execute(
+                "UPDATE threads SET updated_at=? WHERE id=?",
+                rusqlite::params![old, gone],
+            )
+            .unwrap();
+        for changed in [
+            log.replacen("task_complete", "other_message", 1),
+            log.replace("item_completed", "item_started__"),
+            log.replace("completed\"}", "running__\"}"),
+            log.replace(&logical, &uuid()),
+            log.replace("turn_id\":\"turn", "turn_id\":\"next"),
+            format!("{log}extra"),
+        ] {
+            assert_ne!(log, changed);
+            fs::write(&path, changed).unwrap();
+            assert!(core.watch().unwrap_err().message.contains("同步"));
+        }
+        fs::write(path, log).unwrap();
+        core.watch().unwrap();
+        assert_eq!(core.ready_countdown().unwrap()["taskCount"], 2);
+        assert_eq!(core.cancel_countdown().unwrap(), true);
+        core.watch().unwrap();
+        assert!(!core.recovery.counting());
+        assert_eq!(fs::read_to_string(home.join("auth.json")).unwrap(), auth);
     }
 
     #[test]
