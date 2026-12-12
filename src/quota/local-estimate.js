@@ -1,5 +1,5 @@
 const { tokenUsageTotal, subtractTokenUsage, median } = require("./token-math");
-const { limitId, windowFor, normalizeWindow, numberOrNull } = require("./local-records");
+const { limitId, windowFor, normalizeWindow } = require("./local-records");
 
 const ALGORITHM = 4;
 function contextKey(id, model, tier, kind) { return JSON.stringify([id,model??"unknown",tier??"unknown",kind]); }

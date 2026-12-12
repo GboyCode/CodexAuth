@@ -26,12 +26,14 @@ async function cancelOnce() {
 cancel.addEventListener("click", cancelOnce);
 document.addEventListener("keydown", (event) => { if (event.key === "Escape") cancelOnce(); });
 api.onRecoveryCountdown(render);
-api.getState().then((snapshot) => {
-  window.CodexI18n.setLanguage(snapshot?.settings?.language);
-  render(lastState);
-}).catch(() => {});
-api.onStateChanged(() => api.getState().then((snapshot) => {
-  window.CodexI18n.setLanguage(snapshot?.settings?.language);
-  render(lastState);
-}).catch(() => {}));
+function syncLanguage() {
+  return api.getState(true).then(snapshot => {
+    window.CodexI18n.setLanguage(snapshot?.settings?.language);
+    render(lastState);
+  }).catch(() => {});
+}
+syncLanguage();
+api.onStateChanged(payload => {
+  if (payload?.scope === "accounts") return syncLanguage();
+});
 api.readyRecoveryCountdown().then(render).catch(cancelOnce);

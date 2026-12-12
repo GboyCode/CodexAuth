@@ -29,8 +29,7 @@ function registerIpc() {
   ipcMain.handle("app:version", () => app.getVersion());
   ipcMain.handle("app:open-link", (_event, link) => navigation.openAppLink(link));
   ipcMain.handle("updates:check", (event) => updates.checkForUpdates(event));
-  ipcMain.handle("diagnostics:get", async () => (await appState.currentState()).diagnostics);
-  ipcMain.handle("state:get", () => appState.currentState());
+  ipcMain.handle("state:get", (_event, compact) => appState.currentState({ compact: compact === true }));
   ipcMain.handle("account:export-portable", (_event, password, scope = "current") => {
     if (scope === "current") return transfers.exportCurrentCredentials(password);
     if (scope === "all") return transfers.exportAllCredentials(password);
@@ -75,14 +74,15 @@ function registerIpc() {
     return result;
   });
   ipcMain.handle("codex:restart", () => accountActions.restartCodexAppQueued());
-  ipcMain.handle("quota:get", (_event, options) => dashboardService.getQuota(options));
+  ipcMain.handle("quota:get", async (_event, options) => {
+    const { quota, scope } = await dashboardService.getQuota({ force: options?.force === true });
+    return { quota, scope: { since: scope.since } };
+  });
   ipcMain.handle("quota:refresh-stale", () => {
     if (runtime.settings?.autoRefreshQuota === false) return { ran: false, refreshed: 0 };
     return quotaRefresh.getAutoQuotaRefresher().runNow({ maxAgeMs: DEFAULT_STALE_AGE_MS, reason: "usage-page" });
   });
-  ipcMain.handle("dashboard:get", () => dashboardService.getDashboard());
   ipcMain.handle("dashboard:all-accounts", () => dashboardService.getAllAccountsQuotaSummary());
-  ipcMain.handle("dashboard:all-usage", () => ({ available: false }));
   ipcMain.handle("path:open", (_event, targetPath) => navigation.openPath(targetPath));
   ipcMain.handle("window:show-main", () => {
     windowManager.showMainWindow();
@@ -94,10 +94,6 @@ function registerIpc() {
   });
   ipcMain.handle("window:hide-widget", () => {
     windowManager.hideWidgetWindow();
-    return { ok: true };
-  });
-  ipcMain.handle("window:toggle-widget", () => {
-    windowManager.toggleWidgetWindow();
     return { ok: true };
   });
   ipcMain.handle("window:resize-widget", (_event, accountCount) => widgetController.resizeWidgetForAccounts(accountCount));

@@ -48,7 +48,6 @@ async function run() {
   await context.getQuota({ force: true });
   assert.equal(quotaReads, 2, "manual refresh bypasses the quota cache");
   assert.equal(saved, 2);
-  assert.equal((await context.getDashboard()).usage.available, false);
   context.readIndex = async () => ({ activeAccountId: "account", accounts: [{ id: "account", identity, quotaSnapshot: quota }] });
   context.readCurrentAuth = async () => ({ identity });
   assert.equal((await context.getAllAccountsQuotaSummary()).accounts.length, 1);
@@ -69,7 +68,7 @@ async function run() {
   assert.equal(quotaReads, beforeSwitch + 1, "switching account cannot reuse the previous account's cached response");
   assert.throws(() => context.createWidgetWindow(), /menu bar/);
   context.registerIpc();
-  assert.equal((await handlers.get("dashboard:all-usage")()).available, false);
+  for (const name of ["dashboard:all-usage", "dashboard:get", "diagnostics:get", "window:toggle-widget"]) assert.equal(handlers.has(name), false);
 
   // No renderer or menu panel is opened by the background reader.
   let ticks = 0, interval, finishRead;

@@ -1,14 +1,14 @@
-import { renderAccounts } from "./panel/accounts.mjs";
+import { patchAccount, renderAccounts } from "./panel/accounts.mjs";
 import { wireAccountActions } from "./panel/actions.mjs";
 import { els, state } from "./panel/context.mjs";
 import { loadDashboard, renderQuotaPanel, syncDashboardPoll, wireDashboard } from "./panel/dashboard.mjs";
 import { showToast } from "./panel/feedback.mjs";
 import { renderAccountLogin, wireLogin } from "./panel/login.mjs";
-import { paintOverview, wireOverview } from "./panel/overview.mjs";
+import { paintOverview, patchOverview, wireOverview } from "./panel/overview.mjs";
 import { renderSettings, wireSettings } from "./panel/settings.mjs";
 import { renderStatus, wireStatus } from "./panel/status.mjs";
 import { wireTransfer } from "./panel/transfer.mjs";
-import { createRefreshQueue } from "./shared/refresh.mjs";
+import { createRefreshQueue, readAccountSnapshot, rememberAccountPatch } from "./shared/refresh.mjs";
 import { api, t } from "./shared/ui.mjs";
 
 document.documentElement.classList.toggle("custom-titlebar", api.platform === "win32");
@@ -35,7 +35,7 @@ function render(snapshot) {
 // A response started before an action completed must not undo that action.
 const readState = createRefreshQueue(async () => {
   const started = revision;
-  const snapshot = await api.getState();
+  const snapshot = await readAccountSnapshot(api.getState);
   if (started !== revision) return;
   render(snapshot);
   if (state.activePage === "usage") await loadDashboard(true);
@@ -67,6 +67,12 @@ els.widgetBtn.addEventListener("click", () => api.showWidget().catch(report));
 api.onStateChanged(payload => {
   if (document.hidden) {
     state.dirtyOnVisible = true;
+    return;
+  }
+  if (payload?.scope === "account-quota") {
+    rememberAccountPatch(payload);
+    patchAccount(payload);
+    patchOverview(payload);
     return;
   }
   if (payload?.scope === "quota" && state.activePage === "usage") {

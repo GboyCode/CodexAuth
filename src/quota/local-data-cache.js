@@ -58,32 +58,17 @@ function createLocalDataCache(ttlMs = LOCAL_DATA_CACHE_TTL_MS) {
     return job;
   }
 
-  function buildDashboardKey(scope) {
-    return [
-      "dashboard",
-      scope?.accountId ?? "none",
-      scope?.since ?? "all",
-      scope?.hasCurrentAuth ? "auth" : "no-auth",
-    ].join(":");
-  }
-
   function buildQuotaKey(scope) {
     return ["quota", scope?.accountId ?? "none", scope?.since ?? "all", scope?.hasCurrentAuth ? "auth" : "no-auth"].join(
       ":"
     );
   }
 
-  function buildUsageKey(options) {
-    return ["usage", options?.since ?? "all", String(options?.scanLimit ?? "default")].join(":");
-  }
-
   return {
     invalidate,
     getSessionFiles,
     cached,
-    buildDashboardKey,
     buildQuotaKey,
-    buildUsageKey,
   };
 }
 

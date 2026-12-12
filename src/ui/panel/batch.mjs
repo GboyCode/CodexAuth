@@ -1,4 +1,5 @@
-export function createBatchRefresh({ api, els, t, flashRefreshState, renderAllAccountsQuota, q }) {
+import { readAccountSnapshot } from "../shared/refresh.mjs";
+export function createBatchRefresh({ api, els, t, flashRefreshState, paintOverview, updateFailure, renderAllAccountsQuota, q }) {
   const failures = new Map();
   let refreshing = false;
 
@@ -14,8 +15,9 @@ export function createBatchRefresh({ api, els, t, flashRefreshState, renderAllAc
     els.overviewRefreshStatus.textContent = t("正在读取账号列表…");
     let refreshOutcome = null;
     try {
-      const data = await api.getAllAccountsQuota();
+      const data = await readAccountSnapshot(api.getAllAccountsQuota);
       if (!Array.isArray(data?.accounts)) throw new Error(t("账号列表暂时不可用，请稍后重试。"));
+      paintOverview(data.accounts);
       const total = data.accounts.length;
       let completed = 0, refreshed = 0;
       for (const account of data.accounts) {
@@ -30,8 +32,9 @@ export function createBatchRefresh({ api, els, t, flashRefreshState, renderAllAc
         }
         completed++;
         els.overviewRefreshBtn.textContent = t("刷新中 {0}/{1}", completed, total);
-        await renderAllAccountsQuota();
+        if (failures.has(account.id)) updateFailure(account.id);
       }
+      if (total) await renderAllAccountsQuota();
       els.overviewRefreshStatus.textContent = total
         ? t("已刷新 {0}/{1} 个账号{2}", refreshed, total, refreshed < total ? t(" · {0} 个失败", total - refreshed) : "")
         : t("暂无账号");
@@ -59,5 +62,5 @@ export function createBatchRefresh({ api, els, t, flashRefreshState, renderAllAc
       ? q.quotaFailureDetail(status) : null;
   }
 
-  return { refreshAllAccountsQuota, overviewQuotaFailure };
+  return { refreshAllAccountsQuota, overviewQuotaFailure, isRefreshing: () => refreshing };
 }

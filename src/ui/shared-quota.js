@@ -97,13 +97,6 @@
     return quotaWindowLabel(kind, quotaWindow);
   }
 
-  function estimateRemainingLabel(window) {
-    const value = Number(window?.estimatedRemainingPercent);
-    const delta = Number(window?.estimatedDeltaPercent);
-    if (!Number.isFinite(value) || !Number.isFinite(delta) || delta <= 0) return "";
-    return t(" · 预估剩余 {0}%", Math.round(Math.max(0, Math.min(100, value))));
-  }
-
   function quotaConfidenceLabel(quota) {
     const confidence = String(quota?.estimate?.confidence || "").trim();
     if (!confidence) return "";
@@ -141,13 +134,6 @@
     if (quota?.estimate?.available) return t("预估");
     if (["online-account", "local-desktop"].includes(quota?.source)) return seconds < 60 ? t("在线") : t("缓存");
     return quota?.source === "local-error" ? t("限额记录") : t("缓存");
-  }
-
-  function quotaSourceLabel(source) {
-    if (source === "online-account" || source === "local-desktop") return t("在线");
-    if (["official", "local", "account-cache"].includes(source)) return t("缓存");
-    if (source === "local-error") return t("限额记录");
-    return t("暂无数据");
   }
 
   function quotaFreshnessLabel(quota, options = {}) {
@@ -244,10 +230,8 @@
     relativeReset,
     quotaWindowLabel,
     windowTitle,
-    estimateRemainingLabel,
     quotaConfidenceLabel,
     quotaEstimateStatusLabel,
-    quotaSourceLabel,
     quotaFreshnessLabel,
     formatSnapshotTime,
     formatRemainingText,

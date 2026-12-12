@@ -54,6 +54,10 @@ function createRow(id) {
 const updateRows = createAccountList(els.accountList, createRow);
 let lastResizedAccountCount = null;
 
+export function patchWidgetAccount({ id, patch }) {
+  if (updateRows.patch(id, patch)) updateAccountPopover(widgetState.snapshot, id);
+}
+
 export function renderAccounts(snapshot) {
   widgetState.snapshot = snapshot;
   updateRows(snapshot.accounts);

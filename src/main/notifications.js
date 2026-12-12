@@ -3,6 +3,7 @@ const views = require("./views");
 let refreshTray = null;
 let pending = null;
 let dirty = false;
+let needsMenu = false;
 
 function bindTray(refresh) {
   refreshTray = refresh;
@@ -10,13 +11,16 @@ function bindTray(refresh) {
 
 // Broadcast to the renderers immediately, but merge overlapping menu rebuilds.
 // A change during an in-flight read always gets a trailing refresh.
-function requestTrayUpdate() {
+function requestTrayUpdate(quotaOnly = false) {
+  needsMenu ||= !quotaOnly;
   dirty = true;
   pending ??= Promise.resolve().then(async () => {
     try {
       while (dirty && refreshTray) {
         dirty = false;
-        await refreshTray();
+        const onlyQuota = !needsMenu;
+        needsMenu = false;
+        await refreshTray(onlyQuota);
       }
     } finally {
       pending = null;
@@ -32,7 +36,7 @@ function broadcastStateChanged(payload = { scope: "accounts" }) {
       win.webContents.send("state:changed", message);
     }
   }
-  requestTrayUpdate().catch(() => {});
+  if (message.scope !== "account-quota") requestTrayUpdate(message.scope === "quota").catch(() => {});
 }
 
 module.exports = {

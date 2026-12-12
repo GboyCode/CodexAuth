@@ -96,6 +96,16 @@ function createCard(id) {
 
 const updateList = createAccountList(els.accountList, createCard);
 
+export function patchAccount({ id, patch }) {
+  if (els.accountMenu.matches(":popover-open")) {
+    state.accountsRenderDeferred = true;
+    const account = state.snapshot?.accounts.find(item => item.id === id);
+    if (account) Object.assign(account, patch);
+    return;
+  }
+  updateList.patch(id, patch);
+}
+
 export function renderAccounts(snapshot) {
   // Background quota events must not dismiss a menu or drop keyboard focus.
   if (els.accountMenu.matches(":popover-open")) {

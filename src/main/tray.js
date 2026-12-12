@@ -18,6 +18,7 @@ let macTrayMenu = null;
 let trayMenuRevision = 0;
 let renderMacTrayQuotaIcon;
 let lastMacTrayQuotaKey = null;
+let lastImageKey = null;
 
 function trayIcon() {
   if (platform.isMac) {
@@ -43,18 +44,24 @@ function trayMenuItem(label, options = {}) {
   };
 }
 
-async function rebuildTrayMenu() {
-  if (!views.tray) return;
+async function rebuildTrayMenu(quotaOnly = false) {
+  if (!views.tray || (quotaOnly && !platform.isMac)) return;
   const revision = ++trayMenuRevision;
   let snapshot = null;
   try {
-    snapshot = await appState.currentState();
+    snapshot = await appState.currentState({ compact: true, currentOnly: quotaOnly && !!macTrayMenu });
   } catch {
     snapshot = null;
   }
   if (revision !== trayMenuRevision || runtime.isQuitting) return;
   const accounts = snapshot?.accounts ?? [];
   const currentLabel = snapshot?.current?.exists ? identityLabel(snapshot.current) : runtime.t("未检测到登录");
+  if (platform.isMac) {
+    const currentKey = identities.identityKey(snapshot?.current ?? {});
+    const account = currentKey && accounts.find(item => identities.identityKey(item) === currentKey);
+    updateMacTrayQuota(account, currentLabel);
+    if (quotaOnly && macTrayMenu) return;
+  }
   const launchAtLogin = snapshot?.settings?.launchAtLogin === true;
   const widgetVisible = views.widgetWindow && !views.widgetWindow.isDestroyed() && views.widgetWindow.isVisible();
   const accountItems = accounts.length
@@ -116,9 +123,6 @@ async function rebuildTrayMenu() {
   // right click so left click can open our anchored account panel.
   if (platform.isMac) {
     macTrayMenu = menu;
-    const currentKey = identities.identityKey(snapshot?.current ?? {});
-    const account = currentKey && accounts.find(item => identities.identityKey(item) === currentKey);
-    updateMacTrayQuota(account, currentLabel);
   } else views.tray.setContextMenu(menu);
 }
 
@@ -132,7 +136,11 @@ function updateMacTrayQuota(account, currentLabel) {
   const cacheKey = `${session}|${weekly}|${label}|${checkedAt}|${lang}`;
   if (cacheKey === lastMacTrayQuotaKey) return;
   lastMacTrayQuotaKey = cacheKey;
-  views.tray.setImage(renderMacTrayQuotaIcon(session, weekly));
+  const imageKey = [session, weekly].join("|");
+  if (imageKey !== lastImageKey) {
+    views.tray.setImage(renderMacTrayQuotaIcon(session, weekly));
+    lastImageKey = imageKey;
+  }
   const percent = value => value === null ? "—" : `${value}%`;
   const lines = [platform.APP_NAME, label];
   for (const [metricLabel, value] of [[runtime.t("会话额度"), session], [runtime.t("周额度"), weekly]]) {

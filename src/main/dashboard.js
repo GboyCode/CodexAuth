@@ -6,14 +6,14 @@ const { SOURCE: ONLINE_ACCOUNT_SOURCE } = require("../quota/online-accounts");
 const quotaCache = require("./quota-cache");
 const platform = require("./config");
 const identities = require("./identity");
+const logs = require("./quota-logs");
+const sessions = require("./session-files");
 const localQuota = require("./local-quota");
 const notifications = require("./notifications");
 const locations = require("./paths");
-const preferences = require("./preferences");
 const presenter = require("./account-views");
 const quotaSnapshots = require("./snapshots");
-const indexStore = require("./account-store");
-const vault = require("./vault");
+const source = require("./view-source");
 
 const desktopQuotaReader = createDesktopQuotaReader({
   getAnchor: () => platform.isWindows ? readLocalThreadAnchor(locations.codexDir()) : null,
@@ -31,34 +31,19 @@ const desktopQuotaReader = createDesktopQuotaReader({
 });
 
 async function dashboardScope() {
-  await indexStore.waitForIndexMutations();
-  const index = await indexStore.readIndex();
-  let currentIdentityKey = null;
-  try {
-    const auth = await vault.readCurrentAuth();
-    currentIdentityKey = identities.identityKey(auth.identity);
-  } catch {
-    currentIdentityKey = null;
-  }
+  const { index, currentIdentityKey } = await source.readViewSource();
+  const account = currentIdentityKey
+    ? source.findCurrentAccount(index, currentIdentityKey)
+    : index.accounts.find(item => item.id === index.activeAccountId);
 
-  const currentAccount = currentIdentityKey
-    ? index.accounts.find((account) => identities.identityKey(account.identity ?? {}) === currentIdentityKey)
-    : null;
-  const activeAccount = !currentIdentityKey
-    ? index.accounts.find((account) => account.id === index.activeAccountId)
-    : null;
-  const account = currentAccount ?? activeAccount ?? null;
-
+  const view = account ? presenter.normalizePublicAccount(account, index.activeAccountId, currentIdentityKey) : null;
   return {
-    account: account ? presenter.normalizePublicAccount(account, index.activeAccountId, currentIdentityKey) : null,
+    account: view,
     accountId: account?.id ?? null,
     hasCurrentAuth: !!currentIdentityKey,
     accountPlanType: account?.identity?.planType ?? null,
-    accountQuotaSnapshot: presenter.normalizePublicQuotaSnapshot(account?.quotaSnapshot),
-    accountQuotaCalibration: account?.quotaCalibration ?? null,
-    settings: preferences.normalizeSettingsForState(index.settings),
+    accountQuotaSnapshot: view?.quotaSnapshot ?? null,
     since: account?.lastSwitchedAt ?? null,
-    mode: account?.lastSwitchedAt ? "since-account-switch" : "all-local",
   };
 }
 
@@ -111,9 +96,9 @@ async function readBestLocalQuota(scope, files, records) {
   const desktopAge = Date.now() - Date.parse(desktop?.checkedAt);
   if (desktop && desktopAge >= 0 && desktopAge <= 90000) return desktop;
   const local = await localQuota.readLatestLocalQuota({ since: scope.since, files, records });
-  const sqlite = await localQuota.readLatestSqliteRateLimitQuota({since:scope.since, accountIdentity:scope.account});
+  const sqlite = await logs.readLatestSqliteRateLimitQuota({since:scope.since, accountIdentity:scope.account});
   // Structured bucket snapshots outrank legacy errors that do not name a bucket.
-  const logged = combineBuckets([local, sqlite]) ?? await localQuota.readLatestUsageLimitQuota({since:scope.since, accountIdentity:scope.account});
+  const logged = combineBuckets([local, sqlite]) ?? await logs.readLatestUsageLimitQuota({since:scope.since, accountIdentity:scope.account});
   // The desktop map describes the current account's pools; do not attach stale
   // Business pools from an old thread. Newer compatible logs remain a fallback.
   return desktop && (!logged || logged.limitId !== desktop.limitId || !localQuota.planTypesMatch(logged.planType, scope.accountPlanType) ||
@@ -134,15 +119,16 @@ async function resolveQuotaWithMode(scope, files) {
 
 async function getQuota(options = {}) {
   const scope = await dashboardScope();
+  if (options?.force === true && !options.background) sessions.invalidate();
   if (platform.isMac) {
     if (!scope.hasCurrentAuth || !scope.accountId) return { quota: resolveQuota(scope, null), scope };
     if (options?.force === true) quotaCache.macQuotaCache.invalidate();
     return quotaCache.macQuotaCache.cached(quotaCache.macQuotaCache.buildQuotaKey(scope), async () => {
       // The menu bar and open panels share this cache. Prefer the bounded SQLite query; inspect at most
       // five recent session files when no structured SQLite snapshot exists.
-      let latest = await localQuota.readLatestSqliteRateLimitQuota({ since: scope.since, accountIdentity: scope.account });
+      let latest = await logs.readLatestSqliteRateLimitQuota({ since: scope.since, accountIdentity: scope.account });
       if (!latest && Number.isFinite(Date.parse(scope.since))) {
-        const files = (await quotaCache.macQuotaCache.getSessionFiles(locations.sessionsDir(), localQuota.walkSessionFiles)).slice(0, 5);
+        const files = (await quotaCache.macQuotaCache.getSessionFiles(locations.sessionsDir(), sessions.walkSessionFiles)).slice(0, 5);
         latest = await localQuota.readLatestLocalQuota({ since: scope.since, files });
       }
       const storedOnline = scope.accountQuotaSnapshot?.source === ONLINE_ACCOUNT_SOURCE ? scope.accountQuotaSnapshot : null;
@@ -157,7 +143,7 @@ async function getQuota(options = {}) {
   }
   if (options?.force === true) quotaCache.localDataCache.invalidate();
   return quotaCache.localDataCache.cached(quotaCache.localDataCache.buildQuotaKey(scope), async () => {
-    const files = await quotaCache.localDataCache.getSessionFiles(locations.sessionsDir(), localQuota.walkSessionFiles);
+    const files = await quotaCache.localDataCache.getSessionFiles(locations.sessionsDir(), sessions.walkSessionFiles);
     const resolvedQuota = await resolveQuotaWithMode(scope, files);
     return {
       quota: resolvedQuota,
@@ -167,21 +153,14 @@ async function getQuota(options = {}) {
   });
 }
 
-async function getDashboard() {
-  return { ...await getQuota(), usage: { available: false } };
+function summaryWindow(window) {
+  if (!window) return null;
+  const { usedPercent = null, windowMinutes = null, resetsAt = null } = window;
+  return { usedPercent, windowMinutes, resetsAt };
 }
 
 async function getAllAccountsQuotaSummary() {
-  await indexStore.waitForIndexMutations();
-  const index = await indexStore.readIndex();
-  let currentIdentityKey = null;
-  try {
-    const auth = await vault.readCurrentAuth();
-    currentIdentityKey = identities.identityKey(auth.identity);
-  } catch {
-    currentIdentityKey = null;
-  }
-
+  const { index, currentIdentityKey } = await source.readViewSource();
   const accounts = index.accounts.map((account) => {
     const key = identities.identityKey(account.identity ?? {});
     const isActive = account.id === index.activeAccountId || (!!currentIdentityKey && key === currentIdentityKey);
@@ -200,30 +179,8 @@ async function getAllAccountsQuotaSummary() {
             isCachedSnapshot: !isActive,
             resetCredits: snapshot.resetCredits ?? null,
             additional: snapshot.additional ?? [],
-            session: snapshot.session
-              ? {
-                  usedPercent: snapshot.session.usedPercent ?? null,
-                  estimatedUsedPercent: snapshot.session.estimatedUsedPercent ?? null,
-                  estimatedRemainingPercent:
-                    snapshot.session.estimatedRemainingPercent ??
-                    (snapshot.session.usedPercent != null ? Math.max(0, 100 - snapshot.session.usedPercent) : null),
-                  estimatedDeltaPercent: snapshot.session.estimatedDeltaPercent ?? null,
-                  windowMinutes: snapshot.session.windowMinutes ?? null,
-                  resetsAt: snapshot.session.resetsAt ?? null,
-                }
-              : null,
-            weekly: snapshot.weekly
-              ? {
-                  usedPercent: snapshot.weekly.usedPercent ?? null,
-                  estimatedUsedPercent: snapshot.weekly.estimatedUsedPercent ?? null,
-                  estimatedRemainingPercent:
-                    snapshot.weekly.estimatedRemainingPercent ??
-                    (snapshot.weekly.usedPercent != null ? Math.max(0, 100 - snapshot.weekly.usedPercent) : null),
-                  estimatedDeltaPercent: snapshot.weekly.estimatedDeltaPercent ?? null,
-                  windowMinutes: snapshot.weekly.windowMinutes ?? null,
-                  resetsAt: snapshot.weekly.resetsAt ?? null,
-                }
-              : null,
+            session: summaryWindow(snapshot.session),
+            weekly: summaryWindow(snapshot.weekly),
           }
         : null,
     };
@@ -237,6 +194,5 @@ module.exports = {
   dashboardScope,
   resolveQuotaWithMode,
   getQuota,
-  getDashboard,
   getAllAccountsQuotaSummary,
 };

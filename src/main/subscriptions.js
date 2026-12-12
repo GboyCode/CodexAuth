@@ -1,3 +1,4 @@
+const { accountSubscription } = require("../subscription");
 const { createSubscriptionReader } = require("../subscription-client");
 const { normalizePlanType } = require("../quota/token-math");
 const platform = require("./config");
@@ -39,9 +40,9 @@ function getSubscriptions() {
           || Date.parse(account.subscriptionStatus?.checkedAt) > Date.parse(status.checkedAt)) return { write: false, value: false };
         if (subscription) account.subscription = subscription;
         account.subscriptionStatus = status;
-        return { value: true };
+        return { value: { subscription: accountSubscription(account) } };
       });
-      if (changed) notifications.broadcastStateChanged({ scope: "accounts" });
+      if (changed) notifications.broadcastStateChanged({ scope: "account-quota", id, patch: changed });
     },
   });
   return subscriptionReader;

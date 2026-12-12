@@ -74,6 +74,44 @@ function installFixture(appVersion, platform = "win32") {
   window.confirm = (message) => { fixture.confirmMessage = message; return false; };
 }
 
+// Exercise the real renderer with in-memory IPC. No account files or network.
+async function runBatchFixture(count) {
+  const accounts = Array.from({ length: count }, (_, i) => ({
+    id: "row-" + i, displayName: "private-" + i, quotaSnapshot: panelFixture.quota,
+  }));
+  panelFixture.snapshot.accounts = accounts;
+  await panelFixture.notify({ scope: "accounts" });
+  const grid = document.getElementById("allAccountsGrid");
+  const button = document.getElementById("overviewRefreshBtn");
+  const original = [...grid.children];
+  const { getAllAccountsQuota, checkAccountQuota, getState } = codexAuth;
+  let reads = 0, stateReads = 0, updates = 0;
+  codexAuth.getAllAccountsQuota = () => { reads++; return getAllAccountsQuota(); };
+  codexAuth.getState = () => { stateReads++; return getState(); };
+  codexAuth.checkAccountQuota = async id => {
+    const i = Number(id.slice(4));
+    const quotaSnapshot = { ...panelFixture.quota, session: { usedPercent: 33 } };
+    accounts[i].quotaSnapshot = quotaSnapshot;
+    await panelFixture.notify({ scope: "account-quota", id, patch: { quotaSnapshot } });
+    if (i === 0) await panelFixture.notify({ scope: "quota" });
+    if (original[i].querySelector(".all-account-meter span").style.width === "67%") updates++;
+    return { refreshed: true };
+  };
+  try {
+    await new Promise(resolve => {
+      const observer = new MutationObserver(() => {
+        if (!button.disabled) { observer.disconnect(); resolve(); }
+      });
+      observer.observe(button, { attributes: true, attributeFilter: ["disabled"] });
+      button.click();
+    });
+    return { reads, stateReads, updates, preserved: original.length === count &&
+      original.every((row, i) => grid.children[i] === row), hidden: !grid.textContent.includes("private-") };
+  } finally {
+    Object.assign(codexAuth, { getAllAccountsQuota, checkAccountQuota, getState });
+  }
+}
+
 async function run() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "codexauth-panel-test-"));
   const output = path.resolve(__dirname, "../output/playwright/panel");
@@ -373,6 +411,12 @@ async function run() {
     await evaluate("panelFixture.failQuota = true; panelFixture.allTotalTokens = 5432"); await click('#statsRefreshBtn');
     assert.equal(await evaluate("document.querySelector('#sessionPercent').textContent"), "剩余 80%", "quota failure preserves last known quota");
     await evaluate("panelFixture.failQuota = false");
+    await evaluate("if (document.getElementById('overviewPrivacyBtn').getAttribute('aria-pressed') !== 'true') document.getElementById('overviewPrivacyBtn').click()");
+    for (const count of [100, 500, 1000]) {
+      const result = await evaluate('(' + runBatchFixture.toString() + ')(' + count + ')');
+      assert.deepEqual(result, { reads: 2, stateReads: 0, updates: count, preserved: true, hidden: true });
+      console.log("Batch fixture:", count, "accounts,", result.reads, "overview reads,", result.updates, "live updates");
+    }
     await click('#accountsTab');
     await evaluate("panelFixture.snapshot.accounts = []; panelFixture.notify({scope: 'accounts'})"); await settle();
     assert.match(await evaluate("document.querySelector('.empty-state').textContent"), /添加账号/);
@@ -509,10 +553,10 @@ async function run() {
     assert.equal(await evaluate("panelFixture.calls.some(c => c[0] === 'main')"), true);
     await evaluate("window.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}))"); await settle();
     assert.equal(await evaluate("panelFixture.calls.some(c => c[0] === 'hide')"), true);
-    assert.equal(await evaluate("macIntervals.some(timer => timer.delay === 60000)"), true);
+    assert.equal(await evaluate("macIntervals.some(timer => timer.delay === 60000)"), false, "macOS receives the main process tick");
     assert.equal(await evaluate("macIntervals.some(timer => timer.delay === 5000)"), false);
     const callsBeforeHidden = await evaluate("panelFixture.calls.length");
-    await evaluate("Object.defineProperty(document, 'hidden', {configurable:true, value:true}); document.dispatchEvent(new Event('visibilitychange')); macIntervals.find(timer => timer.delay === 60000).callback(); panelFixture.notify({scope:'quota'})");
+    await evaluate("Object.defineProperty(document, 'hidden', {configurable:true, value:true}); document.dispatchEvent(new Event('visibilitychange')); panelFixture.notify({scope:'quota'})");
     await settle();
     assert.equal(await evaluate("panelFixture.calls.length"), callsBeforeHidden, "hidden menu panel does not poll quota");
     assert.equal(await evaluate("panelFixture.timers.size"), 0, "hidden menu panel removes its refresh timer entirely");

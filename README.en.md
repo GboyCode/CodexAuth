@@ -318,6 +318,7 @@ src/main.js                         Electron instance, startup and shutdown
 src/main/                           Account, quota, process, window, tray and IPC controllers
 src/accounts/                       Account index queue, switch preparation and rollback
 src/quota/                          Quota sources, caches and scheduling
+src/recovery/                       Recovery detection, account ranking, preflight checks and task resumption
 src/preload.js                      Safe IPC bridge
 src/ui/index.html                   Main window page
 src/ui/app.mjs                      Main window entry and src/ui/panel/ modules

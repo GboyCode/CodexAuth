@@ -116,8 +116,8 @@ export function showAccountPopover(account, row) {
   accountPopover = { accountId: account.id, element: popover, row };
 }
 
-export function updateAccountPopover(snapshot) {
-  if (!accountPopover) return;
+export function updateAccountPopover(snapshot, changedId) {
+  if (!accountPopover || (changedId && changedId !== accountPopover.accountId)) return;
   const account = snapshot.accounts.find((item) => item.id === accountPopover.accountId);
   if (!account || !accountPopover.row.isConnected) {
     destroyAccountPopover();

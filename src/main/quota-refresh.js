@@ -12,6 +12,7 @@ const authMonitor = require("./auth-watcher");
 const quotaCache = require("./quota-cache");
 const platform = require("./config");
 const identities = require("./identity");
+const presenter = require("./account-views");
 const notifications = require("./notifications");
 const runtime = require("./runtime");
 const quotaSnapshots = require("./snapshots");
@@ -22,6 +23,17 @@ let initialTimer = null;
 let tokenKeepAliveInterval = null;
 let tokenKeepAliveWakeTimer = null;
 let tokenKeepAliveInFlight = false;
+
+// Publish a small display-only delta only after the index commit succeeds.
+async function saveAccountChange(change) {
+  const account = await indexStore.mutateIndex(change);
+  if (!account) return;
+  const view = presenter.normalizePublicAccount(account, null, null);
+  const { id, quotaSnapshot, onlineQuotaStatus, needsReauth, reauthReason, accessTokenExpired } = view;
+  const nextQuotaCheck = runtime.autoQuotaRefresher?.nextCheck(id) ?? null;
+  notifications.broadcastStateChanged({ scope: "account-quota", id,
+    patch: { nextQuotaCheck, quotaSnapshot, onlineQuotaStatus, needsReauth, reauthReason, accessTokenExpired } });
+}
 
 function getOnlineAccounts() {
   if (runtime.onlineAccounts) return runtime.onlineAccounts;
@@ -58,7 +70,7 @@ function getOnlineAccounts() {
       if (stored !== next) await vault.saveAccountAuth(id, next);
       identities.markAccountAuthSnapshot(account, auth, next, new Date().toISOString(), { trustedLogin: true });
     }),
-    saveQuota: (id, content, quota) => indexStore.mutateIndex(async (index) => {
+    saveQuota: (id, content, quota) => saveAccountChange(async (index) => {
       const account = index.accounts.find((item) => item.id === id);
       if (!account || await vault.loadAccountAuth(id) !== content || account.identity?.userId !== quota.accountId) throw new Error("账号状态已改变。");
       if (Date.parse(account.quotaSnapshot?.checkedAt) > Date.parse(quota.checkedAt)) return { write: false };
@@ -69,15 +81,14 @@ function getOnlineAccounts() {
       delete account.needsReauth;
       delete account.reauthReason;
       delete account.reauthMarkedAt;
-      quotaCache.localDataCache.invalidate();
-      notifications.broadcastStateChanged({ scope: "accounts" });
+      return { value: account };
     }),
     saveResetAttempt: (id, content, attempt) => indexStore.mutateIndex(async (index) => {
       const account = index.accounts.find((item) => item.id === id);
       if (!account || await vault.loadAccountAuth(id) !== content || account.identity?.userId !== attempt.accountId) throw new Error("账号状态已改变。");
       account.autoResetAttempt = attempt;
     }),
-    saveStatus: (id, content, status) => indexStore.mutateIndex(async (index) => {
+    saveStatus: (id, content, status) => saveAccountChange(async (index) => {
       const account = index.accounts.find((item) => item.id === id);
       if (!account || await vault.loadAccountAuth(id) !== content) return { write: false };
       account.onlineQuotaStatus = quotaSnapshots.quotaQueryStatus(account.onlineQuotaStatus, status);
@@ -86,7 +97,7 @@ function getOnlineAccounts() {
         account.reauthReason = status.error;
         account.reauthMarkedAt = status.checkedAt;
       }
-      notifications.broadcastStateChanged({ scope: "accounts" });
+      return { value: account };
     }),
   });
   return runtime.onlineAccounts;

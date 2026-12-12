@@ -1,7 +1,7 @@
 import { renderQuotaWindows } from "./shared/meters.mjs";
-import { createPoll, createRefreshQueue } from "./shared/refresh.mjs";
+import { createPoll, createRefreshQueue, readAccountSnapshot, rememberAccountPatch } from "./shared/refresh.mjs";
 import { api, identityLabel, q, t } from "./shared/ui.mjs";
-import { renderAccounts, wireRows } from "./widget/accounts.mjs";
+import { patchWidgetAccount, renderAccounts, wireRows } from "./widget/accounts.mjs";
 import { els, isMacPanel, showToast } from "./widget/context.mjs";
 import { restartArmed, wireControls } from "./widget/controls.mjs";
 import { wirePanelFocus } from "./widget/layout.mjs";
@@ -9,7 +9,7 @@ import { wirePopover } from "./widget/popover.mjs";
 import { deferWhileDragging, wireReorder } from "./widget/reorder.mjs";
 
 document.body.classList.toggle("mac-tray-panel", isMacPanel);
-const REFRESH_MS = isMacPanel ? 60000 : 5000;
+const REFRESH_MS = 5000;
 
 function renderQuotaFreshness(quota) {
   els.quotaFreshness.textContent = q.quotaFreshnessLabel(quota, { compact: true, inline: true });
@@ -35,11 +35,14 @@ function render(snapshot, dashboard) {
 const readWidget = createRefreshQueue(async force => {
   if (deferWhileDragging(force)) return;
   try {
-    const [snapshot, dashboard] = await Promise.all([
-      api.getState(), api.getQuota(isMacPanel && force ? { force: true } : undefined),
-    ]);
+    const snapshot = await readAccountSnapshot(async () => {
+      const [state, dashboard] = await Promise.all([
+        api.getState(true), api.getQuota(isMacPanel && force ? { force: true } : undefined),
+      ]);
+      return { ...state, dashboard };
+    });
     if (deferWhileDragging(force)) return;
-    render(snapshot, dashboard);
+    render(snapshot, snapshot.dashboard);
     if (force) showToast(t("已刷新本地数据"));
   } catch (error) {
     showToast(error instanceof Error ? error.message : String(error));
@@ -59,12 +62,17 @@ wireRows(refresh);
 els.refreshBtn.addEventListener("click", () => refresh(false));
 api.onStateChanged(payload => {
   if (document.hidden) return;
+  if (payload?.scope === "account-quota") {
+    rememberAccountPatch(payload);
+    if (!deferWhileDragging(false)) patchWidgetAccount(payload);
+    return;
+  }
   if (payload?.scope === "accounts" || payload?.scope === "quota") return refresh();
 });
 
 const poll = createPoll(REFRESH_MS, () => refresh(true, false));
 function syncVisibility() {
-  poll(!document.hidden);
+  poll(!isMacPanel && !document.hidden);
   if (!document.hidden) refresh();
 }
 document.addEventListener("visibilitychange", syncVisibility);

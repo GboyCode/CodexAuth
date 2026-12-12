@@ -19,6 +19,23 @@ const {
   assert.equal(DEFAULT_MAX_INTERVAL_MS, 120 * 60 * 1000, "default maximum interval is 2 hours");
   assert.equal(DEFAULT_MIN_ACCOUNT_GAP_MS, 5 * 60 * 1000, "default minimum gap between accounts is 5 minutes");
 
+  const bulk = { accounts: Array.from({ length: 1000 }, (_, i) => ({ id: String(i) })) };
+  let randomCalls = 0;
+  const large = createAutoQuotaRefresher({
+    listAccounts: async () => bulk, now: () => now, random: () => { randomCalls++; return 0.5; },
+    setTimeout: () => null,
+  });
+  large.configure(true);
+  await tick();
+  const slots = large.getSchedule();
+  assert.equal(slots.length, 1000);
+  assert.ok(randomCalls <= 2000, "a collision should not revisit every prior account");
+  slots.forEach(({ accountId, dueAt }, i) => {
+    assert.equal(large.nextCheck(accountId), dueAt);
+    if (i) assert.ok(dueAt >= slots[i - 1].dueAt + DEFAULT_MIN_ACCOUNT_GAP_MS);
+  });
+  large.stop();
+
   // 1. Reset boundary detection
   assert.equal(hasResetPassed({ checkedAt: iso(now - 60000), session: { resetsAt: (now - 1000) / 1000, usedPercent: 100 } }, now), true);
   assert.equal(hasResetPassed({ checkedAt: iso(now - 500), session: { resetsAt: (now - 1000) / 1000, usedPercent: 0 } }, now), false);

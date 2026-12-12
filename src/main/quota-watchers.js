@@ -1,10 +1,9 @@
 const fs = require("node:fs/promises");
 const fsSync = require("node:fs");
-const { SESSION_POLL_RECENT_FILE_LIMIT, SESSION_POLL_RECENT_WINDOW_MS } = require("../quota/constants");
 const quotaCache = require("./quota-cache");
 const platform = require("./config");
 const dashboardService = require("./dashboard");
-const localQuota = require("./local-quota");
+const sessions = require("./session-files");
 const notifications = require("./notifications");
 const locations = require("./paths");
 const runtime = require("./runtime");
@@ -14,7 +13,6 @@ let localLogWatcher;
 let localLogRefreshTimer;
 let localLogRefreshInFlight = false;
 let localLogRefreshPending = false;
-let sessionsWatcher;
 let sessionsPollingInterval;
 let lastKnownLocalQuotaMtimeMs = 0;
 
@@ -46,7 +44,7 @@ async function refreshQuotaSnapshotFromLocalLog() {
       localLogRefreshPending = false;
       const scope = await dashboardService.dashboardScope();
       if (!scope.hasCurrentAuth || !scope.accountId) continue;
-      const files = await quotaCache.localDataCache.getSessionFiles(locations.sessionsDir(), localQuota.walkSessionFiles);
+      const files = await quotaCache.localDataCache.getSessionFiles(locations.sessionsDir(), sessions.walkSessionFiles);
       await dashboardService.resolveQuotaWithMode(scope, files);
       notifications.broadcastStateChanged({ scope: "quota" });
     } while (localLogRefreshPending);
@@ -79,20 +77,12 @@ async function startLocalLogWatcher() {
 // them lets us pick up quota changes without needing a separate API call.
 async function startSessionsWatcher() {
   if (platform.isMac) return;
-  if (sessionsWatcher) return;
   const dir = locations.sessionsDir();
   try {
     await fs.mkdir(dir, { recursive: true });
-    sessionsWatcher = fsSync.watch(dir, { persistent: false, recursive: true }, (_event, filename) => {
-      const name = String(filename || "").toLowerCase();
-      if (/\.jsonl(?:\.gz|\.zst)?$/.test(name)) scheduleLocalLogRefresh();
-    });
-    sessionsWatcher.on("error", () => {
-      try { sessionsWatcher?.close(); } catch { /* ignore */ }
-      sessionsWatcher = null;
-    });
+    sessions.directoryIndex(dir).listen(scheduleLocalLogRefresh);
   } catch {
-    sessionsWatcher = null;
+    // Polling retries if the session directory is temporarily unavailable.
   }
 }
 
@@ -108,7 +98,7 @@ async function startSessionsPolling() {
       if (pollInFlight || runtime.isQuitting) return;
       pollInFlight = true;
       try {
-        await dashboardService.getQuota({ force: true });
+        await dashboardService.getQuota({ force: true, background: true });
         if (!runtime.isQuitting) notifications.broadcastStateChanged({ scope: "quota" });
       } catch {
         // A transient auth or log read failure is retried on the next tick.
@@ -139,14 +129,9 @@ async function startSessionsPolling() {
           // File may not exist yet.
         }
       }
-      const files = await quotaCache.localDataCache.getSessionFiles(locations.sessionsDir(), localQuota.walkSessionFiles);
-      const recentCutoff = Date.now() - SESSION_POLL_RECENT_WINDOW_MS;
-      const pollCandidates = files
-        .filter((file) => file.mtimeMs >= recentCutoff)
-        .slice(0, SESSION_POLL_RECENT_FILE_LIMIT);
-      for (const file of pollCandidates.length ? pollCandidates : files.slice(0, SESSION_POLL_RECENT_FILE_LIMIT)) {
-        if (file.mtimeMs > latestMtime) latestMtime = file.mtimeMs;
-      }
+      const files = await quotaCache.localDataCache.getSessionFiles(locations.sessionsDir(), sessions.walkSessionFiles);
+      // Session files are already ordered newest first.
+      latestMtime = Math.max(latestMtime, files[0]?.mtimeMs ?? 0);
       if (latestMtime > lastKnownLocalQuotaMtimeMs) {
         lastKnownLocalQuotaMtimeMs = latestMtime;
         scheduleLocalLogRefresh();
@@ -163,7 +148,7 @@ async function startSessionsPolling() {
 function dispose() {
   if (localLogRefreshTimer) clearTimeout(localLogRefreshTimer);
   if (localLogWatcher) localLogWatcher.close();
-  if (sessionsWatcher) sessionsWatcher.close();
+  sessions.dispose();
   if (sessionsPollingInterval) clearInterval(sessionsPollingInterval);
 }
 

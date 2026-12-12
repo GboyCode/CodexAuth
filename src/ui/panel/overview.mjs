@@ -1,3 +1,4 @@
+import { readAccountSnapshot } from "../shared/refresh.mjs";
 import { createMeter } from "../shared/meters.mjs";
 import { api, createAccountList, node, q, setText, t } from "../shared/ui.mjs";
 import { createBatchRefresh } from "./batch.mjs";
@@ -21,8 +22,13 @@ function toggleOverviewPrivacy() {
   renderOverviewPrivacy();
 }
 
-const { refreshAllAccountsQuota, overviewQuotaFailure } = createBatchRefresh({
+export const { refreshAllAccountsQuota, overviewQuotaFailure, isRefreshing } = createBatchRefresh({
   api, els, t, flashRefreshState, renderAllAccountsQuota, q,
+  paintOverview: accounts => {
+    state.allAccountsRequestId++;
+    paintOverview(accounts);
+  },
+  updateFailure: id => updateGrid.patch(id, {}),
 });
 
 function createOverviewCard() {
@@ -40,9 +46,9 @@ function createOverviewCard() {
   footer.append(resets, subscription);
   element.append(head, note, session.element, weekly.element, footer);
 
-  function update(account) {
+  function update(account, index) {
     element.classList.toggle("active", Boolean(account.isActive));
-    state.overviewNames.push({ element: name, label: account.displayName });
+    state.overviewNames[index] = { element: name, label: account.displayName };
     setText(badge, q.formatPlanType(account.planType));
     const failure = overviewQuotaFailure(account);
     const quota = account.quotaSnapshot;
@@ -74,10 +80,14 @@ export function paintOverview(accounts = lastAccounts) {
   renderOverviewPrivacy();
 }
 
+export function patchOverview({ id, patch }) {
+  updateGrid.patch(id, patch);
+}
+
 export async function renderAllAccountsQuota() {
   const requestId = ++state.allAccountsRequestId;
   try {
-    const data = await api.getAllAccountsQuota();
+    const data = await readAccountSnapshot(api.getAllAccountsQuota);
     if (requestId !== state.allAccountsRequestId || !Array.isArray(data?.accounts)) return;
     paintOverview(data.accounts);
   } catch (error) {

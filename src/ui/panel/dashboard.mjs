@@ -3,7 +3,7 @@ import { createPoll, createRefreshQueue } from "../shared/refresh.mjs";
 import { api, q, t } from "../shared/ui.mjs";
 import { els, state } from "./context.mjs";
 import { flashRefreshState, formatDate, showToast, withAction } from "./feedback.mjs";
-import { renderAllAccountsQuota } from "./overview.mjs";
+import { isRefreshing, renderAllAccountsQuota } from "./overview.mjs";
 
 function usageScopeLabel(scope, quota) {
   if (quota?.source === "account-cache") return t("当前账号缓存");
@@ -34,7 +34,7 @@ const readDashboard = createRefreshQueue(async force => {
     if (force) showToast(t("额度已刷新"));
     return !dashboard?.quota?.error;
   } finally {
-    await renderAllAccountsQuota();
+    if (!isRefreshing()) await renderAllAccountsQuota();
   }
 });
 
@@ -47,11 +47,12 @@ export async function loadDashboard(silent = false, queue = true) {
   flashRefreshState(els.statsRefreshBtn, ok ? "done" : "error");
 }
 
-const poll = createPoll(api.platform === "darwin" ? 60000 : 8000,
+const poll = createPoll(8000,
   () => loadDashboard(true, false).catch(error => showToast(error.message)));
 
 export function syncDashboardPoll() {
-  poll(!document.hidden && state.activePage === "usage");
+  // macOS already receives the main process minute tick via state:changed.
+  poll(api.platform !== "darwin" && !document.hidden && state.activePage === "usage");
 }
 
 function setActivePage(page) {

@@ -116,6 +116,7 @@ async function validateOverviewRefresh() {
   const { createBatchRefresh } = await import("../src/ui/panel/batch.mjs");
   const first = deferred(), calls = [];
   let paints = 0;
+  const failed = [];
   const api = {
     getAllAccountsQuota: async () => ({ accounts: ["active", "offline", "reauth", "empty-quota"].map(id => ({ id })) }),
     checkAccountQuota: async (id) => {
@@ -133,7 +134,8 @@ async function validateOverviewRefresh() {
   const status = {};
   const { refreshAllAccountsQuota, overviewQuotaFailure } = createBatchRefresh({
     api, els: { overviewRefreshBtn: button, overviewRefreshStatus: status }, t: require("../src/ui/i18n").t,
-    flashRefreshState() {}, renderAllAccountsQuota: async () => { paints++; },
+    flashRefreshState() {}, paintOverview() { paints++; }, updateFailure: id => failed.push(id),
+    renderAllAccountsQuota: async () => { paints++; },
   });
   const pending = refreshAllAccountsQuota();
   await new Promise(resolve => setImmediate(resolve));
@@ -143,7 +145,8 @@ async function validateOverviewRefresh() {
   assert.equal(calls.length, 1, "repeated clicks cannot start overlapping batches");
   first.resolve({ refreshed: true }); await pending;
   assert.deepEqual(calls, ["active", "offline", "reauth", "empty-quota"]);
-  assert.equal(paints, 4, "each completed account updates the overview");
+  assert.equal(paints, 2, "only initial and final paints cover the full list");
+  assert.deepEqual(failed, ["offline", "reauth"]);
   assert.match(status.textContent, /已刷新 2\/4 个账号 · 2 个失败/);
   assert.equal(button.disabled, false); assert.equal(button["aria-busy"], undefined);
   assert.equal(button.textContent, "刷新");

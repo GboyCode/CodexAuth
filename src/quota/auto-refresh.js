@@ -2,6 +2,8 @@
 // Each account runs on its own 1-2 hour random cadence spaced away from every other account
 // so background checks never cluster into synchronized same-IP waves.
 
+const { accountNeedsQuotaRefresh, hasResetPassed, earliestUpcomingResetMs, earliestAccountResetMs,
+  spaceApart, retryDelay, backoffDeadline } = require("./refresh-policy");
 const DEFAULT_MIN_INTERVAL_MS = 60 * 60 * 1000;
 const DEFAULT_MAX_INTERVAL_MS = 120 * 60 * 1000;
 const DEFAULT_POLL_INTERVAL_MS = DEFAULT_MIN_INTERVAL_MS;
@@ -16,68 +18,6 @@ const DEFAULT_STAGGER_MIN_MS = 3000;
 const DEFAULT_STAGGER_MAX_MS = 8000;
 const DEFAULT_RATE_LIMIT_BACKOFF_MS = 30 * 60 * 1000;
 const MAX_TIMEOUT_MS = 2147483000;
-
-function hasResetPassed(snapshot, now) {
-  if (!snapshot) return false;
-  const checkedAt = Date.parse(snapshot.checkedAt);
-  const windows = [snapshot.session, snapshot.weekly].filter(Boolean);
-  return windows.some((win) => {
-    const resetsAtMs = Number(win.resetsAt) * 1000;
-    if (!Number.isFinite(resetsAtMs) || resetsAtMs <= 0) return false;
-    if (resetsAtMs > now) return false;
-    // Only recheck if the last snapshot was taken before the reset boundary.
-    return !Number.isFinite(checkedAt) || checkedAt < resetsAtMs;
-  });
-}
-
-function accountNeedsQuotaRefresh(account, now, maxAgeMs) {
-  if (!account || account.needsReauth) return false;
-  const retryAt = Number(account.onlineQuotaStatus?.retryAt);
-  if (Number.isFinite(retryAt) && retryAt > now) return false;
-  const snapshot = account.quotaSnapshot;
-  if (!snapshot) return true;
-  if (hasResetPassed(snapshot, now)) return true;
-  const checkedAt = Date.parse(snapshot.checkedAt);
-  if (!Number.isFinite(checkedAt)) return true;
-  return now - checkedAt >= maxAgeMs;
-}
-
-function earliestAccountResetMs(account, now) {
-  if (!account || account.needsReauth) return null;
-  const snapshot = account.quotaSnapshot;
-  if (!snapshot) return null;
-  let earliest = null;
-  for (const win of [snapshot.session, snapshot.weekly]) {
-    if (!win) continue;
-    const used = Number(win.usedPercent);
-    const resetsAtMs = Number(win.resetsAt) * 1000;
-    if (!Number.isFinite(resetsAtMs) || resetsAtMs <= now) continue;
-    if (Number.isFinite(used) && used <= 0) continue;
-    if (earliest === null || resetsAtMs < earliest) earliest = resetsAtMs;
-  }
-  return earliest;
-}
-
-function earliestUpcomingResetMs(accounts, now) {
-  let earliest = null;
-  for (const account of accounts ?? []) {
-    const candidate = earliestAccountResetMs(account, now);
-    if (candidate !== null && (earliest === null || candidate < earliest)) earliest = candidate;
-  }
-  return earliest;
-}
-
-function spaceApart(candidate, otherTimestamps, minGapMs, extraJitter) {
-  if (minGapMs <= 0 || !otherTimestamps.length) return candidate;
-  const sorted = [...otherTimestamps].sort((a, b) => a - b);
-  let dueAt = candidate;
-  for (const ts of sorted) {
-    if (Math.abs(dueAt - ts) < minGapMs) {
-      dueAt = ts + minGapMs + extraJitter();
-    }
-  }
-  return dueAt;
-}
 
 function createAutoQuotaRefresher(deps) {
   const now = deps.now ?? Date.now;
@@ -115,8 +55,7 @@ function createAutoQuotaRefresher(deps) {
     lastRunAt = now();
     earliestStart = lastRunAt + minAccountGapMs;
     if (result?.httpStatus === 429) {
-      const retry = Number(result.retryAt);
-      globalBackoffUntil = Math.max(lastRunAt + rateLimitBackoffMs, Number.isFinite(retry) ? retry : 0);
+      globalBackoffUntil = backoffDeadline(result, lastRunAt, rateLimitBackoffMs);
     }
   }
 
@@ -153,7 +92,6 @@ function createAutoQuotaRefresher(deps) {
   }
 
   function scheduleInitialSlot(account, currentNow) {
-    const others = otherDueTimes(account.id);
     const retryAt = Number(account.onlineQuotaStatus?.retryAt);
     const minFloor = Math.max(currentNow + initialDelayMs, Number.isFinite(retryAt) ? retryAt : 0);
     const snapshot = account.quotaSnapshot;
@@ -182,8 +120,7 @@ function createAutoQuotaRefresher(deps) {
       }
     }
 
-    const dueAt = spaceApart(Math.max(minFloor, candidate), others, minAccountGapMs, gapExtraJitter);
-    return { dueAt, reason };
+    return { dueAt: Math.max(minFloor, candidate), reason };
   }
 
   function scheduleNextSlotAfterRun(accountId, currentNow) {
@@ -222,7 +159,7 @@ function createAutoQuotaRefresher(deps) {
     try { list = index ?? await deps.listAccounts(); }
     catch {
       if (!current()) return;
-      const delay = Math.min(300000, 5000 * 2 ** Math.min(failures++, 6));
+      const delay = retryDelay(failures++);
       retryAt = now() + delay;
       nextTimer = setTimer(() => {
         if (current()) syncSchedule({ spreadOverdue }).catch(() => {});
@@ -243,47 +180,32 @@ function createAutoQuotaRefresher(deps) {
 
     for (const account of eligible) {
       const retryAt = Number(account.onlineQuotaStatus?.retryAt);
-      let entry = nextRunByAccount.get(account.id);
+      const entry = nextRunByAccount.get(account.id);
       if (!entry) {
-        entry = scheduleInitialSlot(account, currentNow);
-        nextRunByAccount.set(account.id, entry);
+        nextRunByAccount.set(account.id, scheduleInitialSlot(account, currentNow));
         continue;
       }
-
       if (spreadOverdue && entry.dueAt <= currentNow) {
-        const floor = Math.max(currentNow + jitter(0, 30 * 1000), Number.isFinite(retryAt) ? retryAt : 0);
-        entry = {
-          dueAt: spaceApart(floor, otherDueTimes(account.id), minAccountGapMs, gapExtraJitter),
-          reason: "wake",
-        };
-        nextRunByAccount.set(account.id, entry);
+        entry.dueAt = currentNow + jitter(0, 30 * 1000);
+        entry.reason = "wake";
       }
-
-      if (Number.isFinite(retryAt) && retryAt > entry.dueAt) {
-        entry = {
-          dueAt: spaceApart(retryAt, otherDueTimes(account.id), minAccountGapMs, gapExtraJitter),
-          reason: entry.reason,
-        };
-        nextRunByAccount.set(account.id, entry);
-      }
+      if (Number.isFinite(retryAt)) entry.dueAt = Math.max(entry.dueAt, retryAt);
 
       const upcomingReset = earliestAccountResetMs(account, currentNow);
       if (upcomingReset !== null && entry.reason !== "reset-boundary") {
         const minResetFloor = Math.max(currentNow, Number.isFinite(retryAt) ? retryAt : 0);
         const resetDue = Math.max(minResetFloor, upcomingReset + jitter(resetGraceMinMs, resetGraceMaxMs));
         if (resetDue < entry.dueAt) {
-          const spacedReset = spaceApart(resetDue, otherDueTimes(account.id), minAccountGapMs, gapExtraJitter);
-          if (spacedReset < entry.dueAt) {
-            nextRunByAccount.set(account.id, { dueAt: spacedReset, reason: "reset-boundary" });
-          }
+          entry.dueAt = resetDue;
+          entry.reason = "reset-boundary";
         }
       }
     }
 
-    // Delayed timers (sleep, busy desktop or rate limit) must not drain in a burst.
+    // Sort proposed times once, then stagger collisions and overdue checks.
     let floor = Math.max(currentNow, globalBackoffUntil, earliestStart);
     for (const entry of [...nextRunByAccount.values()].sort((a, b) => a.dueAt - b.dueAt)) {
-      entry.dueAt = Math.max(floor, entry.dueAt);
+      if (entry.dueAt < floor) entry.dueAt = floor + gapExtraJitter();
       floor = entry.dueAt + minAccountGapMs;
     }
     armNextTimer(currentNow);
@@ -455,6 +377,7 @@ function createAutoQuotaRefresher(deps) {
     runNow: (options = {}) => runPass({ maxAgeMs: options.maxAgeMs ?? DEFAULT_STALE_AGE_MS, reason: options.reason ?? "on-demand" }),
     runDueOne,
     onWake,
+    nextCheck: id => nextRunByAccount.get(id)?.dueAt ?? null,
     accountsChanged: index => syncSchedule({ index }),
     getStatus: () => ({ enabled, lastSyncAt, lastRunAt, retryAt, globalBackoffUntil }),
     scheduleNextReset: () => syncSchedule(),

@@ -331,6 +331,7 @@ src/main.js                         Electron 单实例、启动和退出
 src/main/                           账号、额度、进程、窗口、托盘和 IPC 模块
 src/accounts/                       账号索引队列、切换准备与加密回滚
 src/quota/                          额度读取、缓存与调度
+src/recovery/                       自动恢复任务识别、候选排序、切换前核验与续任务
 src/preload.js                      安全 IPC bridge
 src/ui/index.html                   主窗口页面
 src/ui/app.mjs                      主窗口入口，功能模块位于 src/ui/panel/

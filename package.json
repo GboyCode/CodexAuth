@@ -1,6 +1,6 @@
 {
   "name": "codexauth-switch",
-  "version": "0.1.118",
+  "version": "0.1.119",
   "private": true,
   "description": "Local Windows and macOS account switcher for Codex App.",
   "author": "GboyCode",
@@ -89,9 +89,9 @@
     "afterPack": "scripts/after-pack.js",
     "files": [
       "src/**/*",
-      "README.md",
-      "README.en.md",
-      "docs/assets/**/*",
+      "!src/quota/local-estimate.js",
+      "!src/quota/official-estimate.js",
+      "!src/quota/usage-math.js",
       "package.json",
       "!scripts/**/*",
       "!debug.log"

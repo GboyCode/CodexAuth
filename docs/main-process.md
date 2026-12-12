@@ -9,13 +9,19 @@
 | 渲染进程请求 | `ipc.js` | `src/preload.js`、`navigation.js`、`dialogs.js` |
 | 登录、切换、导入导出 | `login.js`、`account-actions.js`、`portable.js` | `identity.js`、`vault.js`、`auth-watcher.js` |
 | 索引写入与恢复 | `account-store.js` | `files.js`、`paths.js`、`src/accounts/` |
-| 展示数据 | `app-state.js`、`account-views.js` | `preferences.js`、`settings.js`、`src/diagnostics.js` |
-| 本地额度 | `dashboard.js`、`local-quota.js` | `quota-watchers.js`、`quota-cache.js`、`snapshots.js` |
-| 在线额度与保活 | `quota-refresh.js`、`quota-actions.js` | `subscriptions.js`、`src/quota/` |
-| 自动恢复 | `recovery.js` | `src/auto-recovery.js`、`src/mac-recovery.js` |
+| 展示数据 | `app-state.js`、`view-source.js`、`account-views.js` | `preferences.js`、`settings.js`、`src/diagnostics.js` |
+| 本地额度 | `dashboard.js`、`local-quota.js` | `quota-watchers.js`、`session-files.js`、`quota-logs.js`、`quota-cache.js`、`snapshots.js` |
+| 在线额度与保活 | `quota-refresh.js`、`quota-actions.js` | `subscriptions.js`、`src/quota/` 下的 `online-accounts.js`、`online-http.js`、`online-usage.js`、`renewal.js`、`reset-actions.js` |
+| 自动恢复 | `recovery.js` | `src/auto-recovery.js`、`src/recovery/`、`src/mac-recovery.js` |
 | 客户端进程 | `codex-processes.js` | `commands.js`、`config.js` |
 | 窗口、托盘与更新 | `windows.js`、`tray.js`、`updates.js` | `notifications.js`、`views.js` |
-| 浮窗 | `widget.js` | `widget-dock.js`、`widget-geometry.js` |
+| 浮窗 | `widget.js` | `widget-dock.js`、`dock-geometry.js`、`widget-geometry.js` |
+
+## 数据读取和调度
+
+- `view-source.js` 只合并同一索引写入队列下同时发生的展示读取。写入入队、读取结束或读取失败后，下一次请求都会重新读取。切换和续期独立核对凭据。
+- `session-files.js` 通过文件修改时间定位恢复写入的旧会话。首次读取建立索引，收到写入通知后只复查变动文件。手动强制刷新、结构变化或监听不可用时重新扫描。Windows 每 15 秒、macOS 每 5 分钟到期后在下一次需要文件列表时重新核对。macOS 优先查询 SQLite，只有回退到会话文件时才建立索引。
+- `src/quota/auto-refresh.js` 负责定时器和调度状态，`refresh-policy.js` 负责重置时间、刷新条件和退避规则。批量同步先计算候选时间，再统一排序并拉开间隔。
 
 ## 维护约定
 

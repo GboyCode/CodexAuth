@@ -1,7 +1,6 @@
 const {
   QUOTA_RATE_CARD_BASE_INPUT_CREDITS,
   CODEX_RATE_CARDS,
-  DEFAULT_CODEX_RATE_CARD,
 } = require("./constants");
 
 function emptyTokenUsage() {

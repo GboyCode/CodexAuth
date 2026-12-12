@@ -79,11 +79,7 @@ async function main(){
   assert.ok(snapshotRecord.events.every(e => !("tokenUsage" in e) && !("delta" in e)));
   assert.deepEqual(quotaFromRecords([snapshotRecord], ts(0)), quotaFromRecords([record], ts(0)));
   const integratedQuota=await sandbox.readLatestLocalQuota({files:[file],since:ts(0)});assert.equal(integratedQuota.additional[0].limitId,"premium");
-  sandbox.getQuota = async () => ({quota: integratedQuota});
-  sandbox.readLocalUsage = () => assert.fail("quota dashboard must not aggregate token history");
-  const dashboard = await sandbox.getDashboard();
-  assert.equal(dashboard.quota, integratedQuota);
-  assert.equal(dashboard.usage.available, false);
+  assert.equal(sandbox.getDashboard, undefined, "obsolete usage dashboard removed");
   assert.equal(sandbox.localStoredQuotaSnapshot({source:"local",session:{usedPercent:20}}),null,"old schema cannot leak old estimates");
   const persisted=sandbox.buildAccountQuotaSnapshot({...integratedQuota,resetCredits:{availableCount:3,checkedAt:ts(0)}});
   assert.equal(persisted.schemaVersion,2);assert.equal(persisted.resetCredits.availableCount,3);

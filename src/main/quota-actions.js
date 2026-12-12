@@ -25,7 +25,6 @@ async function checkAccountQuota(accountId) {
   }
   const result = await quotaRefresh.getOnlineAccounts().check(accountId, { force: true, manual: true });
   subscriptions.getSubscriptions().check(accountId).catch(() => {});
-  notifications.broadcastStateChanged({ scope: "quota" });
   return { refreshed: !!result.quota, available: result.available, reason: result.reason ?? (result.available === true ? "在线额度可用。"
     : result.available === false ? "当前额度不足，自动切换会跳过此账号。" : "额度数据不完整，暂不能确认可用。") };
 }

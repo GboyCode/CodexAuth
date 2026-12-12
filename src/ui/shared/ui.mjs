@@ -21,7 +21,7 @@ export function node(tag, className) {
 // move a card if the account order has actually changed.
 export function createAccountList(container, createCard) {
   const cards = new Map();
-  return function update(accounts) {
+  function update(accounts) {
     const ids = new Set(accounts.map(account => account.id));
     for (const [id, card] of cards) {
       if (ids.has(id)) continue;
@@ -34,9 +34,20 @@ export function createAccountList(container, createCard) {
         card = createCard(account.id);
         cards.set(account.id, card);
       }
+      card.account = account;
+      card.index = index;
       card.update(account, index);
       const before = container.children[index];
       if (before !== card.element) container.insertBefore(card.element, before ?? null);
     });
+  }
+
+  update.patch = (id, patch) => {
+    const card = cards.get(id);
+    if (!card) return false;
+    Object.assign(card.account, patch);
+    card.update(card.account, card.index);
+    return true;
   };
+  return update;
 }
