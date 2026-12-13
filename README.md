@@ -1,6 +1,6 @@
 # Coding Auth
 
-这个分支的 Windows 独立版可与 CodexAuth Switch 并存。默认安装到 `%LOCALAPPDATA%\Programs\Coding Auth`，账号库位于 `%APPDATA%\coding-auth`。安装不会升级原版或接管 `.codexauth` 文件。两个工具仍连接同一个 Codex 客户端，在任一工具里切换 Codex 账号会改变该客户端的登录。下方原项目的发布链接和旧版迁移步骤只适用于 CodexAuth Switch。
+这个分支的 Windows 独立版可与 CodexAuth Switch 并存。首次安装需选择程序目录，重装时会自动识别已有的 Coding Auth 安装位置。账号库位于 `%APPDATA%\coding-auth`。安装不会升级原版或接管 `.codexauth` 文件。两个工具仍连接同一个 Codex 客户端，在任一工具里切换 Codex 账号会改变该客户端的登录。下方原项目的发布链接和旧版迁移步骤只适用于 CodexAuth Switch。
 
 ![CodexAuth Switch 横版海报](docs/assets/readme-poster.png)
 
@@ -10,7 +10,7 @@
 
 独立账号使用 [CoGravity](https://github.com/keithligh/CoGravity) 的 Windows 核心与适配后的启动逻辑（作者 Keith Li，见[许可证](src/ui/CoGravity-LICENSE.txt)）。该隔离方式依赖 Antigravity 内部行为，升级后可能变化。副账号的登录文件由 Antigravity 保存在 `%LOCALAPPDATA%\Coding Auth\Antigravity` 下，依赖 Windows 文件权限保护，未使用 Codex 的 DPAPI 快照。请勿分享或同步该目录。CodexAuth 只读取上次登录名，不导入 Google 令牌或查询其额度。
 
-> 此分支的 0.2.6 使用 Tauri 2，账号、额度、登录、切换和任务恢复均由 Rust 处理。系统 WebView 继续加载原有的 `src/ui` 界面。安装版无需 Electron 或 Node.js。升级及回退步骤见 [Tauri 迁移说明](docs/tauri.md)。
+> 此分支的 0.2.7 使用 Tauri 2，账号、额度、登录、切换和任务恢复均由 Rust 处理。系统 WebView 继续加载原有的 `src/ui` 界面。安装版无需 Electron 或 Node.js。升级及回退步骤见 [Tauri 迁移说明](docs/tauri.md)。
 
 CodexAuth Switch 是一个 Windows 与 macOS 本地桌面工具，用来在多个 Codex App 登录账号之间快速切换。
 
@@ -204,7 +204,7 @@ Tauri 根据原生窗口标识限制命令和参数。系统 WebView 加载本�
 
 ### Windows 安装与升级
 
-运行安装包，选择简体中文或 English 后即开始安装，完成后自动打开对应语言的主面板。升级会沿用当前用户的 Tauri 安装目录，无需手动卸载或选择数据处理方式。已保存账号、加密凭据及其他设置都会保留。之后仍可在设置中更改语言。请使用原来的 Windows 用户安装，以便读取该用户加密的凭据。
+运行安装包，选择简体中文或 English，再选择安装目录并点击「安装」，完成后自动打开对应语言的主面板。升级会沿用当前用户的 Tauri 安装目录，无需手动卸载或选择数据处理方式。已保存账号、加密凭据及其他设置都会保留。之后仍可在设置中更改语言。请使用原来的 Windows 用户安装，以便读取该用户加密的凭据。
 
 ### 安装依赖
 

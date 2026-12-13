@@ -3,7 +3,7 @@
   "productName": "Coding Auth",
   "mainBinaryName": "Coding Auth",
   "identifier": "local.codingauth.desktop",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "build": { "frontendDist": "../src/ui" },
   "app": {
     "macOSPrivateApi": true,

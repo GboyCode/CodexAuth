@@ -59,6 +59,10 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define MUI_LANGDLL_ALLLANGUAGES
 !define MUI_LANGDLL_WINDOWTITLE "${PRODUCTNAME}"
 !define MUI_LANGDLL_INFO "选择语言并安装 / Choose language and install"
+!define MUI_PAGE_CUSTOMFUNCTION_PRE DirectoryPre
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE DirectoryLeave
+!define MUI_DIRECTORYPAGE_TEXT_TOP "$(ChooseLocation)"
+!insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -67,6 +71,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 {{/each}}
 !insertmacro MUI_RESERVEFILE_LANGDLL
 
+Var SkipDirectory
 Var PassiveMode
 Var UpdateMode
 Var SelectedLanguage
@@ -78,16 +83,62 @@ Var ExistingVersionKind
 !include "process.nsh"
 !include "shell.nsh"
 
+Function DetectInstallDir
+  ; An explicit /D always wins. Ignore stale paths left after uninstall.
+  ${If} $INSTDIR != "${DEFAULT_DIR}"
+    Return
+  ${EndIf}
+  ReadRegStr $INSTDIR HKCU "${INSTALLKEY}" ""
+  ${If} $INSTDIR != ""
+  ${AndIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    Return
+  ${EndIf}
+  ; Unquote before assigning to $INSTDIR. NSIS otherwise strips the drive colon.
+  ReadRegStr $2 HKCU "${UNINSTKEY}" "InstallLocation"
+  StrCpy $0 $2 1
+  StrCpy $1 $2 1 -1
+  ${If} $0 == '"'
+  ${AndIf} $1 == '"'
+    StrCpy $2 $2 -1 1
+  ${EndIf}
+  StrCpy $INSTDIR $2
+  ${If} $INSTDIR != ""
+  ${AndIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    Return
+  ${EndIf}
+  StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${PRODUCTNAME}"
+  ${IfNot} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    StrCpy $INSTDIR ""
+  ${EndIf}
+FunctionEnd
+
+Function DirectoryPre
+  ${If} $SkipDirectory == 1
+    Abort
+  ${EndIf}
+FunctionEnd
+
+Function ValidateDirectory
+  ${If} $INSTDIR == ""
+  ${OrIf} ${FileExists} "$INSTDIR\codexauth-switch.exe"
+  ${OrIf} ${FileExists} "$INSTDIR\CodexAuth Switch.exe"
+    SetErrors
+  ${Else}
+    ClearErrors
+  ${EndIf}
+FunctionEnd
+
+Function DirectoryLeave
+  Call ValidateDirectory
+  ${If} ${Errors}
+    MessageBox MB_ICONEXCLAMATION|MB_OK "$(SeparateFolder)"
+    Abort
+  ${EndIf}
+FunctionEnd
+
 Function .onInit
   !insertmacro SetContext
-  ; Restore only the directory registered by Coding Auth.
-  ; /D= remains available for unattended deployment.
-  ${If} $INSTDIR == "${DEFAULT_DIR}"
-    ReadRegStr $INSTDIR HKCU "${INSTALLKEY}" ""
-    ${If} $INSTDIR == ""
-      StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${PRODUCTNAME}"
-    ${EndIf}
-  ${EndIf}
+  Call DetectInstallDir
   ; Referenced by Tauri's shared NSIS language files.
   StrCpy $ExistingVersionKind ""
   ${GetParameters} $R0
@@ -128,6 +179,15 @@ Function .onInit
       ${EndIf}
     ${EndIf}
   ${EndIf}
+  ${If} $PassiveMode = 1
+  ${OrIf} $UpdateMode = 1
+  ${OrIf} ${Silent}
+    StrCpy $SkipDirectory 1
+    ; Unattended upgrades require a known destination or an explicit /D.
+    ${If} $INSTDIR == ""
+      Abort "$(SeparateFolder)"
+    ${EndIf}
+  ${EndIf}
   ; Skip prompts from Restart Manager when replacing our own running app.
   StrCpy $PassiveMode 1
 FunctionEnd
@@ -136,6 +196,8 @@ FunctionEnd
 {{#each language_files}}
 !include "{{this}}"
 {{/each}}
+LangString ChooseLocation ${LANG_ENGLISH} "Choose a folder for Coding Auth. If an installation is detected, its location appears below. Click Install to confirm."
+LangString ChooseLocation ${LANG_SIMPCHINESE} "请选择 Coding Auth 的安装目录。检测到已有版本时会自动填入原位置。确认目录后点击「安装」。"
 LangString SeparateFolder ${LANG_ENGLISH} "Choose a separate folder for Coding Auth."
 LangString SeparateFolder ${LANG_SIMPCHINESE} "请为 Coding Auth 选择独立的安装目录。"
 LangString OpenWith ${LANG_ENGLISH} "Open with ${PRODUCTNAME}"
@@ -143,8 +205,8 @@ LangString OpenWith ${LANG_SIMPCHINESE} "使用 ${PRODUCTNAME} 打开"
 
 Section Install
   ; Protect the original app even when given a custom /D path.
-  ${If} ${FileExists} "$INSTDIR\codexauth-switch.exe"
-  ${OrIf} ${FileExists} "$INSTDIR\CodexAuth Switch.exe"
+  Call ValidateDirectory
+  ${If} ${Errors}
     Abort "$(SeparateFolder)"
   ${EndIf}
   SetOutPath "$INSTDIR"

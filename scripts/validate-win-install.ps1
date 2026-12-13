@@ -40,7 +40,12 @@ $original = (Get-FileHash $blob).Hash
 
 foreach ($lang in @('en', 'zh-CN')) {
     $options = "/S /LANG=$lang"
-    if ($lang -eq 'en') { $options += " /D=$destination" }
+    if ($lang -eq 'en') {
+        $options += " /D=$destination"
+    } else {
+        # Exercise fallback to the quoted uninstall location when the saved path is stale.
+        Set-Item -LiteralPath $registration -Value "$env:RUNNER_TEMP\missing-install"
+    }
     $before = (Get-FileHash $index).Hash
     Invoke-Setup $installer $options
     if ((Get-Item $registration).GetValue('') -ne $destination -or !(Test-Path $exe)) { throw 'Lost custom path' }

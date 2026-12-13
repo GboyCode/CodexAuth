@@ -1,6 +1,6 @@
 {
   "name": "coding-auth",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "private": true,
   "description": "Local Windows and macOS account switcher for Codex App.",
   "author": "GboyCode",

@@ -1,6 +1,6 @@
 # Coding Auth
 
-This branch installs independently of CodexAuth Switch on Windows. The default installation directory is `%LOCALAPPDATA%\Programs\Coding Auth` and the account store is `%APPDATA%\coding-auth`. Setup leaves CodexAuth Switch and its `.codexauth` file associations in place. Both tools manage the same Codex client, so switching Codex accounts in either changes its active login. The original release links and migration instructions below apply only to CodexAuth Switch.
+This branch installs independently of CodexAuth Switch on Windows. Choose the installation folder on first use. Setup detects an existing Coding Auth installation on subsequent runs. The account store is `%APPDATA%\coding-auth`. Setup leaves CodexAuth Switch and its `.codexauth` file associations in place. Both tools manage the same Codex client, so switching Codex accounts in either changes its active login. The original release links and migration instructions below apply only to CodexAuth Switch.
 
 ![CodexAuth Switch poster](docs/assets/readme-poster.png)
 
@@ -10,7 +10,7 @@ English README | [中文说明](README.md)
 
 This integration uses [CoGravity](https://github.com/keithligh/CoGravity) by Keith Li ([license](src/ui/CoGravity-LICENSE.txt)) and adapts its launch logic. Isolation relies on internal Antigravity behavior that can change with updates. Antigravity stores additional login files under `%LOCALAPPDATA%\Coding Auth\Antigravity` with Windows filesystem permissions, outside Codex's encrypted snapshots. Keep this directory private and out of sync services. CodexAuth reads the last login label without importing Google tokens or querying quotas.
 
-> Version 0.2.6 on this branch uses Tauri 2 and Rust with the existing `src/ui` interface. Rust handles accounts, quotas, sign-in, switching and task recovery. The system WebView renders the UI. The installed build runs without Electron or Node.js. See the [migration guide](docs/tauri.md).
+> Version 0.2.7 on this branch uses Tauri 2 and Rust with the existing `src/ui` interface. Rust handles accounts, quotas, sign-in, switching and task recovery. The system WebView renders the UI. The installed build runs without Electron or Node.js. See the [migration guide](docs/tauri.md).
 
 CodexAuth Switch is a local Windows and macOS desktop utility for quickly switching between multiple Codex App login accounts.
 
@@ -198,7 +198,7 @@ User-triggered account sign-in also connects to OpenAI authentication services t
 
 ### Installing or updating on Windows
 
-Run the installer and select English or 简体中文. Setup installs the app and opens the main window in that language. Updates reuse the current user's Tauri installation folder and keep saved accounts, encrypted credentials and other settings. You can change the language later in Settings. Use the same Windows account so the app can decrypt your saved credentials.
+Run the installer, select English or 简体中文, choose the destination, then click Install. Setup installs the app and opens the main window in that language. Updates reuse the current user's Tauri installation folder and keep saved accounts, encrypted credentials and other settings. You can change the language later in Settings. Use the same Windows account so the app can decrypt your saved credentials.
 
 ### Install Dependencies
 
