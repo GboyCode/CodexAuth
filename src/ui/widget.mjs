@@ -37,13 +37,14 @@ const readWidget = createRefreshQueue(async force => {
   try {
     const snapshot = await readAccountSnapshot(async () => {
       const [state, dashboard] = await Promise.all([
-        api.getState(true), api.getQuota(isMacPanel && force ? { force: true } : undefined),
+        api.getState(true), api.getQuota(force ? { force: true, online: !isMacPanel } : undefined),
       ]);
       return { ...state, dashboard };
     });
     if (deferWhileDragging(force)) return;
     render(snapshot, snapshot.dashboard);
-    if (force) showToast(t("已刷新本地数据"));
+    if (force) showToast(snapshot.dashboard?.refreshError || snapshot.dashboard?.quota?.error ||
+      (isMacPanel ? t("已刷新本地数据") : t("额度已刷新")));
   } catch (error) {
     showToast(error instanceof Error ? error.message : String(error));
   }

@@ -37,7 +37,7 @@ function installFixture(appVersion, platform = "win32") {
   window.codexAuth = {
     platform,
     getState: async () => copy(fixture.snapshot),
-    getQuota: async (options) => { fixture.calls.push(["current-quota", options]); if (fixture.failQuota) throw new Error("quota unavailable"); return { quota: copy(fixture.quota) }; },
+    getQuota: async (options) => { fixture.calls.push(["current-quota", options]); if (fixture.failQuota) throw new Error("quota unavailable"); return { quota: copy(fixture.quota), refreshError: options?.online && fixture.refreshError }; },
     getDashboard: async () => { fixture.calls.push(["dashboard"]); return { quota: copy(fixture.quota), usage: copy(fixture.usage), scope: { since: new Date().toISOString() } }; },
     getAllUsage: async () => { fixture.calls.push(["local-usage"]); return { ...copy(fixture.usage), tokenUsage: { totalTokens: fixture.allTotalTokens } }; },
     getAllAccountsQuota: async () => ({ accounts: copy(fixture.snapshot.accounts) }),
@@ -383,6 +383,12 @@ async function run() {
 
     await click('#usageTab');
     assert.equal(await evaluate("document.querySelector('#sessionPercent').textContent"), "剩余 80%");
+    await evaluate("panelFixture.calls.length = 0; panelFixture.refreshError = '请稍后重试。'");
+    await click('#statsRefreshBtn');
+    assert.equal(await evaluate("document.querySelector('#toast').textContent"), "请稍后重试。");
+    assert.equal(await evaluate("document.querySelector('#sessionPercent').textContent"), "剩余 80%");
+    await evaluate("panelFixture.refreshError = null; panelFixture.notify({scope:'quota'})");
+    assert.equal(await evaluate("panelFixture.calls.filter(c => c[0] === 'current-quota' && c[1]?.online).length"), 1, "only manual refresh requests online quota");
     assert.equal(await evaluate("!!document.querySelector('#totalTokens')"), false);
     assert.equal(await evaluate("panelFixture.calls.some(c => c[0] === 'local-usage')"), false);
     assert.equal(await evaluate(`(async () => {

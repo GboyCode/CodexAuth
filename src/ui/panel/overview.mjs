@@ -57,7 +57,7 @@ function createOverviewCard() {
       failure ? t("更新失败") : "",
       q.quotaFreshnessLabel(failure && quota ? { ...quota, source: "account-cache" } : quota),
     ].filter(Boolean).join(" · "));
-    note.title = failure || note.textContent;
+    note.title = failure ? t(failure) : note.textContent;
     session.update(quota?.session);
     weekly.update(quota?.weekly);
     setText(resets, q.resetCreditsLabel(quota?.resetCredits, { compact: true }));

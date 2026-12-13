@@ -1,4 +1,4 @@
-use crate::{auth::*, data, engine::Core, Result};
+use crate::{auth::*, data, engine::Core, online::Query, Result};
 use serde_json::{json, Value as V};
 use std::collections::{HashMap, VecDeque};
 pub struct Schedule {
@@ -22,6 +22,7 @@ pub struct Schedule {
 #[derive(Clone, Copy, PartialEq)]
 enum Job {
     Check,
+    Desktop,
     Keep,
     Subscription,
 }
@@ -65,6 +66,13 @@ impl Schedule {
         }
     }
     fn push(&mut self, id: &str, job: Job) {
+        // A scheduled check already tries the desktop first.
+        if job == Job::Desktop && self.queue.iter().any(|(k, j)| k == id && *j == Job::Check) {
+            return;
+        }
+        if job == Job::Check {
+            self.queue.retain(|(k, j)| k != id || *j != Job::Desktop);
+        }
         let item = (id.to_owned(), job);
         if !self.queue.contains(&item) {
             self.queue.push_back(item)
@@ -108,7 +116,6 @@ impl Core {
         for row in self.store.rows() {
             if row["needsReauth"] != true
                 && ms() - time(&row["quotaSnapshot"]["checkedAt"]) >= 900000
-                && (!cfg!(windows) || row["id"] != self.store.index["activeAccountId"])
             {
                 self.schedule.push(text(&row["id"]), Job::Check)
             }
@@ -219,7 +226,7 @@ impl Core {
         let keep = self.store.setting("tokenKeepAlive") != false;
         if cfg!(windows) && t >= s.desktop && !active.is_empty() {
             s.desktop = t + 30000;
-            s.push(active, Job::Check)
+            s.push(active, Job::Desktop)
         }
         if t >= s.keep || t >= s.subscription || t >= s.automatic || s.due.is_empty() {
             s.due.retain(|id, _| self.store.pos(id).is_ok());
@@ -233,9 +240,6 @@ impl Core {
                 }
                 if keep && t >= s.keep && id != active {
                     s.push(id, Job::Keep)
-                }
-                if cfg!(windows) && id == active {
-                    continue;
                 }
                 if !s.due.contains_key(id) {
                     s.schedule(r, true)
@@ -263,20 +267,39 @@ impl Core {
         if let Some((id, job)) = s.queue.pop_front() {
             s.space = t + 3000 + jitter(5000);
             match job {
-                Job::Check if auto || cfg!(windows) && id == active => {
+                Job::Desktop if id == active => {
+                    let _ = self.check(&id, Query::DesktopPoll);
+                }
+                Job::Check if auto => {
                     if let Ok(i) = self.store.pos(&id) {
                         s.schedule(&self.store.rows()[i], false);
                     }
-                    let _ = self.check(&id, false);
+                    let _ = self.check(&id, Query::Scheduled);
                 }
                 Job::Keep if keep => {
-                    let _ = self.online(&id, false, true);
+                    let _ = self.online(&id, Query::KeepAlive);
                 }
                 Job::Subscription => {
                     let _ = self.subscription(&id);
                 }
                 _ => {}
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn online_checks_supersede_desktop_polls_in_either_order() {
+        for order in [[Job::Desktop, Job::Check], [Job::Check, Job::Desktop]] {
+            let mut schedule = Schedule::new();
+            for job in order {
+                schedule.push("active", job);
+            }
+            assert_eq!(schedule.queue.len(), 1);
+            assert!(schedule.queue[0].1 == Job::Check);
         }
     }
 }

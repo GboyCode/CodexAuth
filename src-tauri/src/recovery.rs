@@ -314,7 +314,7 @@ impl Core {
         if let Some(values) = &self.recovery.quotas {
             return Ok(values[id].clone());
         }
-        self.online(id, false, false)
+        self.online(id, crate::online::Query::Recovery)
     }
     fn confirm_source(&mut self, id: &str, batch: &V, spend: bool) -> Result<()> {
         self.assert_active(id)?;

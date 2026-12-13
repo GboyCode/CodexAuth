@@ -203,9 +203,10 @@ impl Core {
             }
             "state:get" => return Ok(self.state(a[0] == true)),
             "dashboard:all-accounts" => return Ok(self.dashboard()),
+            "quota:get" if a[0]["online"] == true => return self.refresh_current_quota(),
             "quota:get" => return self.quota(a[0]["force"] == true),
             "quota:refresh-stale" => return self.stale(),
-            "account:check-quota" => return self.check(id, true),
+            "account:check-quota" => return self.check(id, crate::online::Query::Manual),
             "refreshMenu" => {
                 self.menu()?;
                 return Ok(V::Null);

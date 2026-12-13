@@ -4,11 +4,11 @@
 
 English README | [中文说明](README.md)
 
-> Version 0.2.5 on this branch uses Tauri 2 and Rust with the existing `src/ui` interface. Rust handles accounts, quotas, sign-in, switching and task recovery. The system WebView renders the UI. The installed build runs without Electron or Node.js. See the [migration guide](docs/tauri.md).
+> Version 0.2.6 on this branch uses Tauri 2 and Rust with the existing `src/ui` interface. Rust handles accounts, quotas, sign-in, switching and task recovery. The system WebView renders the UI. The installed build runs without Electron or Node.js. See the [migration guide](docs/tauri.md).
 
 CodexAuth Switch is a local Windows and macOS desktop utility for quickly switching between multiple Codex App login accounts.
 
-It is designed for people who use more than one OpenAI / Codex App account. Start official sign-in from the panel or save the current login, then switch accounts. Credentials are encrypted locally. Windows active-account quota comes through Codex; standby quota and token renewal use direct requests to fixed OpenAI endpoints. Credentials and conversation history are never uploaded to the project author or third parties.
+It is designed for people who use more than one OpenAI / Codex App account. Start official sign-in from the panel or save the current login, then switch accounts. Credentials are encrypted locally. Windows checks active-account quota through Codex first and can query OpenAI directly when Codex is closed. Standby quota and token renewal use fixed OpenAI endpoints. Credentials and conversation history are never uploaded to the project author or third parties.
 
 One-line positioning: **CodexAuth Switch is a local-first Codex App multi-account switcher with `auth.json` snapshot management, Windows DPAPI / macOS Keychain encryption, quota snapshots, and an all-account overview.**
 
@@ -79,7 +79,7 @@ CodexAuth Switch is intentionally scoped to the local Codex login file and the a
 - It does not delete `~/.codex/sessions`.
 - It does not write to `logs_2.sqlite`.
 - It does not upload credentials, account data, logs or usage to the project author or third parties. User-triggered official sign-in and continuation communicate with OpenAI through Codex.
-- Codex renews the active login. CodexAuth synchronizes the latest `auth.json` into encrypted snapshots and supports read-only online quota checks on macOS.
+- Codex renews the active login. CodexAuth synchronizes the latest `auth.json` into encrypted snapshots and supports read-only online quota checks on Windows and macOS.
 - Standby quota reads send the access token and workspace ID to `https://chatgpt.com/backend-api/wham/usage`. A manual refresh also reads the reset balance from `wham/rate-limit-reset-credits` on the same host. Only opt-in reset recovery can call `/consume`. Refresh credentials go to `https://auth.openai.com/oauth/token`. No conversation or usage logs are sent, and redirects are refused.
 
 Features that intentionally affect Codex App runtime state include account switching, reauth, deleting the active account, restarting Codex App, and opt-in automatic switching and continuation. These actions may update `config.toml`, replace or remove the current `auth.json`, and restart Codex App so the new local login state takes effect. Automatic continuation also asks the local Codex interface to verify the active account's quota and send a continuation prompt; Codex itself performs the associated service requests.
@@ -160,9 +160,11 @@ This continues existing context rather than restoring process state. Manual acco
 
 ### Quota Mode
 
-On Windows, active-account quota is read through Codex every 30 seconds, with local logs and timestamped snapshots as fallback. macOS supports both local and online checks. Requests share a one-minute cache, deduplicate concurrent reads and back off on failure. The post-countdown query bypasses the success cache. Quota sources use consistent online snapshot, local snapshot and local cache labels. Failed checks preserve the last successful snapshot and its timestamp, with an error; an old snapshot never authorizes automatic switching.
+On Windows you can check quota with Codex closed as long as your sign-in is valid. Click Refresh beside the current account or all accounts on the quota page, or use Refresh in the widget. CodexAuth tries the desktop interface first, then queries OpenAI directly if the desktop interface is unavailable. It does not launch Codex or renew the active sign-in. If it has expired, open Codex to refresh it and try again. Failed checks retain local records and the time of the last successful snapshot.
 
-- **Background quota refresh** is enabled by default. Standby accounts and the macOS active account normally refresh every 1–2 hours. Scheduled checks run at least five minutes apart. Resets can advance checks, while rate limits and large account lists may delay them. Opening Usage also checks snapshots older than 15 minutes.
+The Windows desktop check every 30 seconds stays local. Automatic switching and recovery still require the running Codex app to verify the active account on Windows. On macOS you can check online from the all-account overview.
+
+- **Background quota refresh** is enabled by default. Active and standby accounts normally refresh every 1–2 hours. Resets can advance checks, while rate limits and large account lists may delay them. Opening Usage also checks snapshots older than 15 minutes.
 - **Keep standby accounts signed in** is enabled by default. Checks run about 90 seconds after launch, after waking and every six hours. Quota queries can still renew credentials when this setting is off. Closing the Codex desktop alone does not stop CodexAuth background requests.
 - The two settings are independent. Manual checks, automatic recovery, Windows subscription checks at startup and hourly, and update checks run separately. Expand an account to see its last check and next scheduled refresh. Settings → Storage and diagnostics can copy a redacted report with version, platform, counts and scheduling status. It excludes account identifiers, paths and credentials.
 
