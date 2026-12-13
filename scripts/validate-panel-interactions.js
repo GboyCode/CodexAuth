@@ -23,6 +23,8 @@ function installFixture(appVersion, platform = "win32") {
       settings: { language: localStorage.getItem("fixture.language") || "zh-CN", autoSwitchCountdownSeconds: Number(localStorage.getItem("fixture.countdown")) || 30,
         restartAfterSwitch: true, autoSwitchOnLimit: false, autoResetOnWeeklyLimit: false }, autoRecovery: { state: "disabled" } },
     quota, usage, calls: [], allTotalTokens: 9999,
+    gravity: [{ id: "primary", name: "主账号", email: "personal@example.com" },
+      { id: "space-1", name: "工作账号", email: "studio@example.com", running: true }],
   };
   const copy = (value) => structuredClone(value);
   fixture.timers = new Set();
@@ -36,6 +38,15 @@ function installFixture(appVersion, platform = "win32") {
   window.clearInterval = id => { fixture.timers.delete(id); stop(id); };
   window.codexAuth = {
     platform,
+    gravityList: async () => ({ installed: true, accounts: copy(fixture.gravity) }),
+    gravityCreate: async (_, name) => {
+      fixture.gravity.push({ id: "space-2", name, archived: false });
+      return "space-2";
+    },
+    gravityOpen: async id => { fixture.calls.push(["gravity-open", id]); },
+    gravityRename: async (id, name) => { fixture.gravity.find(a => a.id === id).name = name; },
+    gravityArchive: async id => { fixture.gravity.find(a => a.id === id).archived = true; },
+    gravityRestore: async id => { fixture.gravity.find(a => a.id === id).archived = false; },
     getState: async () => copy(fixture.snapshot),
     getQuota: async (options) => { fixture.calls.push(["current-quota", options]); if (fixture.failQuota) throw new Error("quota unavailable"); return { quota: copy(fixture.quota) }; },
     getDashboard: async () => { fixture.calls.push(["dashboard"]); return { quota: copy(fixture.quota), usage: copy(fixture.usage), scope: { since: new Date().toISOString() } }; },
@@ -487,6 +498,41 @@ async function run() {
     await click('#settingsBtn');
     assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').value"), "45", "saved countdown is restored on a new renderer");
     }
+    await evaluate("localStorage.setItem('fixture.language', 'zh-CN')");
+    await page.setViewportSize({ width: 920, height: 620 });
+    await page.goto("https://ui.test/index.html");
+    await click("#gravityTab");
+    await click("#gravityPrimaryOpen");
+    await click("#gravityAdd");
+    await page.fill("#gravityName", "个人项目");
+    await click("#gravityOk");
+    assert.deepEqual(await evaluate("panelFixture.calls.filter(c => c[0] === 'gravity-open')"),
+      [["gravity-open", "primary"], ["gravity-open", "space-2"]]);
+    await click('[data-gravity-id="space-2"] .account-more');
+    await click("#gravityRename");
+    await page.fill("#gravityName", "设计项目");
+    await click("#gravityOk");
+    assert.equal(await page.textContent('[data-gravity-id="space-2"] .account-name'), "设计项目");
+    await click('[data-gravity-id="space-2"] .account-more');
+    await click("#gravityArchive");
+    assert.equal(await page.locator("#gravityList .account-card").count(), 1);
+    await click("#gravityArchiveView");
+    await click("#gravityList .account-action.primary");
+    assert.equal(await page.locator("#gravityList .account-card").count(), 2);
+    assert.equal(await page.textContent('[data-gravity-id="space-2"] .account-action.primary'), "打开");
+    await evaluate("document.activeElement.blur()");
+    await capture("antigravity");
+    await click("#accountsTab");
+    assert.equal(await page.locator("#accountList .account-card").count(), 4);
+    await page.goto("https://ui.test/widget.html");
+    await page.setViewportSize({width: 304, height: 560});
+    await click("#gravityQuick");
+    await click("#gravityQuickList .account-row:last-child button");
+    assert.deepEqual(await evaluate("panelFixture.calls.at(-1)"), ["gravity-open", "space-1"]);
+    await evaluate("document.activeElement.blur()");
+    await capture("antigravity-widget");
+    await click("#gravityQuick");
+    assert.equal(await page.isVisible("#accountList"), true);
     assert.deepEqual(errors, [], "renderer errors");
     await close();
     ({page, errors, close} = await fixture(1040, 720, `(${installFixture.toString()})(${JSON.stringify(require('../package.json').version)}, "darwin");

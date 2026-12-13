@@ -108,6 +108,11 @@ pub fn update(app: &AppHandle, a: &V) -> Result<()> {
                         action(app, "settings:update", json!([{"launchAtLogin":!enabled}]))
                     }
                     _ => {
+                        #[cfg(windows)]
+                        if let Some(key) = id.strip_prefix("gravity-") {
+                            action(app, "gravity:open", json!([key]));
+                            return;
+                        }
                         if let Some(key) = id.strip_prefix("switch-") {
                             let restart = app.state::<Shell>().settings.lock().unwrap()
                                 ["restartAfterSwitch"]
@@ -136,7 +141,7 @@ pub fn update(app: &AppHandle, a: &V) -> Result<()> {
         && app
             .get_webview_window("widget")
             .is_some_and(|w| w.is_visible().unwrap_or(false));
-    let key = json!([accounts, en, s["launchAtLogin"], a[2], visible]);
+    let key = json!([accounts, en, s["launchAtLogin"], a[2], visible, a[4]]);
     if *shell.menu.lock().unwrap() == key {
         return Ok(());
     }
@@ -191,6 +196,16 @@ pub fn update(app: &AppHandle, a: &V) -> Result<()> {
         )?)?;
     }
     menu.append(&sub)?;
+    #[cfg(windows)]
+    if let Some(rows) = a[4].as_array().filter(|v| !v.is_empty()) {
+        let gravity = Submenu::new(app, "Antigravity", true)?;
+        for row in rows {
+            let id = row["id"].as_str().unwrap_or_default();
+            let name = row["name"].as_str().unwrap_or_default().replace('&', "&&");
+            gravity.append(&item(&format!("gravity-{id}"), name)?)?;
+        }
+        menu.append(&gravity)?;
+    }
     menu.append(&item(
         "restart",
         label("重启 Codex App", "Restart Codex App"),

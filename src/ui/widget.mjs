@@ -4,6 +4,7 @@ import { api, identityLabel, q, t } from "./shared/ui.mjs";
 import { patchWidgetAccount, renderAccounts, wireRows } from "./widget/accounts.mjs";
 import { els, isMacPanel, showToast } from "./widget/context.mjs";
 import { restartArmed, wireControls } from "./widget/controls.mjs";
+import { wireGravityQuick } from "./widget/gravity.mjs";
 import { wirePanelFocus } from "./widget/layout.mjs";
 import { wirePopover } from "./widget/popover.mjs";
 import { deferWhileDragging, wireReorder } from "./widget/reorder.mjs";
@@ -54,6 +55,7 @@ function refresh(silent = true, queue = true) {
   return readWidget({ force: !silent, queue });
 }
 
+wireGravityQuick();
 wirePanelFocus();
 wireControls();
 wirePopover(refresh);

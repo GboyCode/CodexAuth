@@ -184,9 +184,19 @@ impl Core {
             .map(|r| r["displayName"].clone())
             .or_else(|| live.as_ref().map(|a| a.identity["email"].clone()));
         let rows=self.store.rows().iter().map(|r|json!({"id":r["id"],"displayName":r["displayName"],"isActive":if k.is_empty(){r["id"]==self.store.index["activeAccountId"]}else{key(&r["identity"])==k}})).collect::<Vec<_>>();
+        #[cfg(windows)]
+        let gravity = self.gravity_menu().unwrap_or_default();
+        #[cfg(not(windows))]
+        let gravity = V::Null;
         self.ui(
             "tray",
-            json!([rows, current.map(quota::public), label, self.settings()]),
+            json!([
+                rows,
+                current.map(quota::public),
+                label,
+                self.settings(),
+                gravity
+            ]),
         )?;
         Ok(())
     }

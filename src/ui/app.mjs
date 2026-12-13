@@ -3,6 +3,7 @@ import { wireAccountActions } from "./panel/actions.mjs";
 import { els, state } from "./panel/context.mjs";
 import { loadDashboard, renderQuotaPanel, syncDashboardPoll, wireDashboard } from "./panel/dashboard.mjs";
 import { showToast } from "./panel/feedback.mjs";
+import { refreshGravity, wireGravity } from "./panel/gravity.mjs";
 import { renderAccountLogin, wireLogin } from "./panel/login.mjs";
 import { paintOverview, patchOverview, wireOverview } from "./panel/overview.mjs";
 import { renderSettings, wireSettings } from "./panel/settings.mjs";
@@ -52,7 +53,8 @@ function report(error) {
 
 wireSettings(render);
 wireStatus();
-wireDashboard();
+wireGravity();
+wireDashboard(refreshGravity);
 wireOverview();
 wireLogin(render);
 wireTransfer(render);
@@ -61,10 +63,14 @@ wireAccountActions({ render, refresh });
 document.querySelectorAll("[data-close-dialog]").forEach((button) => {
   button.addEventListener("click", () => document.getElementById(button.dataset.closeDialog).close());
 });
-els.refreshBtn.addEventListener("click", () => refresh(false).catch(report));
+els.refreshBtn.addEventListener("click", () => {
+  if (state.activePage === "gravity") return refreshGravity();
+  refresh(false).catch(report);
+});
 els.widgetBtn.addEventListener("click", () => api.showWidget().catch(report));
 
 api.onStateChanged(payload => {
+  if (payload?.scope === "gravity") return refreshGravity();
   if (document.hidden) {
     state.dirtyOnVisible = true;
     return;

@@ -470,6 +470,10 @@ body.pinned .resize-handle {
   background: #8e8e98;
 }
 
+#gravityQuickList .account-row { grid-template-columns: minmax(0, 1fr) auto; cursor: default; }
+#gravityQuick { margin-inline-start: auto; }
+.widget:has(#gravityQuick[aria-pressed="true"]) #sessionWindowTitle::before { content: "Codex · "; }
+
 .account-row {
   display: grid;
   grid-template-columns: 12px minmax(0, 1fr) auto;

@@ -138,6 +138,11 @@ h3 {
     box-shadow 150ms var(--ease-out);
 }
 
+#gravityTab { flex: 0 0 auto; }
+#gravityList .account-card { grid-template-columns: minmax(0, 1fr) auto; }
+#gravityList .account-actions { grid-column: 2; grid-row: 1; }
+#gravityPage .account-meta span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#gravityPage .action-hint { min-height: 1.5em; }
 .page-tab.active {
   color: #fff;
   background: var(--accent-gradient);

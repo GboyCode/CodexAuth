@@ -1,6 +1,6 @@
 [package]
 name = "codexauth-switch"
-version = "0.2.5"
+version = "0.2.6"
 edition = "2021"
 publish = false
 build = "build.rs"
@@ -53,6 +53,7 @@ windows = { version = "0.62", features = [
 ] }
 windows-sys = {version="0.61",features= ["Win32_Security_Cryptography", "Win32_Foundation"] }
 
+cogravity-core = { git = "https://github.com/keithligh/CoGravity.git", rev = "2753a89bfcf6fb0f2c5fa3d576f667a5ec1af64b" }
 winreg = "0.56"
 tauri-plugin-autostart = "2"
 [features]

@@ -201,6 +201,9 @@ impl Core {
                 }
                 return Ok(V::Null);
             }
+            #[cfg(windows)]
+            "gravity:list" | "gravity:open" | "gravity:create" | "gravity:rename"
+            | "gravity:archive" | "gravity:restore" => return self.gravity(op, &a),
             "state:get" => return Ok(self.state(a[0] == true)),
             "dashboard:all-accounts" => return Ok(self.dashboard()),
             "quota:get" => return self.quota(a[0]["force"] == true),

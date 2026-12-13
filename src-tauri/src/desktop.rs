@@ -255,6 +255,10 @@ fn permitted(label: &str, op: &str) -> bool {
         return false;
     }
     match op {
+        "gravity:list" | "gravity:open" => cfg!(windows),
+        "gravity:create" | "gravity:rename" | "gravity:archive" | "gravity:restore" => {
+            cfg!(windows) && label == "main"
+        }
         "app:version"
         | "state:get"
         | "quota:get"
@@ -305,6 +309,10 @@ fn valid(op: &str, a: &V) -> bool {
         return false;
     }
     match op {
+        "gravity:list" => a[0].is_null() || a[0].is_boolean(),
+        "gravity:create" => a[0].is_null() && a[1].is_string(),
+        "gravity:rename" => a[0].is_string() && a[1].is_string(),
+        "gravity:open" | "gravity:archive" | "gravity:restore" => a[0].is_string(),
         "settings:update" => a[0].as_object().is_some_and(|p| {
             p.iter().all(|(k, v)| match k.as_str() {
                 "language" => v == "zh-CN" || v == "en",
@@ -673,6 +681,10 @@ mod tests {
     fn window_contract() {
         let channels: V = serde_json::from_str(include_str!("channels.json")).unwrap();
         for op in channels.as_object().unwrap().values().filter_map(V::as_str) {
+            if op.starts_with("gravity:") && !cfg!(windows) {
+                assert!(!permitted("main", op));
+                continue;
+            }
             assert!(
                 ["main", "widget", "countdown"]
                     .iter()
@@ -698,6 +710,9 @@ mod tests {
                 assert!(!permitted(label, op));
             }
         }
+        assert!(!permitted("widget", "gravity:create"));
+        assert!(!permitted("widget", "gravity:archive"));
+        assert!(!permitted("countdown", "gravity:open"));
         assert!(!permitted("widget", "account:delete"));
         assert!(!permitted("message-foo", "account:switch"));
         assert!(!valid("settings:update", &json!([{"__proto__":{}}])));

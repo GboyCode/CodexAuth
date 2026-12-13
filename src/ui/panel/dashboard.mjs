@@ -57,14 +57,13 @@ export function syncDashboardPoll() {
 
 function setActivePage(page) {
   const isUsage = page === "usage";
-  state.activePage = isUsage ? "usage" : "accounts";
-
-  els.accountsPage.classList.toggle("active", !isUsage);
-  els.usagePage.classList.toggle("active", isUsage);
-  els.accountsTab.classList.toggle("active", !isUsage);
-  els.usageTab.classList.toggle("active", isUsage);
-  els.accountsTab.setAttribute("aria-selected", String(!isUsage));
-  els.usageTab.setAttribute("aria-selected", String(isUsage));
+  state.activePage = page;
+  for (const key of ["accounts", "usage", "gravity"]) {
+    const tab = document.getElementById(key + "Tab");
+    tab.classList.toggle("active", page === key);
+    tab.setAttribute("aria-selected", String(page === key));
+    document.getElementById(key + "Page").classList.toggle("active", page === key);
+  }
 
   syncDashboardPoll();
   if (isUsage) {
@@ -75,7 +74,11 @@ function setActivePage(page) {
   }
 }
 
-export function wireDashboard() {
+export function wireDashboard(refreshGravity) {
+  document.getElementById("gravityTab").addEventListener("click", () => {
+    setActivePage("gravity");
+    refreshGravity();
+  });
   els.accountsTab.addEventListener("click", () => setActivePage("accounts"));
   els.usageTab.addEventListener("click", () => setActivePage("usage"));
   els.statsRefreshBtn.addEventListener("click", () => loadDashboard(false).catch((error) => showToast(error.message)));

@@ -46,6 +46,7 @@
             <button id="usageTab" class="page-tab" type="button" role="tab" aria-selected="false" data-i18n="额度">
               额度
             </button>
+            <button id="gravityTab" data-windows-only class="page-tab" type="button" role="tab" aria-selected="false">Antigravity</button>
           </div>
           <button id="refreshBtn" class="icon-btn" title="刷新" data-i18n-title="刷新" aria-label="刷新" data-i18n-aria-label="刷新">↻</button>
           <button data-windows-only id="widgetBtn" class="ghost-btn" data-i18n="浮窗">浮窗</button>
@@ -78,6 +79,24 @@
         <div class="account-list scrolling-cards" id="accountList" role="region" aria-labelledby="savedAccountsTitle" tabindex="0"></div>
       </section>
 
+      <section id="gravityPage" class="page" data-windows-only>
+        <section class="current-account-bar">
+          <div class="current-account-identity">
+            <p class="label" data-i18n="默认窗口">默认窗口</p>
+            <h2 id="gravityPrimary">Antigravity</h2>
+          </div>
+          <button class="ghost-btn" id="gravityPrimaryOpen" data-i18n="打开主账号">打开主账号</button>
+        </section>
+        <section class="account-toolbar">
+          <h2><span id="gravityTitle" data-i18n="独立账号">独立账号</span> <span class="count-label" id="gravityCount">0</span></h2>
+          <div class="toolbar-actions">
+            <button id="gravityAdd" class="primary-btn" aria-haspopup="dialog" data-i18n="添加账号">添加账号</button>
+            <button id="gravityArchiveView" class="ghost-btn" hidden data-i18n="已归档">已归档</button>
+          </div>
+        </section>
+        <p class="action-hint" id="gravityHint" role="status"></p>
+        <div class="account-list scrolling-cards" id="gravityList" role="region" aria-labelledby="gravityTitle" tabindex="0"></div>
+      </section>
       <section id="usagePage" class="page">
         <section class="dashboard-panel">
           <div class="section-head">
@@ -146,6 +165,25 @@
       <button id="reauthAccountBtn" type="button" data-i18n="重新登录">重新登录</button>
       <button id="deleteAccountBtn" class="menu-danger" type="button" data-i18n="删除账号">删除账号</button>
     </div>
+    <div id="gravityMenu" class="action-menu" popover>
+      <button id="gravityRename" type="button" data-i18n="重命名">重命名</button>
+      <button id="gravityArchive" type="button" data-i18n="归档">归档</button>
+    </div>
+    <dialog id="gravityDialog" class="confirm-dialog" aria-labelledby="gravityDialogTitle">
+      <form id="gravityForm" method="dialog" class="dialog-content">
+        <div class="dialog-heading">
+          <h2 id="gravityDialogTitle"></h2>
+          <button type="button" class="dialog-close" data-close-dialog="gravityDialog" aria-label="关闭" data-i18n-aria-label="关闭">×</button>
+        </div>
+        <label for="gravityName" data-i18n="账号备注">账号备注</label>
+        <input id="gravityName" class="name-input dialog-input" required maxlength="48" autocomplete="off" placeholder="例如：工作账号" data-i18n-placeholder="例如：工作账号" />
+        <p class="small-copy" id="gravityNotice" data-i18n="首次在官方窗口登录。独立账号的登录文件和聊天记录保存在本机，请勿共享该目录。">首次在官方窗口登录。独立账号的登录文件和聊天记录保存在本机，请勿共享该目录。</p>
+        <div class="dialog-actions">
+          <button type="button" data-close-dialog="gravityDialog" class="ghost-btn" data-i18n="取消">取消</button>
+          <button id="gravityOk" type="submit" class="primary-btn"></button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="addAccountDialog" class="confirm-dialog" aria-labelledby="addAccountTitle">
       <div class="dialog-content">
         <div class="dialog-heading">
