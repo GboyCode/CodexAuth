@@ -8,10 +8,12 @@ $installer = (Resolve-Path "release\CodexAuthSwitch-Setup-$version.exe").Path
 $store = "$env:APPDATA\codex-auth-switcher"
 $setup = 'HKCU:\Software\local.codexauth.switch\Setup'
 $registration = 'HKCU:\Software\codexauth\CodexAuth Switch'
-$destination = "$env:RUNNER_TEMP\Custom Path\CodexAuth Switch"
+$destination = "$env:RUNNER_TEMP\自定义目录\Custom Path"
+$default = "$env:LOCALAPPDATA\CodexAuth Switch"
+$uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CodexAuth Switch'
 $exe = "$destination\codexauth-switch.exe"
 $env:CODEX_HOME = "$env:RUNNER_TEMP\codexauth-home"
-foreach ($path in @($store, $setup, $registration, $destination, $env:CODEX_HOME, 'HKCU:\Software\4e864453-a024-5deb-984d-79e3d6d5915e')) {
+foreach ($path in @($store, $setup, $registration, $destination, $default, $uninstallKey, $env:CODEX_HOME, 'HKCU:\Software\4e864453-a024-5deb-984d-79e3d6d5915e')) {
     if (Test-Path $path) { throw 'A clean Windows profile is required.' }
 }
 
@@ -33,6 +35,7 @@ foreach ($lang in @('en', 'zh-CN')) {
     $before = (Get-FileHash $index).Hash
     Invoke-Setup $installer $options
     if ((Get-Item $registration).GetValue('') -ne $destination -or !(Test-Path $exe)) { throw 'Lost custom path' }
+    if ((Get-Item $uninstallKey).GetValue('InstallLocation').Trim('"') -ne $destination) { throw 'Incorrect uninstall path' }
     if ((Get-FileHash $index).Hash -ne $before -or (Get-FileHash $blob).Hash -ne $original) { throw 'Setup edited account data' }
     if ((Get-Item $setup).GetValue('PendingLanguage') -ne $lang) { throw 'Missing installer language' }
     Invoke-Setup $exe '--verify-store'
@@ -53,8 +56,21 @@ foreach ($lang in @('en', 'zh-CN')) {
 }
 
 $before = (Get-FileHash $index).Hash
+# A stale primary path must not hide a working quoted InstallLocation.
+Set-Item -Path $registration -Value "$env:RUNNER_TEMP\Missing installation"
 Invoke-Setup $installer '/S'
+if ((Get-Item $registration).GetValue('') -ne $destination -or (Test-Path $default)) { throw 'Upgrade ignored existing installation' }
 if ((Get-Item $setup).GetValue('PendingLanguage')) { throw 'Silent update reset the language' }
+# An incomplete registration may only retain the standard uninstaller path.
+Set-Item -Path $registration -Value ''
+Remove-ItemProperty -Path $uninstallKey -Name InstallLocation
+Invoke-Setup $installer '/S'
+if ((Get-Item $registration).GetValue('') -ne $destination -or (Test-Path $default)) { throw 'Uninstaller path fallback failed' }
 Invoke-Setup "$destination\uninstall.exe" '/S'
 if (Test-Path $exe) { throw 'Uninstall left the executable behind' }
+# With no existing executable, passive setup must skip the directory dialog
+# and use the default instead of recreating a previously uninstalled copy.
+Invoke-Setup $installer '/P /NS'
+if (!(Test-Path "$default\codexauth-switch.exe") -or (Test-Path $exe)) { throw 'Stale custom path reused' }
+Invoke-Setup "$default\uninstall.exe" '/S'
 if ((Get-FileHash $index).Hash -ne $before -or (Get-FileHash $blob).Hash -ne $original) { throw 'Lost account data' }

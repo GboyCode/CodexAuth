@@ -61,7 +61,10 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define MUI_LANGDLL_ALWAYSSHOW
 !define MUI_LANGDLL_ALLLANGUAGES
 !define MUI_LANGDLL_WINDOWTITLE "CodexAuth Switch"
-!define MUI_LANGDLL_INFO "选择语言并安装 / Choose language and install"
+!define MUI_LANGDLL_INFO "选择安装语言 / Choose setup language"
+!define MUI_PAGE_CUSTOMFUNCTION_PRE DirectoryPre
+!define MUI_DIRECTORYPAGE_TEXT_TOP "$(DirectoryHint)"
+!insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -76,22 +79,80 @@ Var SelectedLanguage
 Var LaunchApp
 Var NoShortcutMode
 Var LegacyDir
+Var ChooseDirectory
 Var ExistingVersionKind
 !include "console.nsh"
 !include "context.nsh"
 !include "process.nsh"
 !include "shell.nsh"
 
-Function .onInit
-  !insertmacro SetContext
-  ; The destination is restored from the same key as Tauri 0.2.0–0.2.4.
-  ; /D= remains available for unattended deployment.
+Function DirectoryPre
+  ${If} $ChooseDirectory != 1
+    Abort
+  ${EndIf}
+FunctionEnd
+
+; The product key stores a bare path, while the uninstall entry quotes it.
+Function UnquotePath
+  StrCpy $1 $0 1
+  StrCpy $2 $0 1 -1
+  ${If} $1 == '"'
+  ${AndIf} $2 == '"'
+    StrCpy $0 $0 -1 1
+  ${EndIf}
+FunctionEnd
+
+; Do not trust a stale value left behind by a previous uninstall.
+Function CheckTauriDirectory
+  Call UnquotePath
+  ${If} $0 != ""
+  ${AndIf} ${FileExists} "$0\${MAINBINARYNAME}.exe"
+    StrCpy $INSTDIR "$0"
+  ${EndIf}
+FunctionEnd
+
+Function ResolveDirectory
+  ; NSIS applies an explicit /D= before .onInit. Keep that exact path.
+  ${If} $INSTDIR != "${DEFAULT_DIR}"
+    Return
+  ${EndIf}
+  ReadRegStr $0 HKCU "${INSTALLKEY}" ""
+  Call CheckTauriDirectory
   ${If} $INSTDIR == "${DEFAULT_DIR}"
-    ReadRegStr $INSTDIR HKCU "${INSTALLKEY}" ""
-    ${If} $INSTDIR == ""
-      StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCTNAME}"
+    ReadRegStr $0 HKCU "${UNINSTKEY}" "InstallLocation"
+    Call CheckTauriDirectory
+  ${EndIf}
+  ${If} $INSTDIR == "${DEFAULT_DIR}"
+    ; Only derive a path from the known entry, never execute it.
+    ReadRegStr $0 HKCU "${UNINSTKEY}" "UninstallString"
+    Call UnquotePath
+    ${GetFileName} "$0" $1
+    ${If} $1 == "uninstall.exe"
+      ${GetParent} "$0" $0
+      Call CheckTauriDirectory
     ${EndIf}
   ${EndIf}
+  ${If} $INSTDIR == "${DEFAULT_DIR}"
+    StrCpy $0 "$LOCALAPPDATA\${PRODUCTNAME}"
+    Call CheckTauriDirectory
+  ${EndIf}
+  ${If} $INSTDIR != "${DEFAULT_DIR}"
+    Return
+  ${EndIf}
+  ${If} $LegacyDir != ""
+    StrCpy $INSTDIR "$LegacyDir"
+    Return
+  ${EndIf}
+  StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCTNAME}"
+  ${IfNot} ${Silent}
+  ${AndIf} $PassiveMode != 1
+  ${AndIf} $UpdateMode != 1
+    StrCpy $ChooseDirectory 1
+  ${EndIf}
+FunctionEnd
+
+Function .onInit
+  !insertmacro SetContext
   ; Referenced by Tauri's shared NSIS language files.
   StrCpy $ExistingVersionKind ""
   ${GetParameters} $R0
@@ -111,6 +172,8 @@ Function .onInit
   ${IfNot} ${Errors}
     StrCpy $LaunchApp 1
   ${EndIf}
+  Call FindElectron
+  Call ResolveDirectory
   ${GetOptions} $R0 "/LANG=" $0
   ${If} $0 == "zh-CN"
     StrCpy $LANGUAGE ${LANG_SIMPCHINESE}
@@ -140,32 +203,49 @@ FunctionEnd
 {{#each language_files}}
 !include "{{this}}"
 {{/each}}
+LangString DirectoryHint ${LANG_ENGLISH} "Choose where to install CodexAuth Switch. Setup adds a CodexAuth Switch subfolder if needed. Future updates will reuse this folder. Your saved accounts stay in your Windows profile."
+LangString DirectoryHint ${LANG_SIMPCHINESE} "请选择安装位置。选择父目录时，安装程序会自动添加 CodexAuth Switch 子目录，以后升级将沿用该位置。账号数据仍保存在当前 Windows 用户目录中。"
 LangString LegacyBusy ${LANG_ENGLISH} "Could not upgrade the previous CodexAuth Switch installation. Close it and try again. Your accounts are preserved."
 LangString LegacyBusy ${LANG_SIMPCHINESE} "旧版 CodexAuth Switch 未能升级。请退出旧版后重试，账号数据已保留。"
 LangString OpenWith ${LANG_ENGLISH} "Open with CodexAuth Switch"
 LangString OpenWith ${LANG_SIMPCHINESE} "使用 CodexAuth Switch 打开"
 
-Function UpgradeElectron
+Function FindElectron
   ; electron-builder removes the entire program directory. Only accept the
   ; dedicated per-user installation, never a raw registry command or a store.
-  ReadRegStr $LegacyDir HKCU "Software\${ELECTRONID}" "InstallLocation"
-  ${If} $LegacyDir == ""
+  StrCpy $LegacyDir ""
+  ReadRegStr $1 HKCU "Software\${ELECTRONID}" "InstallLocation"
+  ${If} $1 == ""
     Return
   ${EndIf}
   ReadRegStr $0 HKCU "${UNINSTALLROOT}\${ELECTRONID}" "UninstallString"
-  ${If} $0 != '"$LegacyDir\Uninstall ${PRODUCTNAME}.exe" /currentuser'
+  ${If} $0 != '"$1\Uninstall ${PRODUCTNAME}.exe" /currentuser'
     Return
   ${EndIf}
-  ${GetFileName} "$LegacyDir" $0
+  ${GetFileName} "$1" $0
   ${If} $0 != "${PRODUCTNAME}"
-  ${OrIfNot} ${FileExists} "$LegacyDir\${PRODUCTNAME}.exe"
-  ${OrIfNot} ${FileExists} "$LegacyDir\resources\app.asar"
-  ${OrIfNot} ${FileExists} "$LegacyDir\Uninstall ${PRODUCTNAME}.exe"
-  ${OrIf} ${FileExists} "$LegacyDir\accounts.json"
-  ${OrIf} ${FileExists} "$LegacyDir\accounts\*.*"
-  ${OrIf} ${FileExists} "$LegacyDir\*.codexauth"
-  ${OrIf} ${FileExists} "$LegacyDir\${MAINBINARYNAME}.exe"
+  ${OrIfNot} ${FileExists} "$1\${PRODUCTNAME}.exe"
+  ${OrIfNot} ${FileExists} "$1\resources\app.asar"
+  ${OrIfNot} ${FileExists} "$1\Uninstall ${PRODUCTNAME}.exe"
+  ${OrIf} ${FileExists} "$1\accounts.json"
+  ${OrIf} ${FileExists} "$1\accounts\*.*"
+  ${OrIf} ${FileExists} "$1\*.codexauth"
+  ${OrIf} ${FileExists} "$1\${MAINBINARYNAME}.exe"
     Return
+  ${EndIf}
+  StrCpy $LegacyDir "$1"
+FunctionEnd
+
+Function UpgradeElectron
+  ${If} $LegacyDir == ""
+    Return
+  ${EndIf}
+  ; Revalidate after the UI and WebView2 setup, before removing anything.
+  Push $LegacyDir
+  Call FindElectron
+  Pop $0
+  ${If} $LegacyDir != $0
+    Abort "$(LegacyBusy)"
   ${EndIf}
   !insertmacro CheckIfAppIsRunning "$LegacyDir\${PRODUCTNAME}.exe" "${PRODUCTNAME}"
   InitPluginsDir
@@ -182,6 +262,15 @@ Function UpgradeElectron
 FunctionEnd
 
 Section Install
+  ; Normalize only a new interactive selection. Never change a detected
+  ; installation directory or a deployment path, even if it has a custom name.
+  ${If} $ChooseDirectory == 1
+    ${GetFileName} "$INSTDIR" $0
+    ${If} $0 != "${PRODUCTNAME}"
+    ${AndIfNot} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+      StrCpy $INSTDIR "$INSTDIR\${PRODUCTNAME}"
+    ${EndIf}
+  ${EndIf}
   Call UpgradeElectron
   SetOutPath "$INSTDIR"
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"

@@ -4,7 +4,7 @@
 
 English README | [中文说明](README.md)
 
-> Version 0.2.6 on this branch uses Tauri 2 and Rust with the existing `src/ui` interface. Rust handles accounts, quotas, sign-in, switching and task recovery. The system WebView renders the UI. The installed build runs without Electron or Node.js. See the [migration guide](docs/tauri.md).
+> Version 0.2.7 on this branch uses Tauri 2 and Rust with the existing `src/ui` interface. Rust handles accounts, quotas, sign-in, switching and task recovery. The system WebView renders the UI. The installed build runs without Electron or Node.js. See the [migration guide](docs/tauri.md).
 
 CodexAuth Switch is a local Windows and macOS desktop utility for quickly switching between multiple Codex App login accounts.
 
@@ -194,7 +194,9 @@ User-triggered account sign-in also connects to OpenAI authentication services t
 
 ### Installing or updating on Windows
 
-Run the installer and select English or 简体中文. Setup installs the app and opens the main window in that language. Updates reuse the current user's Tauri installation folder and keep saved accounts, encrypted credentials and other settings. You can change the language later in Settings. Use the same Windows account so the app can decrypt your saved credentials.
+Choose English or 简体中文, then choose a folder on first install. The default is `%LOCALAPPDATA%\CodexAuth Switch`. Selecting `D:\Apps` installs the app in `D:\Apps\CodexAuth Switch`.
+
+Setup detects an existing installation for the current Windows user, updates it in place and opens the app in the selected language. Your accounts, encrypted credentials and other settings stay in your Windows profile. To change drives, uninstall the current version, then reinstall in your preferred folder under the same Windows account.
 
 ### Install Dependencies
 
