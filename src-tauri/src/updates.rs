@@ -26,9 +26,9 @@ fn release(r: &V) -> Option<V> {
         "x64"
     };
     let file = if cfg!(windows) {
-        format!("CodexAuthSwitch-Setup-{version}.exe")
+        format!("CodingAuth-Setup-{version}.exe")
     } else {
-        format!("CodexAuthSwitch-{version}-{arch}.dmg")
+        format!("CodingAuth-{version}-{arch}.dmg")
     };
     let base = "https://github.com/GboyCode/CodexAuth/releases";
     let url = format!("{base}/download/{tag}/{file}");
@@ -51,7 +51,7 @@ pub fn check() -> Result<V> {
             format!("{RELEASES}?per_page=10&page={page}")
         };
         let res = http(
-            &json!([url,"GET",{"User-Agent":"CodexAuth-Switch","Accept":"application/vnd.github+json"}]),
+            &json!([url,"GET",{"User-Agent":"Coding-Auth","Accept":"application/vnd.github+json"}]),
         )?;
         if res["status"] != 200 {
             return Err("GitHub 更新检查失败，请稍后重试。".into());
@@ -82,9 +82,9 @@ mod tests {
             "x64"
         };
         let (tag, file) = if cfg!(windows) {
-            ("v3.4.5", "CodexAuthSwitch-Setup-3.4.5.exe".to_owned())
+            ("v3.4.5", "CodingAuth-Setup-3.4.5.exe".to_owned())
         } else {
-            ("macos-v3.4.5", format!("CodexAuthSwitch-3.4.5-{arch}.dmg"))
+            ("macos-v3.4.5", format!("CodingAuth-3.4.5-{arch}.dmg"))
         };
         let mut r = json!({"draft":false,"prerelease":false,"tag_name":tag,"assets":[{"state":"uploaded","size":12,"name":file,"browser_download_url":format!("https://github.com/GboyCode/CodexAuth/releases/download/{tag}/{file}")}]});
         assert_eq!(release(&r).unwrap()["latestVersion"], "3.4.5");

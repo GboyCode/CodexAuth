@@ -3,6 +3,7 @@ use engine::{Engine, Event, Profile};
 use serde_json::{json, Value};
 fn fixture() -> (tempfile::TempDir, Engine) {
     let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("home")).unwrap();
     let profile = Profile {
         app_data: root.path().join("app"),
         home: root.path().join("home"),
@@ -22,6 +23,28 @@ fn call(e: &Engine, op: &str, args: Value) -> Value {
         .unwrap()
         .unwrap_or_else(|s| panic!("{op}: {s}"))
 }
+#[test]
+fn separate_installation_leaves_codexauth_and_client_settings_alone() {
+    let (root, e) = fixture();
+    let old = root.path().join("app/codex-auth-switcher");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("accounts.json"), "independent old profile").unwrap();
+    let config = root.path().join("home/config.toml");
+    let original = "cli_auth_credentials_store = \"keyring\"\n";
+    fs::write(&config, original).unwrap();
+    call(&e, "start", json!([]));
+    let state = call(&e, "state:get", json!([false]));
+    assert!(root.path().join("app/coding-auth/accounts").is_dir());
+    assert_eq!(state["accounts"], json!([]));
+    assert_eq!(
+        fs::read_to_string(old.join("accounts.json")).unwrap(),
+        "independent old profile"
+    );
+    assert_eq!(fs::read_to_string(config).unwrap(), original);
+    call(&e, "shutdown", json!([]));
+    e.0.send(Event::Stop).unwrap();
+}
+
 #[test]
 fn startup() {
     let (_root, e) = fixture();
@@ -43,7 +66,7 @@ pub(crate) fn auth(name: &str) -> String {
 fn store_compatibility() {
     let (root, e) = fixture();
     call(&e, "start", json!([]));
-    let store = root.path().join("app/codex-auth-switcher");
+    let store = root.path().join("app/coding-auth");
     let live = root.path().join("home/auth.json");
     let mut ids = vec![];
     for label in ["A", "B"] {
@@ -176,7 +199,7 @@ fn interrupted_switch() {
     let (root, e) = fixture();
     call(&e, "start", json!([]));
     let home = root.path().join("home");
-    let store = root.path().join("app/codex-auth-switcher");
+    let store = root.path().join("app/coding-auth");
     let live = home.join("auth.json");
     fs::write(&live, auth("A")).unwrap();
     call(&e, "account:import-current", json!(["A"]));
@@ -256,7 +279,7 @@ fn mismatched_store_stops_before_migration() {
     let (root, e) = fixture();
     call(&e, "start", json!([]));
     let home = root.path().join("home");
-    let store = root.path().join("app/codex-auth-switcher");
+    let store = root.path().join("app/coding-auth");
     fs::write(home.join("auth.json"), auth("A")).unwrap();
     call(&e, "account:import-current", json!(["A"]));
     call(&e, "shutdown", json!([]));

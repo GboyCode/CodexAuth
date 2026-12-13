@@ -1,7 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "CodexAuth Switch",
-  "identifier": "local.codexauth.switch",
+  "productName": "Coding Auth",
+  "mainBinaryName": "Coding Auth",
+  "identifier": "local.codingauth.desktop",
   "version": "0.2.6",
   "build": { "frontendDist": "../src/ui" },
   "app": {
@@ -13,9 +14,10 @@
   },
   "bundle": {
     "active": true,
+    "publisher": "Coding Auth",
     "category": "Utility",
     "fileAssociations": [
-      { "ext": ["codexauth"], "name": "CodexAuth.Credential", "description": "CodexAuth 加密凭证", "role": "Viewer" }
+      { "ext": ["codingauth"], "name": "CodingAuth.Credential", "description": "Coding Auth 加密凭证", "role": "Viewer" }
     ],
     "windows": {
       "nsis": {

@@ -190,7 +190,7 @@ impl Core {
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .ok_or("找不到本地应用目录。")?;
-        Ok(local.join("CodexAuth Switch").join("Antigravity"))
+        Ok(local.join("Coding Auth").join("Antigravity"))
     }
 
     pub fn gravity_menu(&self) -> Result<V> {

@@ -1,5 +1,5 @@
 [package]
-name = "codexauth-switch"
+name = "coding-auth"
 version = "0.2.6"
 edition = "2021"
 publish = false

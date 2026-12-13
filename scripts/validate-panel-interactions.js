@@ -501,6 +501,9 @@ async function run() {
     await evaluate("localStorage.setItem('fixture.language', 'zh-CN')");
     await page.setViewportSize({ width: 920, height: 620 });
     await page.goto("https://ui.test/index.html");
+    assert.equal(await page.title(), "Coding Auth");
+    assert.equal(await page.textContent(".topbar h1"), "Coding Auth");
+    assert.equal(await page.textContent(".window-titlebar span"), "Coding Auth");
     await click("#gravityTab");
     await click("#gravityPrimaryOpen");
     await click("#gravityAdd");
@@ -526,6 +529,8 @@ async function run() {
     assert.equal(await page.locator("#accountList .account-card").count(), 4);
     await page.goto("https://ui.test/widget.html");
     await page.setViewportSize({width: 304, height: 560});
+    assert.equal(await page.title(), "Coding Auth");
+    assert.match(await page.textContent(".brand-version"), /^Coding Auth /);
     await click("#gravityQuick");
     await click("#gravityQuickList .account-row:last-child button");
     assert.deepEqual(await evaluate("panelFixture.calls.at(-1)"), ["gravity-open", "space-1"]);

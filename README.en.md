@@ -1,4 +1,6 @@
-# CodexAuth Switch
+# Coding Auth
+
+This branch installs independently of CodexAuth Switch on Windows. The default installation directory is `%LOCALAPPDATA%\Programs\Coding Auth` and the account store is `%APPDATA%\coding-auth`. Setup leaves CodexAuth Switch and its `.codexauth` file associations in place. Both tools manage the same Codex client, so switching Codex accounts in either changes its active login. The original release links and migration instructions below apply only to CodexAuth Switch.
 
 ![CodexAuth Switch poster](docs/assets/readme-poster.png)
 
@@ -6,7 +8,7 @@ English README | [中文说明](README.md)
 
 **Antigravity accounts on Windows (0.2.6)** Open Antigravity → Add account, enter a label and sign in through Google's window. Use the panel, widget or tray to launch or focus an account. The default window retains its existing login. Each additional account has its own sign-in, project list and chat history. Archiving hides an entry and can be undone. The widget's quota display still belongs to Codex.
 
-This integration uses [CoGravity](https://github.com/keithligh/CoGravity) by Keith Li ([license](src/ui/CoGravity-LICENSE.txt)) and adapts its launch logic. Isolation relies on internal Antigravity behavior that can change with updates. Antigravity stores additional login files under `%LOCALAPPDATA%\CodexAuth Switch\Antigravity` with Windows filesystem permissions, outside Codex's encrypted snapshots. Keep this directory private and out of sync services. CodexAuth reads the last login label without importing Google tokens or querying quotas.
+This integration uses [CoGravity](https://github.com/keithligh/CoGravity) by Keith Li ([license](src/ui/CoGravity-LICENSE.txt)) and adapts its launch logic. Isolation relies on internal Antigravity behavior that can change with updates. Antigravity stores additional login files under `%LOCALAPPDATA%\Coding Auth\Antigravity` with Windows filesystem permissions, outside Codex's encrypted snapshots. Keep this directory private and out of sync services. CodexAuth reads the last login label without importing Google tokens or querying quotas.
 
 > Version 0.2.6 on this branch uses Tauri 2 and Rust with the existing `src/ui` interface. Rust handles accounts, quotas, sign-in, switching and task recovery. The system WebView renders the UI. The installed build runs without Electron or Node.js. See the [migration guide](docs/tauri.md).
 

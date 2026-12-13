@@ -4,20 +4,31 @@ if (!$IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -
     throw 'Requires a disposable GitHub-hosted Windows runner.'
 }
 $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-$installer = (Resolve-Path "release\CodexAuthSwitch-Setup-$version.exe").Path
-$store = "$env:APPDATA\codex-auth-switcher"
-$setup = 'HKCU:\Software\local.codexauth.switch\Setup'
-$registration = 'HKCU:\Software\codexauth\CodexAuth Switch'
-$destination = "$env:RUNNER_TEMP\Custom Path\CodexAuth Switch"
-$exe = "$destination\codexauth-switch.exe"
-$env:CODEX_HOME = "$env:RUNNER_TEMP\codexauth-home"
-foreach ($path in @($store, $setup, $registration, $destination, $env:CODEX_HOME, 'HKCU:\Software\4e864453-a024-5deb-984d-79e3d6d5915e')) {
+$installer = (Resolve-Path "release\CodingAuth-Setup-$version.exe").Path
+$store = "$env:APPDATA\coding-auth"
+$setup = 'HKCU:\Software\local.codingauth.desktop\Setup'
+$registration = 'HKCU:\Software\Coding Auth\Coding Auth'
+$destination = "$env:RUNNER_TEMP\Custom Path\Coding Auth"
+$exe = "$destination\Coding Auth.exe"
+$env:CODEX_HOME = "$env:RUNNER_TEMP\coding-auth-home"
+foreach ($path in @($store, $setup, $registration, $destination, $env:CODEX_HOME)) {
     if (Test-Path $path) { throw 'A clean Windows profile is required.' }
 }
 
 function Invoke-Setup([string]$program, [string]$options) {
     $process = Start-Process $program -ArgumentList $options -PassThru -Wait
     if ($process.ExitCode -ne 0) { throw "Setup failed with code $($process.ExitCode)" }
+}
+
+# An explicitly selected CodexAuth folder must be rejected before any file or registration changes.
+$originalDir = Join-Path $env:RUNNER_TEMP 'Original CodexAuth'
+New-Item -ItemType Directory -Path $originalDir | Out-Null
+$originalExe = Join-Path $originalDir 'codexauth-switch.exe'
+Set-Content -LiteralPath $originalExe -Value 'original installation' -NoNewline
+$blocked = Start-Process -FilePath $installer -ArgumentList "/S /D=$originalDir" -WindowStyle Hidden -Wait -PassThru
+if ($blocked.ExitCode -eq 0 -or (Get-Content -Raw -LiteralPath $originalExe) -ne 'original installation' -or
+    (Test-Path "$originalDir\Coding Auth.exe") -or (Test-Path $registration)) {
+    throw 'Coding Auth did not protect the existing CodexAuth folder.'
 }
 
 New-Item -ItemType Directory -Path "$store\accounts" -Force | Out-Null

@@ -196,7 +196,7 @@ impl Store {
                 data::write(
                     &self
                         .home
-                        .join(format!("config.toml.codexauth-backup-{}", uuid())),
+                        .join(format!("config.toml.coding-auth-backup-{}", uuid())),
                     s.as_bytes(),
                     true,
                 )?

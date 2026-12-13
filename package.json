@@ -1,5 +1,5 @@
 {
-  "name": "codexauth-switch",
+  "name": "coding-auth",
   "version": "0.2.6",
   "private": true,
   "description": "Local Windows and macOS account switcher for Codex App.",

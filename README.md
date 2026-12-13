@@ -1,4 +1,6 @@
-# CodexAuth Switch
+# Coding Auth
+
+这个分支的 Windows 独立版可与 CodexAuth Switch 并存。默认安装到 `%LOCALAPPDATA%\Programs\Coding Auth`，账号库位于 `%APPDATA%\coding-auth`。安装不会升级原版或接管 `.codexauth` 文件。两个工具仍连接同一个 Codex 客户端，在任一工具里切换 Codex 账号会改变该客户端的登录。下方原项目的发布链接和旧版迁移步骤只适用于 CodexAuth Switch。
 
 ![CodexAuth Switch 横版海报](docs/assets/readme-poster.png)
 
@@ -6,7 +8,7 @@
 
 **Windows 版 Antigravity 多账号**（0.2.6）　打开「Antigravity → 添加账号」，输入备注，在新窗口完成 Google 官方登录。以后可从主面板、浮窗或托盘打开账号，已运行的窗口可直接切回。默认窗口沿用原有登录。各独立账号的聊天记录、项目列表和登录状态分开保存，归档只隐藏入口，可随时恢复。浮窗上半部分的额度仍属于 Codex。
 
-独立账号使用 [CoGravity](https://github.com/keithligh/CoGravity) 的 Windows 核心与适配后的启动逻辑（作者 Keith Li，见[许可证](src/ui/CoGravity-LICENSE.txt)）。该隔离方式依赖 Antigravity 内部行为，升级后可能变化。副账号的登录文件由 Antigravity 保存在 `%LOCALAPPDATA%\CodexAuth Switch\Antigravity` 下，依赖 Windows 文件权限保护，未使用 Codex 的 DPAPI 快照。请勿分享或同步该目录。CodexAuth 只读取上次登录名，不导入 Google 令牌或查询其额度。
+独立账号使用 [CoGravity](https://github.com/keithligh/CoGravity) 的 Windows 核心与适配后的启动逻辑（作者 Keith Li，见[许可证](src/ui/CoGravity-LICENSE.txt)）。该隔离方式依赖 Antigravity 内部行为，升级后可能变化。副账号的登录文件由 Antigravity 保存在 `%LOCALAPPDATA%\Coding Auth\Antigravity` 下，依赖 Windows 文件权限保护，未使用 Codex 的 DPAPI 快照。请勿分享或同步该目录。CodexAuth 只读取上次登录名，不导入 Google 令牌或查询其额度。
 
 > 此分支的 0.2.6 使用 Tauri 2，账号、额度、登录、切换和任务恢复均由 Rust 处理。系统 WebView 继续加载原有的 `src/ui` 界面。安装版无需 Electron 或 Node.js。升级及回退步骤见 [Tauri 迁移说明](docs/tauri.md)。
 

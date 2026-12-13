@@ -75,7 +75,7 @@ fn read(db: &mut DB) -> Value {
 
 pub fn legacy(app_data: &Path) -> Value {
     std::panic::catch_unwind(|| {
-        let dir = app_data.join("codexauth-switch/Local Storage/leveldb");
+        let dir = app_data.join("coding-auth/Local Storage/leveldb");
         snapshot(&dir).map(|mut db| read(&mut db))
     })
     .ok()
@@ -101,7 +101,7 @@ impl crate::engine::Core {
             RegKey,
         };
         let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(
-            r"Software\local.codexauth.switch\Setup",
+            r"Software\local.codingauth.desktop\Setup",
             KEY_QUERY_VALUE | KEY_SET_VALUE,
         ) else {
             return Ok(());
@@ -152,7 +152,7 @@ mod tests {
     #[test]
     fn opens_only_a_copy_and_skips_incomplete_stores() {
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("codexauth-switch/Local Storage/leveldb");
+        let dir = tmp.path().join("coding-auth/Local Storage/leveldb");
         fs::create_dir_all(&dir).unwrap();
         let options = in_memory();
         let root = Path::new(DB_NAME);

@@ -52,10 +52,7 @@ impl Shell {
     }
 }
 pub fn alert(app: &AppHandle, text: &str) {
-    app.dialog()
-        .message(text)
-        .title("CodexAuth Switch")
-        .show(|_| {});
+    app.dialog().message(text).title("Coding Auth").show(|_| {});
 }
 fn confirm(app: &AppHandle, options: &V) -> Result<V> {
     let label = format!("message-{}", uuid::Uuid::new_v4());
@@ -88,7 +85,7 @@ pub fn background(app: &AppHandle, op: &str, a: &V, home: &Path, root: &Path) ->
             let dialog = if kind == "directory" {
                 dialog
             } else {
-                dialog.add_filter("CodexAuth", &["codexauth"])
+                dialog.add_filter("Coding Auth", &["codingauth", "codexauth"])
             };
             if kind == "save" {
                 let file = dialog
@@ -519,19 +516,6 @@ fn verify_store() -> i32 {
         }
     }
 }
-fn running_legacy() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("/usr/bin/pgrep")
-            .args(["-x", "CodexAuth Switch"])
-            .output()
-            .is_ok_and(|out| out.status.success())
-    }
-    #[cfg(windows)]
-    {
-        crate::win_client::legacy_running().unwrap_or(true)
-    }
-}
 fn startup_error(app: &AppHandle, msg: &str) {
     if app.state::<Shell>().smoke {
         eprintln!("Smoke failed: {msg}");
@@ -541,7 +525,7 @@ fn startup_error(app: &AppHandle, msg: &str) {
     let handle = app.clone();
     app.dialog()
         .message(msg)
-        .title("CodexAuth Switch")
+        .title("Coding Auth")
         .show(move |_| exit(&handle, 1));
 }
 pub fn launch() {
@@ -553,7 +537,7 @@ pub fn launch() {
     let isolated = smoke || cfg!(debug_assertions);
     let temp = isolated.then(|| tempfile::tempdir().expect("isolated profile"));
     let profile = profile(temp.as_ref().map(|t| t.path()), false);
-    let quiet = has("--codexauth-startup");
+    let quiet = has("--coding-auth-startup");
     let widget = has("--widget");
     let mut builder = tauri::Builder::default();
     if !isolated {
@@ -566,7 +550,7 @@ pub fn launch() {
     #[cfg(windows)]
     let builder = builder.plugin(
         tauri_plugin_autostart::Builder::new()
-            .arg("--codexauth-startup")
+            .arg("--coding-auth-startup")
             .build(),
     );
     builder
@@ -610,10 +594,6 @@ pub fn launch() {
             }
             tauri::async_runtime::spawn(async move {
                 if !isolated {
-                    if running_legacy() {
-                        startup_error(&app, "请先退出旧版 CodexAuth Switch，再启动新版。");
-                        return;
-                    }
                     let locked = crate::data::mkdir(&root).and_then(|_| {
                         let lock = std::fs::File::options()
                             .create(true)

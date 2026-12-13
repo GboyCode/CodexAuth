@@ -40,9 +40,6 @@ AutoCloseWindow true
 !define UNINSTALLROOT "Software\Microsoft\Windows\CurrentVersion\Uninstall"
 !define UNINSTKEY "${UNINSTALLROOT}\${PRODUCTNAME}"
 !define SETUPKEY "Software\${BUNDLEID}\Setup"
-; electron-builder UUIDv5 for local.codexauth.switch.
-!define ELECTRONID "4e864453-a024-5deb-984d-79e3d6d5915e"
-
 Name "${PRODUCTNAME}"
 OutFile "{{out_file}}"
 !define DEFAULT_DIR "placeholder\${PRODUCTNAME}"
@@ -60,7 +57,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define MUI_LANGDLL_REGISTRY_VALUENAME "Installer Language"
 !define MUI_LANGDLL_ALWAYSSHOW
 !define MUI_LANGDLL_ALLLANGUAGES
-!define MUI_LANGDLL_WINDOWTITLE "CodexAuth Switch"
+!define MUI_LANGDLL_WINDOWTITLE "${PRODUCTNAME}"
 !define MUI_LANGDLL_INFO "选择语言并安装 / Choose language and install"
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -75,7 +72,6 @@ Var UpdateMode
 Var SelectedLanguage
 Var LaunchApp
 Var NoShortcutMode
-Var LegacyDir
 Var ExistingVersionKind
 !include "console.nsh"
 !include "context.nsh"
@@ -84,12 +80,12 @@ Var ExistingVersionKind
 
 Function .onInit
   !insertmacro SetContext
-  ; The destination is restored from the same key as Tauri 0.2.0–0.2.4.
+  ; Restore only the directory registered by Coding Auth.
   ; /D= remains available for unattended deployment.
   ${If} $INSTDIR == "${DEFAULT_DIR}"
     ReadRegStr $INSTDIR HKCU "${INSTALLKEY}" ""
     ${If} $INSTDIR == ""
-      StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCTNAME}"
+      StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${PRODUCTNAME}"
     ${EndIf}
   ${EndIf}
   ; Referenced by Tauri's shared NSIS language files.
@@ -140,49 +136,17 @@ FunctionEnd
 {{#each language_files}}
 !include "{{this}}"
 {{/each}}
-LangString LegacyBusy ${LANG_ENGLISH} "Could not upgrade the previous CodexAuth Switch installation. Close it and try again. Your accounts are preserved."
-LangString LegacyBusy ${LANG_SIMPCHINESE} "旧版 CodexAuth Switch 未能升级。请退出旧版后重试，账号数据已保留。"
-LangString OpenWith ${LANG_ENGLISH} "Open with CodexAuth Switch"
-LangString OpenWith ${LANG_SIMPCHINESE} "使用 CodexAuth Switch 打开"
-
-Function UpgradeElectron
-  ; electron-builder removes the entire program directory. Only accept the
-  ; dedicated per-user installation, never a raw registry command or a store.
-  ReadRegStr $LegacyDir HKCU "Software\${ELECTRONID}" "InstallLocation"
-  ${If} $LegacyDir == ""
-    Return
-  ${EndIf}
-  ReadRegStr $0 HKCU "${UNINSTALLROOT}\${ELECTRONID}" "UninstallString"
-  ${If} $0 != '"$LegacyDir\Uninstall ${PRODUCTNAME}.exe" /currentuser'
-    Return
-  ${EndIf}
-  ${GetFileName} "$LegacyDir" $0
-  ${If} $0 != "${PRODUCTNAME}"
-  ${OrIfNot} ${FileExists} "$LegacyDir\${PRODUCTNAME}.exe"
-  ${OrIfNot} ${FileExists} "$LegacyDir\resources\app.asar"
-  ${OrIfNot} ${FileExists} "$LegacyDir\Uninstall ${PRODUCTNAME}.exe"
-  ${OrIf} ${FileExists} "$LegacyDir\accounts.json"
-  ${OrIf} ${FileExists} "$LegacyDir\accounts\*.*"
-  ${OrIf} ${FileExists} "$LegacyDir\*.codexauth"
-  ${OrIf} ${FileExists} "$LegacyDir\${MAINBINARYNAME}.exe"
-    Return
-  ${EndIf}
-  !insertmacro CheckIfAppIsRunning "$LegacyDir\${PRODUCTNAME}.exe" "${PRODUCTNAME}"
-  InitPluginsDir
-  ClearErrors
-  CopyFiles /SILENT "$LegacyDir\Uninstall ${PRODUCTNAME}.exe" "$PLUGINSDIR\legacy.exe"
-  IfErrors failed
-  ExecWait '"$PLUGINSDIR\legacy.exe" /S /KEEP_APP_DATA /currentuser --updated _?=$LegacyDir' $0
-  IfErrors failed
-  ${If} $0 != 0
-  ${OrIf} ${FileExists} "$LegacyDir\${PRODUCTNAME}.exe"
-    failed:
-    Abort "$(LegacyBusy)"
-  ${EndIf}
-FunctionEnd
+LangString SeparateFolder ${LANG_ENGLISH} "Choose a separate folder for Coding Auth."
+LangString SeparateFolder ${LANG_SIMPCHINESE} "请为 Coding Auth 选择独立的安装目录。"
+LangString OpenWith ${LANG_ENGLISH} "Open with ${PRODUCTNAME}"
+LangString OpenWith ${LANG_SIMPCHINESE} "使用 ${PRODUCTNAME} 打开"
 
 Section Install
-  Call UpgradeElectron
+  ; Protect the original app even when given a custom /D path.
+  ${If} ${FileExists} "$INSTDIR\codexauth-switch.exe"
+  ${OrIf} ${FileExists} "$INSTDIR\CodexAuth Switch.exe"
+    Abort "$(SeparateFolder)"
+  ${EndIf}
   SetOutPath "$INSTDIR"
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   File "{{main_binary_path}}"

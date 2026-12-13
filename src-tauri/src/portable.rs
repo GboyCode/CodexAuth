@@ -47,7 +47,7 @@ impl Core {
             json!([
                 "save",
                 self.tr("导出当前账号凭证", "Export current credentials"),
-                format!("CodexAuth-account-{date}.codexauth")
+                format!("Coding Auth-account-{date}.codingauth")
             ])
         };
         let choice = self.dialog("pick", pick)?;
@@ -60,8 +60,8 @@ impl Core {
         if !all {
             let a = live.ok_or("未检测到当前登录。")?;
             let mut path = string(&choice["filePath"])?.to_string();
-            if !path.to_lowercase().ends_with(".codexauth") {
-                path.push_str(".codexauth")
+            if !path.to_lowercase().ends_with(".codingauth") {
+                path.push_str(".codingauth")
             }
             let name = self
                 .store
@@ -95,7 +95,7 @@ impl Core {
             return Err("暂无可导出的账号。".into());
         }
         let dir = tempfile::Builder::new()
-            .prefix(&format!("CodexAuth-accounts-{date}-"))
+            .prefix(&format!("Coding Auth-accounts-{date}-"))
             .tempdir_in(string(&choice["filePaths"][0])?)?;
         for (i, (label, s)) in files.iter().enumerate() {
             let safe = label
@@ -110,7 +110,7 @@ impl Core {
                 })
                 .collect::<String>();
             atomic(
-                &dir.path().join(format!("{:03}-{safe}.codexauth", i + 1)),
+                &dir.path().join(format!("{:03}-{safe}.codingauth", i + 1)),
                 s,
             )?
         }

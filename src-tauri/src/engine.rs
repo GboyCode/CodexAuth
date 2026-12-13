@@ -26,11 +26,11 @@ impl Engine {
         let revision = Arc::new(AtomicU64::new(0));
         let signal = revision.clone();
         thread::Builder::new()
-            .name("codexauth-native".into())
+            .name("coding-auth-native".into())
             .stack_size(10 * 1024 * 1024)
             .spawn(move || {
                 if run(app, profile, owner, rx, signal).is_err() {
-                    eprintln!("CodexAuth native worker stopped");
+                    eprintln!("Coding Auth native worker stopped");
                 }
             })
             .expect("worker thread unavailable");
@@ -74,7 +74,7 @@ pub struct Profile {
 }
 impl Profile {
     pub fn root(&self) -> PathBuf {
-        self.app_data.join("codex-auth-switcher")
+        self.app_data.join("coding-auth")
     }
 }
 use std::sync::{
@@ -159,7 +159,7 @@ impl Core {
         )
     }
     pub fn confirm(&self, message: &str, detail: &str, action: &str) -> Result<bool> {
-        Ok(self.dialog("message",json!([{"language":self.store.setting("language"),"title":"CodexAuth Switch","message":message,"detail":detail,"buttons":[self.tr("取消","Cancel"),action],"primaryId":1,"cancelId":0,"defaultId":0}]))?["response"]==1)
+        Ok(self.dialog("message",json!([{"language":self.store.setting("language"),"title":"Coding Auth","message":message,"detail":detail,"buttons":[self.tr("取消","Cancel"),action],"primaryId":1,"cancelId":0,"defaultId":0}]))?["response"]==1)
     }
     fn start(&mut self) -> Result<V> {
         self.store.open()?;
@@ -167,7 +167,8 @@ impl Core {
             return Ok(json!({"count":self.store.rows().len()}));
         }
         self.recover_switch(true)?;
-        self.store.configure()?;
+        // Loading the manager must not rewrite the shared Codex client's configuration.
+        // Explicit account changes configure file storage in switching.rs.
         self.store.maintenance()?;
         if !self.store.profile.isolated {
             #[cfg(windows)]
@@ -336,7 +337,7 @@ impl Core {
         } else {
             json!([self.tr("知道了", "OK")])
         };
-        let response=self.dialog("message",json!([{"title":"CodexAuth Switch","language":self.store.setting("language"),"message":msg,"detail":format!("v{}",crate::state::VERSION),"buttons":buttons,"cancelId":if newer{2}else{0},"defaultId":if auto{2}else{0},"primaryId":0}]))?;
+        let response=self.dialog("message",json!([{"title":"Coding Auth","language":self.store.setting("language"),"message":msg,"detail":format!("v{}",crate::state::VERSION),"buttons":buttons,"cancelId":if newer{2}else{0},"defaultId":if auto{2}else{0},"primaryId":0}]))?;
         if newer && matches!(response["response"].as_u64(), Some(0 | 1)) {
             self.dialog(
                 "open",

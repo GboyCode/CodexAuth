@@ -73,20 +73,12 @@ mod platform {
     use super::*;
     use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
     use security_framework::passwords::{get_generic_password, set_generic_password};
-    // Electron initializes OSCrypt using package.json "name" before
-    // app.setName. The display name belongs to other packaged variants.
-    const SERVICE: &str = "codexauth-switch Safe Storage";
-    const ACCOUNT: &str = "codexauth-switch";
+    const SERVICE: &str = "Coding Auth Safe Storage";
+    const ACCOUNT: &str = "coding-auth";
     pub struct Vault(Zeroizing<[u8; 16]>);
     impl Vault {
         pub fn open(existing: bool) -> Result<Self> {
-            let lookup = get_generic_password(SERVICE, ACCOUNT).or_else(|e| {
-                if e.code() == -25300 && existing {
-                    get_generic_password("CodexAuth Switch Safe Storage", "CodexAuth Switch")
-                } else {
-                    Err(e)
-                }
-            });
+            let lookup = get_generic_password(SERVICE, ACCOUNT);
             let secret = match lookup {
                 Ok(s) => Zeroizing::new(s),
                 Err(e) if e.code() == -25300 && !existing => {

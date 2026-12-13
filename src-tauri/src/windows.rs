@@ -33,7 +33,7 @@ pub fn build(app: &AppHandle, label: &str, page: &str) -> Result<Window> {
         .replace("__CHANNELS__", include_str!("channels.json"));
     let expected = format!("/{page}");
     let mut b = Builder::new(app, label, WebviewUrl::App(page.into()))
-        .title("CodexAuth Switch")
+        .title("Coding Auth")
         .visible(false)
         .initialization_script(init)
         .disable_drag_drop_handler()

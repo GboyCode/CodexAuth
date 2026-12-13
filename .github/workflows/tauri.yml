@@ -42,7 +42,7 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
-          name: CodexAuthSwitch-${{ runner.os }}-${{ runner.arch }}
-          path: ${{ runner.os == 'Windows' && 'release/CodexAuthSwitch-Setup-*.exe' || 'release/CodexAuthSwitch-*.dmg' }}
+          name: CodingAuth-${{ runner.os }}-${{ runner.arch }}
+          path: ${{ runner.os == 'Windows' && 'release/CodingAuth-Setup-*.exe' || 'release/CodingAuth-*.dmg' }}
           if-no-files-found: error
           retention-days: 7
