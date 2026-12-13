@@ -159,15 +159,18 @@ h3 {
 
 .page.active,
 .dashboard-panel,
-.all-accounts-section {
+.all-accounts-section,
+.gravity-pane {
   display: flex;
   flex-direction: column;
   min-height: 0;
 }
+.gravity-pane { flex: 1 1 auto; }
 
-.page > :not(.scrolling-cards, .dashboard-panel),
+.page > :not(.scrolling-cards, .dashboard-panel, .gravity-pane),
 .dashboard-panel > :not(.all-accounts-section),
-.all-accounts-section > :not(.scrolling-cards) {
+.all-accounts-section > :not(.scrolling-cards),
+.gravity-pane > :not(.scrolling-cards) {
   flex-shrink: 0;
 }
 
@@ -1369,4 +1372,110 @@ html.mac-platform [data-windows-only] { display: none !important; }
 .handoff-footer-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 @media (max-width: 640px) {
   .handoff-controls { grid-template-columns: 1fr; }
+}
+
+.gravity-hero-meta {
+  margin: 4px 0 0;
+  color: #d4d4d8;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gravity-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.gravity-cli-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+.gravity-cli-copy { min-width: 0; }
+.gravity-cli-copy strong { display: block; font-size: 13px; }
+.gravity-cli-copy .small-copy { margin: 4px 0 0; font-size: 12px; }
+.gravity-cli-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.gravity-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  margin: 0 0 12px;
+}
+.gravity-mode-tabs { height: 34px; }
+.gravity-login-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 10px 0 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+.gravity-login-panel.is-error { border-color: #ef444466; background: #fef2f2; }
+.gravity-login-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+}
+.gravity-login-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.gravity-login-form .name-input { flex: 1 1 auto; min-width: 0; }
+.gravity-login-helper {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.text-link-btn {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.text-link-btn:hover { opacity: 0.78; transform: none; }
+.gravity-warn-copy { color: var(--danger); }
+#gravitySharedList .gravity-shared-card {
+  grid-template-columns: minmax(0, 1fr) 236px 136px;
+}
+#gravitySharedList .account-actions { justify-content: flex-end; }
+html[lang="en"] #gravitySharedList .gravity-shared-card {
+  grid-template-columns: minmax(0, 1fr) 244px 168px;
+}
+#gravitySharedList .plan-badge {
+  flex: 0 0 auto;
+  border-radius: 4px;
+  padding: 2px 6px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-size: 11px;
+  font-weight: 500;
+}
+@media (max-width: 720px) {
+  .gravity-cli-banner { flex-direction: column; align-items: stretch; }
+  .gravity-cli-actions { justify-content: flex-end; }
+  #gravitySharedList .gravity-shared-card { grid-template-columns: minmax(0, 1fr) auto; }
+  #gravitySharedList .account-quota-preview { grid-column: 1 / -1; grid-row: 2; }
 }

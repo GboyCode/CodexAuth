@@ -44,6 +44,41 @@ function installFixture(appVersion, platform = "win32") {
         masked: true,
       },
     },
+    gravityAuth: {
+      cli: { installed: false, path: null, version: null, supportsUsage: false, supportsSilentUsage: false, installUrl: "https://antigravity.google/docs/getting-started?tab=cli" },
+      desktop: { installed: true, running: false },
+      current: { signedIn: true, email: "personal@example.com", subject: "sub-1", tier: "Google AI Pro", authMethod: "oauth-personal", matchedAccountId: "ag-1", error: null },
+      accounts: [
+        {
+          id: "ag-1",
+          displayName: "主号",
+          email: "personal@example.com",
+          tier: "Google AI Pro",
+          isActive: true,
+          usage: {
+            checkedAt: Date.now(),
+            buckets: [
+              { id: "gemini-5h", group: "Gemini Models", name: "Five Hour Limit Remaining", window: "5h", usedPercent: 10, remainingPercent: 90, resetsAt: Date.now() + 7200_000 },
+              { id: "gemini-weekly", group: "Gemini Models", name: "Weekly Limit Remaining", window: "weekly", usedPercent: 3, remainingPercent: 97, resetsAt: Date.now() + 86400_000 },
+              { id: "3p-5h", group: "Claude and GPT models", name: "Five Hour Limit Remaining", window: "5h", usedPercent: 0, remainingPercent: 100, resetsAt: null },
+              { id: "3p-weekly", group: "Claude and GPT models", name: "Weekly Limit Remaining", window: "weekly", usedPercent: 0, remainingPercent: 100, resetsAt: null },
+            ],
+          },
+        },
+        {
+          id: "ag-2",
+          displayName: "备用工作号",
+          email: "studio@example.com",
+          tier: "Pro",
+          isActive: false,
+          usage: null,
+        },
+      ],
+      activeAccountId: "ag-1",
+      selectedAccountId: "ag-1",
+      login: { flowId: 0, state: "idle", url: null, message: null, error: null, canCancel: false, canOpen: false },
+      usageBusy: false,
+    },
   };
   const copy = (value) => structuredClone(value);
   fixture.timers = new Set();
@@ -58,6 +93,93 @@ function installFixture(appVersion, platform = "win32") {
   window.codexAuth = {
     platform,
     gravityList: async () => ({ installed: true, accounts: copy(fixture.gravity) }),
+    gravityAuthState: async force => {
+      fixture.calls.push(["gravity-auth-state", Boolean(force)]);
+      if (force && fixture.installCliOnRefresh) {
+        fixture.gravityAuth.cli = {
+          installed: true,
+          path: "C:\\Users\\example\\AppData\\Local\\agy\\bin\\agy.exe",
+          version: "1.5.30",
+          supportsUsage: true,
+          supportsSilentUsage: true,
+          installUrl: "https://antigravity.google/docs/getting-started?tab=cli",
+        };
+      }
+      return copy(fixture.gravityAuth);
+    },
+    gravityAuthSaveCurrent: async label => {
+      fixture.calls.push(["gravity-auth-save", label]);
+      return copy(fixture.gravityAuth);
+    },
+    gravityAuthLoginStart: async (label, targetId) => {
+      fixture.calls.push(["gravity-auth-login-start", label, targetId]);
+      fixture.gravityAuth.login = {
+        flowId: 1,
+        state: "waiting",
+        url: "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=abc",
+        message: "请在浏览器完成 Google 登录，然后将页面显示的授权码或回调链接粘贴到下方。",
+        error: null,
+        canCancel: true,
+        canOpen: true,
+      };
+      return copy(fixture.gravityAuth.login);
+    },
+    gravityAuthLoginSubmit: async pasted => {
+      fixture.calls.push(["gravity-auth-login-submit", pasted]);
+      fixture.gravityAuth.accounts.push({
+        id: "ag-3",
+        displayName: "粘贴码新号",
+        email: "new@example.com",
+        tier: "Pro",
+        isActive: false,
+        usage: null,
+      });
+      fixture.gravityAuth.login = {
+        flowId: 1,
+        state: "done",
+        url: null,
+        message: "已保存新账号；当前 Antigravity 登录未改变，可在列表中一键切换。",
+        error: null,
+        canCancel: false,
+        canOpen: false,
+      };
+      return copy(fixture.gravityAuth.login);
+    },
+    gravityAuthLoginCancel: async () => {
+      fixture.calls.push(["gravity-auth-login-cancel"]);
+      fixture.gravityAuth.login = { flowId: 1, state: "cancelled", url: null, message: "已取消登录。", error: null, canCancel: false, canOpen: false };
+      return copy(fixture.gravityAuth.login);
+    },
+    gravityAuthLoginOpen: async () => {
+      fixture.calls.push(["gravity-auth-login-open"]);
+      return copy(fixture.gravityAuth.login);
+    },
+    gravityAuthSwitch: async (id, restart) => {
+      fixture.calls.push(["gravity-auth-switch", id, restart]);
+      fixture.gravityAuth.accounts.forEach(a => { a.isActive = a.id === id; });
+      fixture.gravityAuth.activeAccountId = id;
+      fixture.gravityAuth.selectedAccountId = id;
+      fixture.gravityAuth.desktop.running = true;
+      return copy(fixture.gravityAuth);
+    },
+    gravityAuthRename: async (id, name) => {
+      fixture.calls.push(["gravity-auth-rename", id, name]);
+      fixture.gravityAuth.accounts.find(a => a.id === id).displayName = name;
+      return copy(fixture.gravityAuth);
+    },
+    gravityAuthDelete: async id => {
+      fixture.calls.push(["gravity-auth-delete", id]);
+      fixture.gravityAuth.accounts = fixture.gravityAuth.accounts.filter(a => a.id !== id);
+      return copy(fixture.gravityAuth);
+    },
+    gravityAuthUsage: async () => {
+      fixture.calls.push(["gravity-auth-usage"]);
+      return { usage: copy(fixture.gravityAuth.accounts[0].usage) };
+    },
+    gravityRestart: async () => {
+      fixture.calls.push(["gravity-restart"]);
+      return { ok: true };
+    },
     gravityThreads: async id => {
       fixture.calls.push(["gravity-threads", id]);
       return copy(fixture.gravityThreads[id] || []);
@@ -105,7 +227,8 @@ function installFixture(appVersion, platform = "win32") {
     selectPortable: async () => { fixture.calls.push(["import-file"]); return { canceled: true }; },
     cancelPortable: async () => {},
     restartCodex: async () => { fixture.calls.push(["restart"]); },
-    showWidget: async () => {}, openPath: async () => {}, openAppLink: async () => {},
+    showWidget: async () => {}, openPath: async () => {},
+    openAppLink: async key => { fixture.calls.push(["open-link", key]); },
     showMainWindow: async () => { fixture.calls.push(["main"]); },
     hideWidget: async () => { fixture.calls.push(["hide"]); },
   };
@@ -534,12 +657,39 @@ async function run() {
     assert.equal(await page.textContent(".topbar h1"), "Coding Auth");
     assert.equal(await page.textContent(".window-titlebar span"), "Coding Auth");
     await click("#gravityTab");
+    assert.equal(await evaluate("document.querySelector('#gravityCliBanner').hidden"), false, "missing CLI prompts installation");
+    await click("#gravityCliInstallBtn");
+    assert.deepEqual(await evaluate("panelFixture.calls.at(-1)"), ["open-link", "antigravity-cli"]);
+    await capture("antigravity-cli-missing");
+    await evaluate("panelFixture.installCliOnRefresh = true");
+    await click("#gravityCliRefreshBtn");
+    assert.equal(await evaluate("document.querySelector('#gravityCliBanner').hidden"), true, "refresh hides banner once CLI is detected");
+    await click("#gravityUsageBtn");
+    assert.deepEqual(await evaluate("panelFixture.calls.find(c => c[0] === 'gravity-auth-usage')"), ["gravity-auth-usage"]);
+    await click("#gravityAuthAddBtn");
+    await page.fill("#gravityAuthLabelInput", "粘贴码新号");
+    await click("#gravityDialogStartLoginBtn");
+    await page.waitForSelector("#gravityLoginPanel:not([hidden])");
+    await capture("antigravity-paste-login");
+    await click("#gravityLoginOpenBtn");
+    assert.deepEqual(await evaluate("panelFixture.calls.at(-1)"), ["gravity-auth-login-open"]);
+    await page.fill("#gravityLoginCodeInput", "4/0AeanS0MockAuthCode");
+    await click("#gravityLoginSubmitBtn");
+    assert.equal(await evaluate("document.querySelector('#gravityLoginPanel').hidden"), true, "completed login closes paste panel");
+    assert.equal(await page.locator("#gravitySharedList .account-card").count(), 3);
+    await click('[data-gravity-auth-id="ag-2"] .account-action.primary');
+    assert.deepEqual(await evaluate("panelFixture.calls.find(c => c[0] === 'gravity-auth-switch')"), ["gravity-auth-switch", "ag-2", true]);
+    assert.equal(await page.textContent("#gravityPrimaryOpen"), "重启 Antigravity");
+    await evaluate("document.activeElement.blur()");
+    await capture("antigravity-shared");
     await click("#gravityPrimaryOpen");
+    assert.deepEqual(await evaluate("panelFixture.calls.at(-1)"), ["gravity-restart"]);
+    await click("#gravityModeSpaces");
     await click("#gravityAdd");
     await page.fill("#gravityName", "个人项目");
     await click("#gravityOk");
     assert.deepEqual(await evaluate("panelFixture.calls.filter(c => c[0] === 'gravity-open')"),
-      [["gravity-open", "primary"], ["gravity-open", "space-2"]]);
+      [["gravity-open", "space-2"]]);
     await click('[data-gravity-id="space-2"] .account-more');
     await click("#gravityRename");
     await page.fill("#gravityName", "设计项目");
@@ -577,8 +727,9 @@ async function run() {
     assert.equal(await page.title(), "Coding Auth");
     assert.match(await page.textContent(".brand-version"), /^Coding Auth /);
     await click("#gravityQuick");
-    await click("#gravityQuickList .account-row:last-child button");
-    assert.deepEqual(await evaluate("panelFixture.calls.at(-1)"), ["gravity-open", "space-1"]);
+    await click('#gravityQuickList [data-gravity-auth-id="ag-2"] button');
+    assert.deepEqual(await evaluate("panelFixture.calls.filter(c => c[0] === 'gravity-auth-switch').at(-1)"), ["gravity-auth-switch", "ag-2", true]);
+    assert.equal(await page.textContent('#gravityQuickList [data-gravity-auth-id="ag-2"] button'), "当前");
     await evaluate("document.activeElement.blur()");
     await capture("antigravity-widget");
     await click("#gravityQuick");

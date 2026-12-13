@@ -1,0 +1,490 @@
+//! Official Antigravity CLI (`agy`) discovery, version probe, OAuth URL/code validation,
+//! and silent quota reading (`agy usage --output-format json`).
+use super::vault::{UsageBucket, UsageSnapshot};
+use crate::{auth::ms, Result};
+use chrono::DateTime;
+use serde::{Deserialize, Serialize};
+use serde_json::Value as V;
+use std::{
+    env,
+    io::Read,
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+use winreg::{
+    enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE},
+    RegKey,
+};
+
+pub const INSTALL_DOCS_URL: &str = "https://antigravity.google/docs/getting-started?tab=cli";
+const OAUTH_CALLBACK_URL: &str = "https://antigravity.google/oauth-callback";
+const MAX_OAUTH_CHARS: usize = 16_384;
+const MAX_USAGE_BYTES: usize = 512 * 1024;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const MIN_USAGE_VERSION: (u64, u64, u64) = (1, 1, 11);
+const MIN_SILENT_USAGE_VERSION: (u64, u64, u64) = (1, 5, 22);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliInfo {
+    pub installed: bool,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    pub supports_usage: bool,
+    pub supports_silent_usage: bool,
+    pub install_url: String,
+}
+
+impl Default for CliInfo {
+    fn default() -> Self {
+        Self {
+            installed: false,
+            path: None,
+            version: None,
+            supports_usage: false,
+            supports_silent_usage: false,
+            install_url: INSTALL_DOCS_URL.to_owned(),
+        }
+    }
+}
+
+pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let mut digits = raw.chars().peekable();
+    while let Some(&c) = digits.peek() {
+        if c.is_ascii_digit() {
+            break;
+        }
+        digits.next();
+    }
+    let tail: String = digits.collect();
+    let token = tail.split_whitespace().next()?;
+    let core = token.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    Some((major, minor, patch))
+}
+
+fn expand_env_vars(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        if let Some(end) = after.find('%') {
+            let name = &after[..end];
+            if !name.is_empty() {
+                if let Ok(val) = env::var(name) {
+                    out.push_str(&val);
+                } else {
+                    out.push('%');
+                    out.push_str(name);
+                    out.push('%');
+                }
+            }
+            rest = &after[end + 1..];
+        } else {
+            out.push_str(&rest[start..]);
+            rest = "";
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn registry_path_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let sources = [
+        (HKEY_CURRENT_USER, "Environment"),
+        (
+            HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        ),
+    ];
+    for (hive, subkey) in sources {
+        if let Ok(key) = RegKey::predef(hive).open_subkey(subkey) {
+            if let Ok(raw) = key.get_value::<String, _>("Path") {
+                let expanded = expand_env_vars(&raw);
+                for entry in env::split_paths(&expanded) {
+                    if entry.is_absolute() {
+                        dirs.push(entry);
+                    }
+                }
+            }
+        }
+    }
+    dirs
+}
+
+pub fn discover_agy() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(local) = env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        if local.is_absolute() {
+            candidates.push(local.join("agy").join("bin").join("agy.exe"));
+        }
+    }
+    if let Some(home) = env::home_dir() {
+        if home.is_absolute() {
+            candidates.push(home.join(".local").join("bin").join("agy.exe"));
+            candidates.push(home.join(".agy").join("bin").join("agy.exe"));
+        }
+    }
+    for dir in registry_path_dirs() {
+        candidates.push(dir.join("agy.exe"));
+        candidates.push(dir.join("agy.cmd"));
+    }
+    if let Some(path_var) = env::var_os("PATH") {
+        for dir in env::split_paths(&path_var) {
+            if dir.is_absolute() {
+                candidates.push(dir.join("agy.exe"));
+                candidates.push(dir.join("agy.cmd"));
+            }
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn run_capture(
+    exe: &Path,
+    args: &[&str],
+    timeout: Duration,
+    max_bytes: usize,
+) -> Result<(i32, String, String)> {
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+        .env_remove("AGY_ADC_AUTH")
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|_| "无法启动 Antigravity CLI (agy)。")?;
+    let stdout = child.stdout.take().ok_or("无法读取 CLI 输出。")?;
+    let stderr = child.stderr.take().ok_or("无法读取 CLI 错误输出。")?;
+
+    let read_stream = |mut reader: Box<dyn Read + Send>, cap: usize| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = reader.by_ref().take((cap + 1) as u64).read_to_end(&mut buf);
+            if buf.len() > cap {
+                buf.truncate(cap);
+            }
+            String::from_utf8_lossy(&buf).into_owned()
+        })
+    };
+
+    let out_handle = read_stream(Box::new(stdout), max_bytes);
+    let err_handle = read_stream(Box::new(stderr), 64 * 1024);
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = out_handle.join();
+                    let _ = err_handle.join();
+                    return Err("Antigravity CLI 执行超时，请稍后重试。".into());
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("等待 Antigravity CLI 结束失败。".into());
+            }
+        }
+    };
+
+    let out = out_handle.join().unwrap_or_default();
+    let err = err_handle.join().unwrap_or_default();
+    Ok((status.code().unwrap_or(-1), out, err))
+}
+
+pub fn probe_cli() -> CliInfo {
+    let Some(exe) = discover_agy() else {
+        return CliInfo::default();
+    };
+    let version_raw = run_capture(&exe, &["--version"], Duration::from_secs(5), 4096)
+        .ok()
+        .filter(|(code, _, _)| *code == 0)
+        .map(|(_, out, err)| {
+            let trimmed = out.trim();
+            if trimmed.is_empty() {
+                err.trim().to_owned()
+            } else {
+                trimmed.to_owned()
+            }
+        });
+    let parsed = version_raw.as_deref().and_then(parse_semver);
+    let version = parsed.map(|(a, b, c)| format!("{a}.{b}.{c}"));
+    let supports_usage = parsed.is_some_and(|v| v >= MIN_USAGE_VERSION);
+    let supports_silent_usage = parsed.is_some_and(|v| v >= MIN_SILENT_USAGE_VERSION);
+    CliInfo {
+        installed: true,
+        path: Some(exe.to_string_lossy().into_owned()),
+        version,
+        supports_usage,
+        supports_silent_usage,
+        install_url: INSTALL_DOCS_URL.to_owned(),
+    }
+}
+
+/// Validates a Google OAuth sign-in URL printed by `agy acp --login`.
+pub fn agy_login_link(line: &str) -> Option<String> {
+    let link = line.trim();
+    if link.is_empty() || link.len() > MAX_OAUTH_CHARS || link.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let url = tauri::Url::parse(link).ok()?;
+    if url.scheme() != "https"
+        || url.host_str() != Some("accounts.google.com")
+        || !matches!(url.path(), "/o/oauth2/auth" | "/o/oauth2/v2/auth")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let single = |key: &str| -> Option<String> {
+        let mut vals = url
+            .query_pairs()
+            .filter(|(k, _)| k == key)
+            .map(|(_, v)| v.into_owned());
+        let first = vals.next()?;
+        if vals.next().is_some() {
+            return None;
+        }
+        Some(first)
+    };
+    let response_type = single("response_type")?;
+    let redirect_uri = single("redirect_uri")?;
+    let state = single("state")?;
+    if response_type != "code"
+        || redirect_uri != OAUTH_CALLBACK_URL
+        || state.is_empty()
+        || state.len() > 512
+        || state.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    Some(link.to_owned())
+}
+
+/// Validates the authorization code or callback URL pasted by the user.
+pub fn agy_login_answer(pasted: &str) -> Option<String> {
+    let answer = pasted.trim();
+    if answer.is_empty()
+        || answer.len() > MAX_OAUTH_CHARS
+        || answer.chars().any(|c| c < ' ' || c == '\x7f')
+    {
+        return None;
+    }
+    if let Ok(url) = tauri::Url::parse(answer) {
+        let origin_path = format!(
+            "{}://{}{}",
+            url.scheme(),
+            url.host_str().unwrap_or_default(),
+            url.path()
+        );
+        let has_code = url
+            .query_pairs()
+            .any(|(k, v)| k == "code" && !v.trim().is_empty());
+        return (origin_path == OAUTH_CALLBACK_URL && has_code).then(|| answer.to_owned());
+    }
+    (!answer.chars().any(char::is_whitespace)).then(|| answer.to_owned())
+}
+
+fn parse_reset_time(raw: Option<&str>) -> Option<i64> {
+    let text = raw?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let parsed = DateTime::parse_from_rfc3339(text).ok()?;
+    let ms = parsed.timestamp_millis();
+    (ms > 0).then_some(ms)
+}
+
+pub fn parse_usage_json(stdout: &str, checked_at: i64) -> Option<UsageSnapshot> {
+    let trimmed = stdout.trim();
+    let root: V = serde_json::from_str(trimmed).ok().or_else(|| {
+        trimmed
+            .lines()
+            .rev()
+            .find_map(|line| serde_json::from_str::<V>(line.trim()).ok())
+    })?;
+
+    let groups = root.pointer("/command/data/groups").and_then(V::as_array)?;
+
+    let mut buckets = Vec::new();
+    for group in groups {
+        let group_name = group
+            .get("name")
+            .and_then(V::as_str)
+            .unwrap_or("Antigravity")
+            .trim()
+            .to_owned();
+        let Some(raw_buckets) = group.get("buckets").and_then(V::as_array) else {
+            continue;
+        };
+        for raw in raw_buckets {
+            if raw.get("disabled").and_then(V::as_bool) == Some(true) {
+                continue;
+            }
+            let Some(id) = raw.get("id").and_then(V::as_str).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let Some(fraction) = raw
+                .get("remaining_fraction")
+                .and_then(V::as_f64)
+                .filter(|v| v.is_finite())
+            else {
+                continue;
+            };
+            let clamped = fraction.clamp(0.0, 1.0);
+            let remaining_percent = (clamped * 100.0).round();
+            let used_percent = (100.0 - remaining_percent).clamp(0.0, 100.0);
+            let window = raw
+                .get("window")
+                .and_then(V::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            let name = raw
+                .get("name")
+                .and_then(V::as_str)
+                .unwrap_or(id)
+                .trim()
+                .to_owned();
+            let resets_at = parse_reset_time(raw.get("reset_time").and_then(V::as_str));
+            buckets.push(UsageBucket {
+                id: id.to_owned(),
+                group: group_name.clone(),
+                name,
+                window,
+                used_percent,
+                remaining_percent,
+                resets_at,
+            });
+        }
+    }
+
+    if buckets.is_empty() {
+        return None;
+    }
+
+    let summary = root
+        .get("response")
+        .and_then(V::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    Some(UsageSnapshot {
+        checked_at,
+        buckets,
+        summary,
+    })
+}
+
+pub fn fetch_usage(cli: &CliInfo) -> Result<UsageSnapshot> {
+    if !cli.installed {
+        return Err("尚未安装官方 Antigravity CLI (agy)。".into());
+    }
+    if !cli.supports_usage {
+        return Err("当前 Antigravity CLI 版本过旧，请更新到 1.1.11 及以上。".into());
+    }
+    let path = cli
+        .path
+        .as_deref()
+        .map(PathBuf::from)
+        .ok_or("未找到 Antigravity CLI 路径。")?;
+    let args: &[&str] = if cli.supports_silent_usage {
+        &["usage", "--output-format", "json"]
+    } else {
+        &[
+            "-p",
+            "/usage",
+            "--output-format",
+            "json",
+            "--print-timeout",
+            "20s",
+        ]
+    };
+    let (code, out, err) = run_capture(&path, args, Duration::from_secs(25), MAX_USAGE_BYTES)?;
+    if let Some(snapshot) = parse_usage_json(&out, ms()) {
+        return Ok(snapshot);
+    }
+    let combined = format!("{out}\n{err}").to_ascii_lowercase();
+    if combined.contains("not signed in")
+        || combined.contains("sign in")
+        || combined.contains("oauth")
+        || combined.contains("unauthenticated")
+    {
+        return Err("当前 Antigravity 尚未登录或凭证已失效，请重新登录。".into());
+    }
+    if code != 0 {
+        return Err("暂时无法读取 Antigravity 额度，请稍后重试。".into());
+    }
+    Err("未返回可用的 Antigravity 额度数据。".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_google_oauth_links_and_pasted_answers() {
+        let valid = "https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=xyz123";
+        assert_eq!(agy_login_link(valid).as_deref(), Some(valid));
+        assert_eq!(
+            agy_login_link("https://evil.example/o/oauth2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=1"),
+            None
+        );
+        assert_eq!(
+            agy_login_link("https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fevil.example%2Fcb&response_type=code&state=1"),
+            None
+        );
+
+        assert_eq!(
+            agy_login_answer("4/0AeanS0testCode123").as_deref(),
+            Some("4/0AeanS0testCode123")
+        );
+        let cb = "https://antigravity.google/oauth-callback?state=xyz&code=4%2F0Test";
+        assert_eq!(agy_login_answer(cb).as_deref(), Some(cb));
+        assert_eq!(
+            agy_login_answer("https://evil.example/oauth-callback?code=123"),
+            None
+        );
+        assert_eq!(agy_login_answer("two words"), None);
+        assert_eq!(agy_login_answer("line1\nline2"), None);
+    }
+
+    #[test]
+    fn parses_real_agy_usage_json() {
+        let sample = r#"{"conversation_id":"","status":"SUCCESS","response":"Gemini Models","duration_seconds":0,"num_turns":0,"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.966,"reset_time":"2026-12-20T03:26:04Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.896,"reset_time":"2026-12-13T19:41:43Z"},{"id":"disabled-pool","name":"Disabled","window":"weekly","remaining_fraction":1,"disabled":true}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1},{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.75}]}]}}}"#;
+        let parsed = parse_usage_json(sample, 12345).unwrap();
+        assert_eq!(parsed.checked_at, 12345);
+        assert_eq!(parsed.buckets.len(), 4);
+        assert_eq!(parsed.buckets[0].id, "gemini-weekly");
+        assert_eq!(parsed.buckets[0].remaining_percent, 97.0);
+        assert_eq!(parsed.buckets[0].used_percent, 3.0);
+        assert!(parsed.buckets[0].resets_at.is_some());
+        assert_eq!(parsed.buckets[3].id, "3p-5h");
+        assert_eq!(parsed.buckets[3].remaining_percent, 75.0);
+        assert_eq!(parse_semver("1.5.30"), Some((1, 5, 30)));
+        assert_eq!(parse_semver("agy version 1.5.22-beta.1"), Some((1, 5, 22)));
+    }
+}

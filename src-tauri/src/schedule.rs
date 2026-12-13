@@ -168,6 +168,10 @@ impl Core {
         if self.login.busy() && t >= self.login.deadline {
             self.end_login("error", "登录超时，请重试。")
         }
+        #[cfg(windows)]
+        if self.gravity_flow.check_timeout() {
+            let _ = self.ui("emit", json!(["*","state:changed",{"scope":"gravity"}]));
+        }
         if self.store.blocked || self.flush().is_err() {
             return;
         }

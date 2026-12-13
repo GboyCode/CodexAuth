@@ -130,6 +130,10 @@ pub fn background(app: &AppHandle, op: &str, a: &V, home: &Path, root: &Path) ->
                 Some("codexauth.toagi.cc") => u.path() == "/",
                 Some("ryanlin.me") => u.path() == "/assets/contact/wechat-qr.png",
                 Some("auth.openai.com" | "chatgpt.com") => true,
+                Some("antigravity.google") => u.path() == "/docs/getting-started",
+                Some("accounts.google.com") => {
+                    matches!(u.path(), "/o/oauth2/auth" | "/o/oauth2/v2/auth")
+                }
                 _ => false,
             };
             if !allowed
@@ -252,7 +256,18 @@ fn permitted(label: &str, op: &str) -> bool {
         return false;
     }
     match op {
-        "gravity:threads" | "gravity:preview" => cfg!(windows) && label == "main",
+        "gravity:auth-state" | "gravity:auth-switch" | "gravity:auth-usage" | "gravity:restart" => {
+            cfg!(windows)
+        }
+        "gravity:auth-save-current"
+        | "gravity:auth-login-start"
+        | "gravity:auth-login-submit"
+        | "gravity:auth-login-cancel"
+        | "gravity:auth-login-open"
+        | "gravity:auth-rename"
+        | "gravity:auth-delete"
+        | "gravity:threads"
+        | "gravity:preview" => cfg!(windows) && label == "main",
         "gravity:list" | "gravity:open" => cfg!(windows),
         "gravity:create" | "gravity:rename" | "gravity:archive" | "gravity:restore" => {
             cfg!(windows) && label == "main"
@@ -307,6 +322,19 @@ fn valid(op: &str, a: &V) -> bool {
         return false;
     }
     match op {
+        "gravity:auth-state" => a[0].is_null() || a[0].is_boolean(),
+        "gravity:auth-save-current" => a[0].is_null() || a[0].is_string(),
+        "gravity:auth-login-start" => {
+            (a[0].is_null() || a[0].is_string()) && (a[1].is_null() || a[1].is_string())
+        }
+        "gravity:auth-login-submit" => a[0].is_string() && a[1].is_null(),
+        "gravity:auth-login-cancel"
+        | "gravity:auth-login-open"
+        | "gravity:auth-usage"
+        | "gravity:restart" => a[0].is_null() && a[1].is_null(),
+        "gravity:auth-switch" => a[0].is_string() && (a[1].is_null() || a[1].is_boolean()),
+        "gravity:auth-rename" => a[0].is_string() && a[1].is_string(),
+        "gravity:auth-delete" => a[0].is_string() && a[1].is_null(),
         "gravity:threads" => a[0].is_string() && a[1].is_null(),
         "gravity:preview" => a[0].is_string() && a[1].is_string(),
         "gravity:list" => a[0].is_null() || a[0].is_boolean(),
@@ -389,6 +417,7 @@ async fn handle(w: &WebviewWindow, op: &str, a: V) -> Result<V> {
                     "website" => "https://codexauth.toagi.cc",
                     "github" => "https://github.com/GboyCode/CodexAuth",
                     "developer" => "https://ryanlin.me/assets/contact/wechat-qr.png",
+                    "antigravity-cli" => "https://antigravity.google/docs/getting-started?tab=cli",
                     _ => return Err("链接无效。".into()),
                 };
                 ("open", json!([url]))
@@ -695,6 +724,10 @@ mod tests {
         }
         assert!(!permitted("widget", "gravity:preview"));
         assert!(!permitted("widget", "gravity:threads"));
+        assert!(!permitted("widget", "gravity:auth-login-start"));
+        assert!(!permitted("widget", "gravity:auth-login-submit"));
+        assert!(!permitted("widget", "gravity:auth-delete"));
+        assert!(!permitted("countdown", "gravity:auth-switch"));
         assert!(!permitted("widget", "gravity:create"));
         assert!(!permitted("widget", "gravity:archive"));
         assert!(!permitted("countdown", "gravity:open"));

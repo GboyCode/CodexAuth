@@ -109,6 +109,11 @@ pub fn update(app: &AppHandle, a: &V) -> Result<()> {
                     }
                     _ => {
                         #[cfg(windows)]
+                        if let Some(key) = id.strip_prefix("gravity-switch-") {
+                            action(app, "gravity:auth-switch", json!([key, true]));
+                            return;
+                        }
+                        #[cfg(windows)]
                         if let Some(key) = id.strip_prefix("gravity-") {
                             action(app, "gravity:open", json!([key]));
                             return;
@@ -202,7 +207,18 @@ pub fn update(app: &AppHandle, a: &V) -> Result<()> {
         for row in rows {
             let id = row["id"].as_str().unwrap_or_default();
             let name = row["name"].as_str().unwrap_or_default().replace('&', "&&");
-            gravity.append(&item(&format!("gravity-{id}"), name)?)?;
+            if row["kind"] == "switch" {
+                let active = row["isActive"] == true;
+                gravity.append(&MenuItem::with_id(
+                    app,
+                    format!("gravity-switch-{id}"),
+                    format!("{} {}", if active { "●" } else { " " }, name),
+                    !active,
+                    None::<&str>,
+                )?)?;
+            } else {
+                gravity.append(&item(&format!("gravity-{id}"), name)?)?;
+            }
         }
         menu.append(&gravity)?;
     }

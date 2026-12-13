@@ -1,0 +1,319 @@
+//! DPAPI-encrypted local vault for shared Antigravity accounts.
+use super::cred::{parse_native_credential, NativeCredential};
+use crate::{auth::ms, crypto::Vault, store, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value as V};
+use std::{fs, path::Path};
+use uuid::Uuid;
+
+const VAULT_FILE: &str = "vault.json";
+const VAULT_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageBucket {
+    pub id: String,
+    pub group: String,
+    pub name: String,
+    pub window: String,
+    pub used_percent: f64,
+    pub remaining_percent: f64,
+    #[serde(default)]
+    pub resets_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageSnapshot {
+    pub checked_at: i64,
+    pub buckets: Vec<UsageBucket>,
+    #[serde(default)]
+    pub summary: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultAccount {
+    pub id: String,
+    pub display_name: String,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub auth_method: String,
+    #[serde(default)]
+    pub tier: Option<String>,
+    pub digest: String,
+    pub credentials_enc: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    #[serde(default)]
+    pub usage: Option<UsageSnapshot>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountVault {
+    pub version: u32,
+    #[serde(default)]
+    pub selected_account_id: Option<String>,
+    #[serde(default)]
+    pub accounts: Vec<VaultAccount>,
+}
+
+impl Default for AccountVault {
+    fn default() -> Self {
+        Self {
+            version: VAULT_VERSION,
+            selected_account_id: None,
+            accounts: Vec::new(),
+        }
+    }
+}
+
+pub fn load(root: &Path) -> Result<AccountVault> {
+    let data = store::read(&root.join(VAULT_FILE))?;
+    match data {
+        Some(raw) => Ok(serde_json::from_str(&raw)?),
+        None => Ok(AccountVault::default()),
+    }
+}
+
+pub fn save(root: &Path, vault: &AccountVault) -> Result<()> {
+    fs::create_dir_all(root)?;
+    store::atomic(
+        &root.join(VAULT_FILE),
+        &serde_json::to_string_pretty(vault)?,
+    )
+}
+
+pub fn find_matching(vault: &AccountVault, cred: &NativeCredential) -> Option<usize> {
+    if let Some(sub) = cred.subject() {
+        if let Some(idx) = vault
+            .accounts
+            .iter()
+            .position(|a| a.subject.as_deref() == Some(sub))
+        {
+            return Some(idx);
+        }
+    }
+    if let Some(email) = cred.best_email() {
+        if let Some(idx) = vault.accounts.iter().position(|a| {
+            a.email
+                .as_deref()
+                .is_some_and(|existing| existing.eq_ignore_ascii_case(email))
+                && (a.subject.is_none() || cred.subject().is_none())
+        }) {
+            return Some(idx);
+        }
+    }
+    vault.accounts.iter().position(|a| a.digest == cred.digest)
+}
+
+pub fn validate_label(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 48 || trimmed.chars().any(char::is_control) {
+        return Err("请输入 1 到 48 个字符的账号备注。".into());
+    }
+    Ok(trimmed.to_owned())
+}
+
+pub fn upsert_account(
+    vault: &mut AccountVault,
+    cred: &NativeCredential,
+    label: Option<&str>,
+    target_id: Option<&str>,
+    usage: Option<UsageSnapshot>,
+    select: bool,
+) -> Result<(String, bool)> {
+    let cipher = Vault::open(false)?;
+    let encrypted = cipher.protect(&cred.contents)?;
+    let now = ms();
+    let clean_label = match label.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(value) => Some(validate_label(value)?),
+        None => None,
+    };
+
+    let matched = find_matching(vault, cred);
+    let target_idx = target_id.and_then(|tid| vault.accounts.iter().position(|a| a.id == tid));
+    let mismatch = target_id.is_some() && matched.is_some() && matched != target_idx;
+
+    let idx = matched.or_else(|| {
+        // When re-authenticating an older entry whose subject wasn't known yet, update it in place.
+        target_idx.filter(|&i| {
+            vault.accounts[i].subject.is_none()
+                || cred.subject().is_none()
+                || vault.accounts[i].subject.as_deref() == cred.subject()
+        })
+    });
+
+    let id = if let Some(i) = idx {
+        let account = &mut vault.accounts[i];
+        if let Some(name) = clean_label {
+            account.display_name = name;
+        } else if account.display_name.trim().is_empty() {
+            account.display_name = cred.best_email().unwrap_or("Google Antigravity").to_owned();
+        }
+        if let Some(email) = cred.best_email() {
+            account.email = Some(email.to_owned());
+        }
+        if let Some(sub) = cred.subject() {
+            account.subject = Some(sub.to_owned());
+        }
+        if !cred.auth_method.is_empty() {
+            account.auth_method = cred.auth_method.clone();
+        }
+        if let Some(tier) = &cred.tier {
+            account.tier = Some(tier.clone());
+        }
+        account.digest = cred.digest.clone();
+        account.credentials_enc = encrypted;
+        account.updated_at = now;
+        if let Some(u) = usage {
+            account.usage = Some(u);
+        }
+        account.id.clone()
+    } else {
+        let id = Uuid::new_v4().to_string();
+        let display_name = clean_label.unwrap_or_else(|| {
+            cred.best_email()
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("Antigravity {}", vault.accounts.len() + 1))
+        });
+        vault.accounts.push(VaultAccount {
+            id: id.clone(),
+            display_name,
+            email: cred.best_email().map(str::to_owned),
+            subject: cred.subject().map(str::to_owned),
+            auth_method: cred.auth_method.clone(),
+            tier: cred.tier.clone(),
+            digest: cred.digest.clone(),
+            credentials_enc: encrypted,
+            created_at: now,
+            updated_at: now,
+            usage,
+        });
+        id
+    };
+
+    if select {
+        vault.selected_account_id = Some(id.clone());
+    }
+    Ok((id, mismatch))
+}
+
+pub fn decrypt_credentials(account: &VaultAccount) -> Result<NativeCredential> {
+    let cipher = Vault::open(true)?;
+    let raw = cipher.unprotect(&account.credentials_enc)?;
+    parse_native_credential(&raw)
+}
+
+pub fn rename_account(vault: &mut AccountVault, id: &str, label: &str) -> Result<()> {
+    let name = validate_label(label)?;
+    let account = vault
+        .accounts
+        .iter_mut()
+        .find(|a| a.id == id)
+        .ok_or("找不到该账号。")?;
+    account.display_name = name;
+    account.updated_at = ms();
+    Ok(())
+}
+
+pub fn delete_account(vault: &mut AccountVault, id: &str) -> Result<()> {
+    let pos = vault
+        .accounts
+        .iter()
+        .position(|a| a.id == id)
+        .ok_or("找不到该账号。")?;
+    vault.accounts.remove(pos);
+    if vault.selected_account_id.as_deref() == Some(id) {
+        vault.selected_account_id = None;
+    }
+    Ok(())
+}
+
+pub fn account_view(account: &VaultAccount, active_id: Option<&str>) -> V {
+    json!({
+        "id": account.id,
+        "displayName": account.display_name,
+        "email": account.email,
+        "subject": account.subject,
+        "tier": account.tier,
+        "isActive": active_id == Some(account.id.as_str()),
+        "createdAt": account.created_at,
+        "updatedAt": account.updated_at,
+        "usage": account.usage,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+
+    fn sample_cred(sub: &str, email: &str, refresh: &str) -> NativeCredential {
+        let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256"}"#);
+        let payload = URL_SAFE_NO_PAD.encode(
+            json!({"iss":"https://accounts.google.com","sub":sub,"email":email,"email_verified":true})
+                .to_string(),
+        );
+        let raw = json!({
+            "auth_method": "oauth-personal",
+            "id_token": format!("{header}.{payload}.sig"),
+            "tier_display_name": "Pro",
+            "token": {
+                "access_token": format!("ya29.{sub}"),
+                "refresh_token": refresh
+            }
+        })
+        .to_string();
+        parse_native_credential(&raw).unwrap()
+    }
+
+    #[test]
+    fn dpapi_vault_saves_deduplicates_renames_and_deletes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut vault = load(tmp.path()).unwrap();
+        assert!(vault.accounts.is_empty());
+
+        let c1 = sample_cred("sub-1", "one@example.com", "rt-1");
+        let (id1, mismatch1) =
+            upsert_account(&mut vault, &c1, Some("主号"), None, None, true).unwrap();
+        assert!(!mismatch1);
+        assert_eq!(vault.accounts.len(), 1);
+        assert_eq!(vault.selected_account_id.as_deref(), Some(id1.as_str()));
+
+        // Re-saving same subject updates token in place without duplicating or wiping display_name.
+        let c1_refreshed = sample_cred("sub-1", "one@example.com", "rt-1-new");
+        let (id1_again, _) =
+            upsert_account(&mut vault, &c1_refreshed, None, None, None, false).unwrap();
+        assert_eq!(id1, id1_again);
+        assert_eq!(vault.accounts.len(), 1);
+        assert_eq!(vault.accounts[0].display_name, "主号");
+
+        // Second distinct account.
+        let c2 = sample_cred("sub-2", "two@example.com", "rt-2");
+        let (id2, _) = upsert_account(&mut vault, &c2, None, None, None, false).unwrap();
+        assert_ne!(id1, id2);
+        assert_eq!(vault.accounts.len(), 2);
+        assert_eq!(vault.accounts[1].display_name, "two@example.com");
+
+        save(tmp.path(), &vault).unwrap();
+        let reloaded = load(tmp.path()).unwrap();
+        assert_eq!(reloaded.accounts.len(), 2);
+        let decrypted = decrypt_credentials(&reloaded.accounts[0]).unwrap();
+        assert_eq!(
+            decrypted.refresh_token.as_deref().map(String::as_str),
+            Some("rt-1-new")
+        );
+
+        let mut edited = reloaded;
+        rename_account(&mut edited, &id2, "工作号").unwrap();
+        assert_eq!(edited.accounts[1].display_name, "工作号");
+        delete_account(&mut edited, &id1).unwrap();
+        assert_eq!(edited.accounts.len(), 1);
+        assert_eq!(edited.selected_account_id, None);
+    }
+}

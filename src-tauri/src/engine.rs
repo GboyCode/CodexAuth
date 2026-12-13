@@ -16,6 +16,8 @@ pub enum Event {
     ChildEnded(u64),
     Stop,
     Update(Result<V>, bool, Option<Answer>),
+    #[cfg(windows)]
+    Gravity(Box<crate::antigravity::GravityEvent>),
 }
 #[derive(Clone)]
 pub struct Engine(pub Sender, Arc<AtomicU64>);
@@ -93,6 +95,12 @@ pub struct Core {
     pub recovery: Recovery,
     #[cfg(target_os = "macos")]
     pub client: Option<String>,
+    #[cfg(windows)]
+    pub gravity_flow: crate::antigravity::AuthFlow,
+    #[cfg(windows)]
+    pub gravity_cli: Option<crate::antigravity::cli::CliInfo>,
+    #[cfg(windows)]
+    pub gravity_usage_busy: bool,
     pub client_version: V,
     pub cache: Option<(String, i64, V)>,
     pub update_pending: bool,
@@ -124,6 +132,12 @@ impl Core {
             pending: None,
             #[cfg(target_os = "macos")]
             client: None,
+            #[cfg(windows)]
+            gravity_flow: crate::antigravity::AuthFlow::default(),
+            #[cfg(windows)]
+            gravity_cli: None,
+            #[cfg(windows)]
+            gravity_usage_busy: false,
         }
     }
     pub fn tr<'a>(&self, zh: &'a str, en: &'a str) -> &'a str {
@@ -200,8 +214,24 @@ impl Core {
                 if self.login.busy() {
                     self.end_login("cancelled", "已取消登录。")
                 }
+                #[cfg(windows)]
+                if self.gravity_flow.busy() {
+                    self.gravity_flow.cancel("cancelled", "已取消登录。");
+                }
                 return Ok(V::Null);
             }
+            #[cfg(windows)]
+            "gravity:auth-state"
+            | "gravity:auth-save-current"
+            | "gravity:auth-login-start"
+            | "gravity:auth-login-submit"
+            | "gravity:auth-login-cancel"
+            | "gravity:auth-login-open"
+            | "gravity:auth-switch"
+            | "gravity:auth-rename"
+            | "gravity:auth-delete"
+            | "gravity:auth-usage"
+            | "gravity:restart" => return self.gravity_auth(op, &a),
             #[cfg(windows)]
             "gravity:threads" | "gravity:preview" => return self.shared_workspace(op, &a),
             #[cfg(windows)]
@@ -394,6 +424,8 @@ fn run(
                 answer(reply, core.present_update(result, auto))
             }
             Ok(Event::Deliver(msg)) => core.stream(msg),
+            #[cfg(windows)]
+            Ok(Event::Gravity(ev)) => core.on_gravity_event(*ev),
             Ok(Event::ChildEnded(id)) => {
                 core.workers.reap(id);
                 if core.login.id == id && core.login.busy() {

@@ -82,21 +82,79 @@
       <section id="gravityPage" class="page" data-windows-only>
         <section class="current-account-bar">
           <div class="current-account-identity">
-            <p class="label" data-i18n="默认窗口">默认窗口</p>
-            <h2 id="gravityPrimary">Antigravity</h2>
+            <p class="label" data-i18n="当前 Antigravity 登录">当前 Antigravity 登录</p>
+            <h2 id="gravityCurrentIdentity">Antigravity</h2>
+            <p id="gravityCurrentMeta" class="gravity-hero-meta"></p>
           </div>
-          <button class="ghost-btn" id="gravityPrimaryOpen" data-i18n="打开主账号">打开主账号</button>
-        </section>
-        <section class="account-toolbar">
-          <h2><span id="gravityTitle" data-i18n="独立账号">独立账号</span> <span class="count-label" id="gravityCount">0</span></h2>
-          <div class="toolbar-actions">
-            <button id="gravityHandoff" class="ghost-btn" aria-haspopup="dialog" data-i18n="交接对话">交接对话</button>
-            <button id="gravityAdd" class="primary-btn" aria-haspopup="dialog" data-i18n="添加账号">添加账号</button>
-            <button id="gravityArchiveView" class="ghost-btn" hidden data-i18n="已归档">已归档</button>
+          <div class="gravity-hero-actions">
+            <button id="gravityUsageBtn" class="status-link" type="button" hidden data-i18n="刷新额度">刷新额度</button>
+            <button id="gravityPrimaryOpen" class="status-link" type="button" data-i18n="打开 Antigravity">打开 Antigravity</button>
           </div>
         </section>
-        <p class="action-hint" id="gravityHint" role="status"></p>
-        <div class="account-list scrolling-cards" id="gravityList" role="region" aria-labelledby="gravityTitle" tabindex="0"></div>
+
+        <section id="gravityCliBanner" class="gravity-cli-banner" hidden>
+          <div class="gravity-cli-copy">
+            <strong id="gravityCliTitle" data-i18n="未检测到官方 Antigravity CLI (agy)">未检测到官方 Antigravity CLI (agy)</strong>
+            <p id="gravityCliDesc" class="small-copy" data-i18n="粘贴授权码绑定多账号与读取剩余额度均依赖官方 agy CLI。安装完成后点击右侧刷新即可启用。">粘贴授权码绑定多账号与读取剩余额度均依赖官方 agy CLI。安装完成后点击右侧刷新即可启用。</p>
+          </div>
+          <div class="gravity-cli-actions">
+            <button id="gravityCliInstallBtn" class="primary-btn" type="button" data-i18n="前往官方下载安装 ↗">前往官方下载安装 ↗</button>
+            <button id="gravityCliRefreshBtn" class="ghost-btn" type="button" data-i18n="刷新安装状态">刷新安装状态</button>
+          </div>
+        </section>
+
+        <div class="gravity-mode-bar">
+          <div class="scope-tabs gravity-mode-tabs" role="tablist" aria-label="Antigravity 模式" data-i18n-aria-label="Antigravity 模式">
+            <button id="gravityModeShared" class="scope-tab active" type="button" role="tab" aria-selected="true" data-i18n="共享切换">共享切换</button>
+            <button id="gravityModeSpaces" class="scope-tab" type="button" role="tab" aria-selected="false" data-i18n="独立多开">独立多开</button>
+          </div>
+        </div>
+
+        <section id="gravitySharedPane" class="gravity-pane">
+          <section class="account-toolbar">
+            <h2><span data-i18n="已保存账号">已保存账号</span> <span class="count-label" id="gravitySharedCount">0</span></h2>
+            <div class="toolbar-actions">
+              <button id="gravitySaveCurrentBtn" class="ghost-btn" type="button" hidden data-i18n="保存当前登录">保存当前登录</button>
+              <button id="gravityAuthAddBtn" class="primary-btn" type="button" aria-haspopup="dialog" data-i18n="添加账号">添加账号</button>
+            </div>
+          </section>
+
+          <section id="gravityLoginPanel" class="gravity-login-panel" aria-live="polite" hidden>
+            <div class="gravity-login-head">
+              <span id="gravityLoginStatus"></span>
+              <button id="gravityLoginCancelBtn" class="ghost-btn" type="button" data-i18n="取消登录">取消登录</button>
+            </div>
+            <form id="gravityLoginForm" class="gravity-login-form" hidden>
+              <input id="gravityLoginCodeInput" class="name-input" type="text" autocomplete="off" spellcheck="false" maxlength="16384" placeholder="粘贴 Google 登录后的授权码或回调链接" data-i18n-placeholder="粘贴 Google 登录后的授权码或回调链接" aria-label="粘贴 Google 登录后的授权码或回调链接" data-i18n-aria-label="粘贴 Google 登录后的授权码或回调链接" />
+              <button id="gravityLoginSubmitBtn" class="primary-btn" type="submit" disabled data-i18n="确认提交">确认提交</button>
+            </form>
+            <div id="gravityLoginHelper" class="gravity-login-helper" hidden>
+              <span data-i18n="浏览器未自动打开？">浏览器未自动打开？</span>
+              <button id="gravityLoginOpenBtn" class="text-link-btn" type="button" data-i18n="打开登录页">打开登录页</button>
+              <button id="gravityLoginCopyUrlBtn" class="text-link-btn" type="button" data-i18n="复制登录链接">复制登录链接</button>
+            </div>
+          </section>
+
+          <p class="action-hint" id="gravitySharedHint" role="status"></p>
+          <div class="account-list scrolling-cards" id="gravitySharedList" role="region" aria-label="Antigravity 已保存账号" data-i18n-aria-label="Antigravity 已保存账号" tabindex="0"></div>
+          <div id="gravitySharedEmpty" class="empty-state" hidden>
+            <p data-i18n="还没有保存 Antigravity 账号。添加后可一键切换账号、自动重启并查看剩余额度。">还没有保存 Antigravity 账号。添加后可一键切换账号、自动重启并查看剩余额度。</p>
+            <button id="gravityEmptyAddBtn" class="primary-btn" type="button" data-i18n="添加账号">添加账号</button>
+          </div>
+        </section>
+
+        <section id="gravitySpacesPane" class="gravity-pane" hidden>
+          <section class="account-toolbar">
+            <h2><span id="gravityTitle" data-i18n="独立账号">独立账号</span> <span class="count-label" id="gravityCount">0</span></h2>
+            <div class="toolbar-actions">
+              <button id="gravityHandoff" class="ghost-btn" aria-haspopup="dialog" data-i18n="交接对话">交接对话</button>
+              <button id="gravityAdd" class="primary-btn" aria-haspopup="dialog" data-i18n="添加独立窗口">添加独立窗口</button>
+              <button id="gravityArchiveView" class="ghost-btn" hidden data-i18n="已归档">已归档</button>
+            </div>
+          </section>
+          <p class="action-hint" id="gravityHint" role="status"></p>
+          <div class="account-list scrolling-cards" id="gravityList" role="region" aria-labelledby="gravityTitle" tabindex="0"></div>
+        </section>
       </section>
       <section id="usagePage" class="page">
         <section class="dashboard-panel">
@@ -166,6 +224,54 @@
       <button id="reauthAccountBtn" type="button" data-i18n="重新登录">重新登录</button>
       <button id="deleteAccountBtn" class="menu-danger" type="button" data-i18n="删除账号">删除账号</button>
     </div>
+    <div id="gravityAuthMenu" class="action-menu" popover aria-label="账号操作" data-i18n-aria-label="账号操作">
+      <button id="gravityAuthMenuUsage" type="button" data-i18n="刷新额度">刷新额度</button>
+      <button id="gravityAuthMenuRename" type="button" data-i18n="重命名">重命名</button>
+      <button id="gravityAuthMenuReauth" type="button" data-i18n="重新登录">重新登录</button>
+      <button id="gravityAuthMenuDelete" class="menu-danger" type="button" data-i18n="删除账号">删除账号</button>
+    </div>
+    <dialog id="gravityAuthAddDialog" class="confirm-dialog" aria-labelledby="gravityAuthAddTitle">
+      <div class="dialog-content">
+        <div class="dialog-heading">
+          <h2 id="gravityAuthAddTitle" data-i18n="添加 Antigravity 账号">添加 Antigravity 账号</h2>
+          <button type="button" class="dialog-close" data-close-dialog="gravityAuthAddDialog" aria-label="关闭" data-i18n-aria-label="关闭">×</button>
+        </div>
+        <label for="gravityAuthLabelInput" data-i18n="备注（选填）">备注（选填）</label>
+        <input id="gravityAuthLabelInput" class="name-input dialog-input" maxlength="48" autocomplete="off" placeholder="例如：工作账号" data-i18n-placeholder="例如：工作账号" />
+        <p class="small-copy" data-i18n="通过官方 agy CLI 打开 Google 授权页；登录后将授权码粘贴回来即可加密保存，不覆盖当前已登录的 Antigravity 账号。">通过官方 agy CLI 打开 Google 授权页；登录后将授权码粘贴回来即可加密保存，不覆盖当前已登录的 Antigravity 账号。</p>
+        <p id="gravityAuthAddCliNote" class="small-copy gravity-warn-copy" hidden data-i18n="当前未检测到官方 agy CLI，暂无法启动粘贴授权码登录；可先保存本机已有登录或前往安装 CLI。">当前未检测到官方 agy CLI，暂无法启动粘贴授权码登录；可先保存本机已有登录或前往安装 CLI。</p>
+        <div class="dialog-actions">
+          <button id="gravityDialogSaveCurrentBtn" type="button" class="ghost-btn" data-i18n="保存当前登录">保存当前登录</button>
+          <button id="gravityDialogStartLoginBtn" type="button" class="primary-btn" data-i18n="登录新账号">登录新账号</button>
+        </div>
+      </div>
+    </dialog>
+    <dialog id="gravityAuthRenameDialog" class="confirm-dialog rename-dialog" aria-labelledby="gravityAuthRenameTitle">
+      <form id="gravityAuthRenameForm" method="dialog" class="dialog-content">
+        <div class="dialog-heading">
+          <h2 id="gravityAuthRenameTitle" data-i18n="重命名账号">重命名账号</h2>
+          <button type="button" class="dialog-close" data-close-dialog="gravityAuthRenameDialog" aria-label="关闭" data-i18n-aria-label="关闭">×</button>
+        </div>
+        <input id="gravityAuthRenameInput" class="name-input dialog-input" required maxlength="48" autocomplete="off" />
+        <div class="dialog-actions">
+          <button type="button" data-close-dialog="gravityAuthRenameDialog" class="ghost-btn" data-i18n="取消">取消</button>
+          <button id="gravityAuthRenameOk" type="submit" class="primary-btn" data-i18n="保存">保存</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="gravityAuthDeleteDialog" class="confirm-dialog" aria-labelledby="gravityAuthDeleteTitle">
+      <div class="dialog-content">
+        <div class="dialog-heading">
+          <h2 id="gravityAuthDeleteTitle" data-i18n="删除账号">删除账号</h2>
+          <button type="button" class="dialog-close" data-close-dialog="gravityAuthDeleteDialog" aria-label="关闭" data-i18n-aria-label="关闭">×</button>
+        </div>
+        <p id="gravityAuthDeleteBody"></p>
+        <div class="dialog-actions">
+          <button type="button" data-close-dialog="gravityAuthDeleteDialog" class="ghost-btn" data-i18n="取消">取消</button>
+          <button id="gravityAuthDeleteOk" type="button" class="danger-btn" data-i18n="删除">删除</button>
+        </div>
+      </div>
+    </dialog>
     <div id="gravityMenu" class="action-menu" popover>
       <button id="gravityMenuHandoff" type="button" data-i18n="交接对话">交接对话</button>
       <button id="gravityRename" type="button" data-i18n="重命名">重命名</button>

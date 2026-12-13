@@ -2,14 +2,17 @@ import { api, createAccountList, node, setText, t } from "../shared/ui.mjs";
 import { state } from "./context.mjs";
 import { showToast, withAction } from "./feedback.mjs";
 import { createGravityHandoff } from "./gravity-handoff.mjs";
+import { createGravityShared } from "./gravity-shared.mjs";
 
 const el = suffix => document.getElementById("gravity" + suffix);
 let archived = false;
+let mode = "shared";
 let selected;
 let editing;
 let revision = 0;
 let snapshot;
 let handoff;
+let shared;
 
 function card(id) {
   const element = node("article", "account-card");
@@ -53,14 +56,13 @@ function card(id) {
 }
 
 const updateCards = createAccountList(el("List"), card);
-function paint() {
+
+function paintSpaces() {
   if (!snapshot) return;
-  const [primary, ...accounts] = snapshot.accounts;
+  const [, ...accounts] = snapshot.accounts;
   const hasArchive = accounts.some(a => a.archived);
   if (!hasArchive) archived = false;
   const filtered = accounts.filter(a => Boolean(a.archived) === archived);
-  setText(el("Primary"), primary.email || t("主账号"));
-  el("PrimaryOpen").disabled = !snapshot.installed;
   el("Handoff").disabled = !snapshot.accounts.some(a => !a.archived);
   el("Add").disabled = !snapshot.installed;
   el("ArchiveView").hidden = !hasArchive;
@@ -70,18 +72,32 @@ function paint() {
   setText(el("Hint"), !snapshot.installed ? t("未找到 Antigravity 桌面版。")
     : archived ? t("归档保留登录文件和聊天记录，恢复后即可再次打开。")
     : filtered.length ? t("每个账号使用独立窗口。切换时，其他窗口会继续运行。")
-    : t("添加第二个 Google 账号，保留主账号的登录和对话。"));
+    : t("添加独立隔离窗口，可同时运行多个互不干扰的 Antigravity 实例。"));
   updateCards(filtered);
 }
 
-export async function refreshGravity() {
+function setMode(nextMode) {
+  mode = nextMode === "spaces" ? "spaces" : "shared";
+  const isShared = mode === "shared";
+  el("ModeShared").classList.toggle("active", isShared);
+  el("ModeShared").setAttribute("aria-selected", String(isShared));
+  el("ModeSpaces").classList.toggle("active", !isShared);
+  el("ModeSpaces").setAttribute("aria-selected", String(!isShared));
+  el("SharedPane").hidden = !isShared;
+  el("SpacesPane").hidden = isShared;
+}
+
+export async function refreshGravity(forceCli = false) {
   if (state.activePage !== "gravity" || document.hidden) return;
   const current = ++revision;
   try {
-    const next = await api.gravityList();
+    const [spacesNext] = await Promise.all([
+      api.gravityList(),
+      shared?.refresh(forceCli) ?? Promise.resolve(null),
+    ]);
     if (current !== revision) return;
-    snapshot = next;
-    paint();
+    snapshot = spacesNext;
+    paintSpaces();
   } catch (err) {
     showToast(err.message);
   }
@@ -90,14 +106,14 @@ export async function refreshGravity() {
 async function launch(id, button) {
   await withAction(button, t("打开中"), async () => {
     await api.gravityOpen(id);
-    setTimeout(refreshGravity, 1400);
+    setTimeout(() => refreshGravity(false), 1400);
   });
-  paint();
+  paintSpaces();
 }
 
 function edit(account) {
   editing = account;
-  setText(el("DialogTitle"), account ? t("重命名账号") : t("添加 Antigravity 账号"));
+  setText(el("DialogTitle"), account ? t("重命名账号") : t("添加独立窗口"));
   setText(el("Ok"), account ? t("保存") : t("登录新账号"));
   el("Notice").hidden = Boolean(account);
   el("Name").value = account?.name || "";
@@ -107,15 +123,36 @@ function edit(account) {
 
 export function wireGravity() {
   if (api.platform !== "win32") return;
+  shared = createGravityShared({
+    onStateUpdated: () => {
+      if (snapshot) paintSpaces();
+    },
+  });
+  shared.wire();
   handoff = createGravityHandoff({
     getSnapshot: () => snapshot,
-    onOpened: () => setTimeout(refreshGravity, 1400),
+    onOpened: () => setTimeout(() => refreshGravity(false), 1400),
   });
   handoff.wire();
-  el("PrimaryOpen").onclick = () => launch("primary", el("PrimaryOpen"));
+
+  el("ModeShared").onclick = () => setMode("shared");
+  el("ModeSpaces").onclick = () => setMode("spaces");
+
+  el("PrimaryOpen").onclick = () => {
+    const auth = shared.getSnapshot();
+    if (auth?.desktop?.running && api.gravityRestart) {
+      return withAction(el("PrimaryOpen"), t("重启中"), async () => {
+        await api.gravityRestart();
+        setTimeout(() => refreshGravity(false), 1400);
+        showToast(t("已重启 Antigravity"));
+      });
+    }
+    return launch("primary", el("PrimaryOpen"));
+  };
+
   el("Handoff").onclick = () => handoff.open("primary");
   el("Add").onclick = () => edit(null);
-  el("ArchiveView").onclick = () => { archived = !archived; paint(); };
+  el("ArchiveView").onclick = () => { archived = !archived; paintSpaces(); };
   el("MenuHandoff").onclick = () => {
     el("Menu").hidePopover();
     handoff.open(selected);
@@ -148,11 +185,12 @@ export function wireGravity() {
       await refreshGravity();
       if (!account) {
         await api.gravityOpen(id);
-        setTimeout(refreshGravity, 1400);
+        setTimeout(() => refreshGravity(false), 1400);
       }
     });
   };
-  window.addEventListener("focus", refreshGravity);
-  document.addEventListener("visibilitychange", refreshGravity);
-  document.addEventListener("languagechange", refreshGravity);
+  setMode("shared");
+  window.addEventListener("focus", () => refreshGravity(false));
+  document.addEventListener("visibilitychange", () => refreshGravity(false));
+  document.addEventListener("languagechange", () => refreshGravity(false));
 }

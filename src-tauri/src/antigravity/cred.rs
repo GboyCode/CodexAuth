@@ -1,0 +1,459 @@
+//! Windows Credential Manager (`gemini:antigravity`) and file-store adapter
+//! for Google Antigravity logins, modeled after Orca's native credential backend.
+use crate::{data::limited, Result};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use chrono::DateTime;
+use serde_json::Value as V;
+use sha2::{Digest, Sha256};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    ptr::null_mut,
+    time::Duration,
+};
+use windows_sys::Win32::{
+    Foundation::{GetLastError, ERROR_NOT_FOUND},
+    Security::Credentials::{
+        CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
+    },
+};
+use zeroize::Zeroizing;
+
+pub const NATIVE_TARGET: &str = "gemini:antigravity";
+const NATIVE_USERNAME: &str = "antigravity";
+const MAX_CRED_BYTES: usize = 2560;
+const MAX_FILE_BYTES: usize = 64 * 1024;
+const MAX_EMAIL_LEN: usize = 320;
+const USERINFO_URL: &str = "https://openidconnect.googleapis.com/v1/userinfo";
+pub const CREDENTIAL_CONFLICT: &str = "本机 Antigravity 登录在切换期间发生变化，请刷新后重试。";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GoogleIdentity {
+    pub subject: String,
+    pub email: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct NativeCredential {
+    pub contents: Zeroizing<String>,
+    pub auth_method: String,
+    pub identity: Option<GoogleIdentity>,
+    pub display_email: Option<String>,
+    pub access_token: Zeroizing<String>,
+    pub refresh_token: Option<Zeroizing<String>>,
+    pub expires_at: Option<i64>,
+    pub tier: Option<String>,
+    pub digest: String,
+}
+
+impl NativeCredential {
+    pub fn best_email(&self) -> Option<&str> {
+        self.identity
+            .as_ref()
+            .and_then(|id| id.email.as_deref())
+            .or(self.display_email.as_deref())
+    }
+
+    pub fn subject(&self) -> Option<&str> {
+        self.identity.as_ref().map(|id| id.subject.as_str())
+    }
+}
+
+fn wide(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+pub fn is_display_email(email: &str) -> bool {
+    if email.is_empty()
+        || email.len() > MAX_EMAIL_LEN
+        || email.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    !local.is_empty() && !domain.is_empty() && !domain.contains('@')
+}
+
+fn read_expiry(value: &V) -> Option<i64> {
+    let raw = value.as_str()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let parsed = DateTime::parse_from_rfc3339(raw).ok()?;
+    let ms = parsed.timestamp_millis();
+    (ms > 0).then_some(ms)
+}
+
+pub fn read_google_identity_claims(claims: &V) -> Option<GoogleIdentity> {
+    let obj = claims.as_object()?;
+    let sub = obj.get("sub")?.as_str()?.trim();
+    if sub.is_empty() {
+        return None;
+    }
+    let email = (obj.get("email_verified").and_then(V::as_bool) == Some(true))
+        .then(|| obj.get("email").and_then(V::as_str).map(str::trim))
+        .flatten()
+        .filter(|e| is_display_email(e))
+        .map(str::to_owned);
+    Some(GoogleIdentity {
+        subject: sub.to_owned(),
+        email,
+    })
+}
+
+fn decode_id_token_identity(id_token: &str) -> Option<GoogleIdentity> {
+    let mut parts = id_token.split('.');
+    let _header = parts.next()?;
+    let payload = parts.next()?;
+    let _sig = parts.next()?;
+    if parts.next().is_some()
+        || payload.is_empty()
+        || !payload
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return None;
+    }
+    let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
+    let claims: V = serde_json::from_slice(&bytes).ok()?;
+    let iss = claims.get("iss").and_then(V::as_str)?;
+    if !matches!(iss, "accounts.google.com" | "https://accounts.google.com") {
+        return None;
+    }
+    read_google_identity_claims(&claims)
+}
+
+fn str_field<'a>(obj: &'a serde_json::Map<String, V>, key: &str) -> Option<&'a str> {
+    obj.get(key)
+        .or_else(|| {
+            obj.iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map(|(_, v)| v)
+        })
+        .and_then(V::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn value_field<'a>(obj: &'a serde_json::Map<String, V>, key: &str) -> Option<&'a V> {
+    obj.get(key).or_else(|| {
+        obj.iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v)
+    })
+}
+
+fn digest_token(refresh: Option<&str>, access: &str) -> String {
+    let mut hasher = Sha256::new();
+    if let Some(rt) = refresh {
+        hasher.update(b"rt:");
+        hasher.update(rt.as_bytes());
+    } else {
+        hasher.update(b"at:");
+        hasher.update(access.as_bytes());
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+pub fn parse_native_credential(contents: &str) -> Result<NativeCredential> {
+    if contents.len() > MAX_FILE_BYTES {
+        return Err("Antigravity 登录凭证体积超出限制。".into());
+    }
+    let root: V = serde_json::from_str(contents).map_err(|_| "无法解析 Antigravity 登录凭证。")?;
+    let obj = root.as_object().ok_or("无法解析 Antigravity 登录凭证。")?;
+
+    let legacy = value_field(obj, "token").is_none() && value_field(obj, "auth_method").is_none();
+    let token_obj = if legacy {
+        obj
+    } else {
+        value_field(obj, "token")
+            .and_then(V::as_object)
+            .ok_or("无法解析 Antigravity 登录凭证。")?
+    };
+
+    let access = str_field(token_obj, "access_token")
+        .ok_or("Antigravity 登录凭证缺少访问令牌。")?
+        .to_owned();
+    let refresh = str_field(token_obj, "refresh_token").map(|s| Zeroizing::new(s.to_owned()));
+    let auth_method = str_field(obj, "auth_method").unwrap_or_default().to_owned();
+    let id_token = str_field(obj, "id_token").or_else(|| str_field(token_obj, "id_token"));
+    let identity = id_token.and_then(decode_id_token_identity);
+    let display_email = str_field(obj, "id_token_email")
+        .or_else(|| str_field(token_obj, "id_token_email"))
+        .filter(|e| is_display_email(e))
+        .map(str::to_owned);
+    let tier = str_field(obj, "tier_display_name")
+        .or_else(|| str_field(obj, "user_tier"))
+        .map(str::to_owned);
+    let expires_at = value_field(token_obj, "expiry").and_then(read_expiry);
+    let digest = digest_token(refresh.as_deref().map(String::as_str), &access);
+
+    Ok(NativeCredential {
+        contents: Zeroizing::new(contents.to_owned()),
+        auth_method,
+        identity,
+        display_email,
+        access_token: Zeroizing::new(access),
+        refresh_token: refresh,
+        expires_at,
+        tier,
+        digest,
+    })
+}
+
+pub fn fetch_google_identity(access_token: &str) -> Result<GoogleIdentity> {
+    let client = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .https_only(true)
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|_| "无法连接 Google 账号校验服务。")?;
+    let res = client
+        .get(USERINFO_URL)
+        .header("Authorization", format!("Bearer {access_token}"))
+        .send()
+        .map_err(|_| "无法连接 Google 账号校验服务，请检查网络。")?;
+    let status = res.status().as_u16();
+    if status == 401 {
+        return Err("Google 拒绝了当前 Antigravity 凭证，请重新登录。".into());
+    }
+    if !(200..300).contains(&status) {
+        return Err("Google 未能确认当前登录账号，未保存。".into());
+    }
+    let bytes = limited(res, 16 * 1024)?;
+    let claims: V =
+        serde_json::from_slice(&bytes).map_err(|_| "Google 返回的账号信息格式异常。")?;
+    read_google_identity_claims(&claims)
+        .ok_or_else(|| "Google 未能确认当前登录账号，未保存。".into())
+}
+
+pub fn forces_file_store() -> bool {
+    env::var("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+        .ok()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .is_some_and(|v| !v.is_empty() && v != "0" && v != "false")
+}
+
+fn file_token_path(home: &Path) -> PathBuf {
+    home.join(".gemini")
+        .join("antigravity-cli")
+        .join("antigravity-oauth-token")
+}
+
+fn read_windows_cred(target: &str) -> Result<Option<(Zeroizing<Vec<u8>>, u32)>> {
+    let wide_target = wide(target);
+    let mut ptr: *mut CREDENTIALW = null_mut();
+    unsafe {
+        let ok = CredReadW(wide_target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut ptr);
+        if ok == 0 {
+            let err = GetLastError();
+            if err == ERROR_NOT_FOUND {
+                return Ok(None);
+            }
+            return Err("无法读取 Windows 凭据管理器中的 Antigravity 登录。".into());
+        }
+        if ptr.is_null() {
+            return Err("无法读取 Windows 凭据管理器中的 Antigravity 登录。".into());
+        }
+        let cred = &*ptr;
+        let len = cred.CredentialBlobSize as usize;
+        let persist = cred.Persist;
+        if len > MAX_CRED_BYTES || (len > 0 && cred.CredentialBlob.is_null()) {
+            CredFree(ptr.cast());
+            return Err("Windows 凭据管理器中的 Antigravity 登录格式异常。".into());
+        }
+        let slice = if len == 0 {
+            &[]
+        } else {
+            std::slice::from_raw_parts(cred.CredentialBlob, len)
+        };
+        let bytes = Zeroizing::new(slice.to_vec());
+        CredFree(ptr.cast());
+        Ok(Some((bytes, persist)))
+    }
+}
+
+fn write_windows_cred(target: &str, bytes: &[u8], persist: u32) -> Result<()> {
+    if bytes.len() > MAX_CRED_BYTES {
+        return Err("Antigravity 凭证体积超出 Windows 凭据管理器限制。".into());
+    }
+    let mut wide_target = wide(target);
+    let mut wide_user = wide(NATIVE_USERNAME);
+    let mut cred: CREDENTIALW = unsafe { std::mem::zeroed() };
+    cred.Type = CRED_TYPE_GENERIC;
+    cred.TargetName = wide_target.as_mut_ptr();
+    cred.CredentialBlobSize = bytes.len() as u32;
+    cred.CredentialBlob = bytes.as_ptr().cast_mut();
+    cred.Persist = if persist == 0 {
+        CRED_PERSIST_LOCAL_MACHINE
+    } else {
+        persist
+    };
+    cred.UserName = wide_user.as_mut_ptr();
+    unsafe {
+        if CredWriteW(&cred, 0) == 0 {
+            return Err("无法写入 Windows 凭据管理器中的 Antigravity 登录。".into());
+        }
+    }
+    Ok(())
+}
+
+fn read_file_cred(path: &Path) -> Result<Option<Zeroizing<String>>> {
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.len() as usize > MAX_FILE_BYTES {
+        return Err("Antigravity 本地凭据文件异常。".into());
+    }
+    let raw = fs::read_to_string(path)?;
+    Ok(Some(Zeroizing::new(raw)))
+}
+
+fn write_file_cred(path: &Path, contents: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    crate::store::atomic(path, contents)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeBackendKind {
+    WindowsCredentialManager,
+    FileStore,
+}
+
+pub fn read_native_raw(home: &Path) -> Result<Option<(Zeroizing<String>, NativeBackendKind)>> {
+    let file_path = file_token_path(home);
+    if forces_file_store() {
+        return Ok(read_file_cred(&file_path)?.map(|raw| (raw, NativeBackendKind::FileStore)));
+    }
+    if let Some((bytes, _)) = read_windows_cred(NATIVE_TARGET)? {
+        let text = String::from_utf8(bytes.to_vec())
+            .map_err(|_| "Windows 凭据管理器中的 Antigravity 登录无法解码。")?;
+        return Ok(Some((
+            Zeroizing::new(text),
+            NativeBackendKind::WindowsCredentialManager,
+        )));
+    }
+    Ok(read_file_cred(&file_path)?.map(|raw| (raw, NativeBackendKind::FileStore)))
+}
+
+pub fn read_native_credential(home: &Path) -> Result<Option<NativeCredential>> {
+    let Some((raw, _)) = read_native_raw(home)? else {
+        return Ok(None);
+    };
+    Ok(Some(parse_native_credential(&raw)?))
+}
+
+pub fn compare_and_write_native(
+    home: &Path,
+    contents: &str,
+    expected: Option<&str>,
+) -> Result<NativeBackendKind> {
+    parse_native_credential(contents)?;
+    let file_path = file_token_path(home);
+    let current = read_native_raw(home)?;
+    let current_text = current.as_ref().map(|(raw, _)| raw.as_str());
+    if current_text != expected {
+        return Err(CREDENTIAL_CONFLICT.into());
+    }
+    let kind = if forces_file_store() {
+        NativeBackendKind::FileStore
+    } else if let Some((_, existing_kind)) = current {
+        existing_kind
+    } else {
+        NativeBackendKind::WindowsCredentialManager
+    };
+
+    match kind {
+        NativeBackendKind::FileStore => {
+            write_file_cred(&file_path, contents)?;
+            let verified = read_file_cred(&file_path)?;
+            if verified.as_deref().map(String::as_str) != Some(contents) {
+                return Err("Antigravity 凭据写入校验失败。".into());
+            }
+        }
+        NativeBackendKind::WindowsCredentialManager => {
+            let persist = read_windows_cred(NATIVE_TARGET)?
+                .map(|(_, p)| p)
+                .unwrap_or(CRED_PERSIST_LOCAL_MACHINE);
+            write_windows_cred(NATIVE_TARGET, contents.as_bytes(), persist)?;
+            let verified = read_windows_cred(NATIVE_TARGET)?;
+            if verified.as_ref().map(|(b, _)| b.as_slice()) != Some(contents.as_bytes()) {
+                return Err("Antigravity 凭据写入校验失败。".into());
+            }
+        }
+    }
+    Ok(kind)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake_jwt(payload_json: &str) -> String {
+        let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256"}"#);
+        let payload = URL_SAFE_NO_PAD.encode(payload_json);
+        format!("{header}.{payload}.sig")
+    }
+
+    #[test]
+    fn parses_modern_and_legacy_credentials() {
+        let jwt = fake_jwt(
+            r#"{"iss":"https://accounts.google.com","sub":"10998877","email":"alice@example.com","email_verified":true}"#,
+        );
+        let modern = serde_json::json!({
+            "auth_method": "oauth-personal",
+            "id_token": jwt,
+            "id_token_email": "fallback@example.com",
+            "tier_display_name": "Google AI Pro",
+            "token": {
+                "access_token": "ya29.test-access",
+                "refresh_token": "1//test-refresh",
+                "expiry": "2026-12-20T00:00:00Z"
+            }
+        })
+        .to_string();
+
+        let parsed = parse_native_credential(&modern).unwrap();
+        assert_eq!(parsed.auth_method, "oauth-personal");
+        assert_eq!(parsed.subject(), Some("10998877"));
+        assert_eq!(parsed.best_email(), Some("alice@example.com"));
+        assert_eq!(parsed.tier.as_deref(), Some("Google AI Pro"));
+        assert!(parsed.expires_at.is_some());
+
+        let legacy = serde_json::json!({
+            "access_token": "ya29.legacy",
+            "id_token_email": "bob@example.com",
+            "expiry": "0001-01-01T00:00:00Z"
+        })
+        .to_string();
+        let parsed_legacy = parse_native_credential(&legacy).unwrap();
+        assert_eq!(parsed_legacy.subject(), None);
+        assert_eq!(parsed_legacy.best_email(), Some("bob@example.com"));
+        assert_eq!(parsed_legacy.expires_at, None);
+    }
+
+    #[test]
+    fn rejects_invalid_credentials_and_untrusted_issuers() {
+        assert!(parse_native_credential("{}").is_err());
+        assert!(parse_native_credential("not-json").is_err());
+        let bad_jwt = fake_jwt(
+            r#"{"iss":"https://evil.example","sub":"1","email":"x@example.com","email_verified":true}"#,
+        );
+        let raw = serde_json::json!({
+            "id_token": bad_jwt,
+            "token": { "access_token": "ya29.ok" }
+        })
+        .to_string();
+        let parsed = parse_native_credential(&raw).unwrap();
+        assert_eq!(parsed.identity, None);
+        assert!(!is_display_email("bad email@example.com"));
+        assert!(!is_display_email("no-at-sign"));
+        assert!(is_display_email("valid@example.com"));
+    }
+}
