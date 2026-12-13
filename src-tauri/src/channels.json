@@ -4,6 +4,8 @@
   "openAppLink": "app:open-link",
   "getState": "state:get",
   "gravityList": "gravity:list",
+  "gravityThreads": "gravity:threads",
+  "gravityPreview": "gravity:preview",
   "gravityOpen": "gravity:open",
   "gravityCreate": "gravity:create",
   "gravityRename": "gravity:rename",

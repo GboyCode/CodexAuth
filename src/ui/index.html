@@ -90,6 +90,7 @@
         <section class="account-toolbar">
           <h2><span id="gravityTitle" data-i18n="独立账号">独立账号</span> <span class="count-label" id="gravityCount">0</span></h2>
           <div class="toolbar-actions">
+            <button id="gravityHandoff" class="ghost-btn" aria-haspopup="dialog" data-i18n="交接对话">交接对话</button>
             <button id="gravityAdd" class="primary-btn" aria-haspopup="dialog" data-i18n="添加账号">添加账号</button>
             <button id="gravityArchiveView" class="ghost-btn" hidden data-i18n="已归档">已归档</button>
           </div>
@@ -166,9 +167,55 @@
       <button id="deleteAccountBtn" class="menu-danger" type="button" data-i18n="删除账号">删除账号</button>
     </div>
     <div id="gravityMenu" class="action-menu" popover>
+      <button id="gravityMenuHandoff" type="button" data-i18n="交接对话">交接对话</button>
       <button id="gravityRename" type="button" data-i18n="重命名">重命名</button>
       <button id="gravityArchive" type="button" data-i18n="归档">归档</button>
     </div>
+    <dialog id="gravityHandoffDialog" class="confirm-dialog handoff-dialog" aria-labelledby="gravityHandoffTitle">
+      <div class="dialog-heading">
+        <h2 id="gravityHandoffTitle" data-i18n="跨账号交接对话">跨账号交接对话</h2>
+        <button type="button" class="dialog-close" data-close-dialog="gravityHandoffDialog" aria-label="关闭" data-i18n-aria-label="关闭">×</button>
+      </div>
+      <div class="dialog-content handoff-content">
+        <p class="small-copy handoff-intro" data-i18n="只读读取原账号的本地对话文本，不会复制登录凭据、修改聊天库或自动发送消息。">只读读取原账号的本地对话文本，不会复制登录凭据、修改聊天库或自动发送消息。</p>
+        <div class="handoff-controls">
+          <label class="handoff-field">
+            <span data-i18n="来源账号">来源账号</span>
+            <select id="gravityHandoffSource" class="handoff-select"></select>
+          </label>
+          <label class="handoff-field handoff-search-field">
+            <span data-i18n="筛选对话">筛选对话</span>
+            <input id="gravityHandoffFilter" class="name-input handoff-filter" type="search" autocomplete="off" placeholder="按标题或项目路径筛选" data-i18n-placeholder="按标题或项目路径筛选" />
+          </label>
+          <button id="gravityHandoffRefresh" type="button" class="ghost-btn handoff-refresh" data-i18n="刷新">刷新</button>
+        </div>
+        <div class="handoff-threads-wrap">
+          <p id="gravityThreadStatus" class="small-copy handoff-status" role="status"></p>
+          <div id="gravityThreadList" class="handoff-thread-list" role="region" aria-label="本地对话列表" data-i18n-aria-label="本地对话列表" tabindex="0"></div>
+        </div>
+        <div class="handoff-preview-wrap">
+          <p id="gravityPreviewEmpty" class="small-copy handoff-empty" role="status" data-i18n="选择一条已空闲的对话，预览可带入新账号的纯文本上下文。">选择一条已空闲的对话，预览可带入新账号的纯文本上下文。</p>
+          <section id="gravityPreviewPanel" class="handoff-preview-panel" hidden>
+            <div class="handoff-preview-head">
+              <strong id="gravityPreviewTitle"></strong>
+              <span id="gravityPreviewMeta" class="small-copy"></span>
+            </div>
+            <div id="gravityPreviewNotices" class="handoff-notices" hidden></div>
+            <textarea id="gravityHandoffText" class="handoff-textarea" rows="7" aria-label="交接上下文" data-i18n-aria-label="交接上下文"></textarea>
+            <div class="handoff-footer">
+              <label class="handoff-target-field">
+                <span data-i18n="目标账号">目标账号</span>
+                <select id="gravityHandoffTarget" class="handoff-select"></select>
+              </label>
+              <div class="handoff-footer-actions">
+                <button id="gravityCopyHandoff" type="button" class="ghost-btn" data-i18n="复制上下文">复制上下文</button>
+                <button id="gravityCopyAndOpen" type="button" class="primary-btn" data-i18n="复制并打开目标账号">复制并打开目标账号</button>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </dialog>
     <dialog id="gravityDialog" class="confirm-dialog" aria-labelledby="gravityDialogTitle">
       <form id="gravityForm" method="dialog" class="dialog-content">
         <div class="dialog-heading">

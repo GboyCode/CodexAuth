@@ -25,6 +25,25 @@ function installFixture(appVersion, platform = "win32") {
     quota, usage, calls: [], allTotalTokens: 9999,
     gravity: [{ id: "primary", name: "主账号", email: "personal@example.com" },
       { id: "space-1", name: "工作账号", email: "studio@example.com", running: true }],
+    gravityThreads: {
+      primary: [
+        { id: "11111111-1111-4111-8111-111111111111", title: "CapyAI 重构", folders: ["F:\\Work\\CapyAI"], updated: "2026-12-13T12:00:00Z", idle: true, steps: 6 },
+        { id: "22222222-2222-4222-8222-222222222222", title: "正在运行的构建任务", folders: ["F:\\Work\\Build"], updated: "2026-12-13T12:05:00Z", idle: false, steps: 3 },
+      ],
+      "space-1": [],
+      "space-2": [],
+    },
+    gravityPreviews: {
+      "primary:11111111-1111-4111-8111-111111111111": {
+        thread: { id: "11111111-1111-4111-8111-111111111111", title: "CapyAI 重构", folders: ["F:\\Work\\CapyAI"], updated: "2026-12-13T12:00:00Z", idle: true, steps: 6 },
+        messages: [
+          { role: "user", text: "请继续完成设置页重构" },
+          { role: "assistant", text: "已完成布局拆解，下一步接入保存校验。" },
+        ],
+        truncated: true,
+        masked: true,
+      },
+    },
   };
   const copy = (value) => structuredClone(value);
   fixture.timers = new Set();
@@ -39,6 +58,16 @@ function installFixture(appVersion, platform = "win32") {
   window.codexAuth = {
     platform,
     gravityList: async () => ({ installed: true, accounts: copy(fixture.gravity) }),
+    gravityThreads: async id => {
+      fixture.calls.push(["gravity-threads", id]);
+      return copy(fixture.gravityThreads[id] || []);
+    },
+    gravityPreview: async (id, threadId) => {
+      fixture.calls.push(["gravity-preview", id, threadId]);
+      const data = fixture.gravityPreviews[`${id}:${threadId}`];
+      if (!data) throw new Error("未找到原对话。");
+      return copy(data);
+    },
     gravityCreate: async (_, name) => {
       fixture.gravity.push({ id: "space-2", name, archived: false });
       return "space-2";
@@ -525,6 +554,22 @@ async function run() {
     assert.equal(await page.textContent('[data-gravity-id="space-2"] .account-action.primary'), "打开");
     await evaluate("document.activeElement.blur()");
     await capture("antigravity");
+    await click("#gravityHandoff");
+    await page.waitForSelector('#gravityHandoffDialog[open]');
+    assert.equal(await page.locator("#gravityThreadList .handoff-thread").count(), 2);
+    assert.equal(await evaluate("document.querySelector('#gravityHandoffTarget').value"), "space-1");
+    await click('[data-thread-id="22222222-2222-4222-8222-222222222222"]');
+    assert.equal(await evaluate("document.querySelector('#gravityPreviewPanel').hidden"), true, "busy threads cannot be handed off");
+    await click('[data-thread-id="11111111-1111-4111-8111-111111111111"]');
+    await page.waitForSelector("#gravityPreviewPanel:not([hidden])");
+    assert.equal(await page.locator("#gravityPreviewNotices .handoff-notice-pill").count(), 2);
+    assert.ok(await evaluate("document.querySelector('#gravityThreadList').getBoundingClientRect().height > 40"), "handoff thread list stays visible alongside preview");
+    assert.match(await evaluate("document.querySelector('#gravityHandoffText').value"), /CapyAI 重构[\s\S]*已完成布局拆解/);
+    assert.equal(await evaluate("document.documentElement.scrollWidth > window.innerWidth"), false, "handoff dialog has no horizontal overflow");
+    await capture("antigravity-handoff");
+    await click("#gravityCopyAndOpen");
+    assert.equal(await evaluate("document.querySelector('#gravityHandoffDialog').open"), false);
+    assert.deepEqual(await evaluate("panelFixture.calls.at(-1)"), ["gravity-open", "space-1"]);
     await click("#accountsTab");
     assert.equal(await page.locator("#accountList .account-card").count(), 4);
     await page.goto("https://ui.test/widget.html");

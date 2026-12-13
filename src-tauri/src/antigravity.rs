@@ -1,6 +1,8 @@
 //! Windows profile launcher adapted from CoGravity by Keith Li
 //! (https://keithli.com). See src/ui/CoGravity-LICENSE.txt.
-//! Only app_storage's last account label is used. Never read or export OAuth files.
+//! The shared view reads local conversation metadata and approved text only.
+//! Neither view reads or exports OAuth files.
+mod workspace;
 use crate::{auth::text, engine::Core, store, Result};
 use cogravity_core as co;
 use serde::{Deserialize, Serialize};

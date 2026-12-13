@@ -252,6 +252,7 @@ fn permitted(label: &str, op: &str) -> bool {
         return false;
     }
     match op {
+        "gravity:threads" | "gravity:preview" => cfg!(windows) && label == "main",
         "gravity:list" | "gravity:open" => cfg!(windows),
         "gravity:create" | "gravity:rename" | "gravity:archive" | "gravity:restore" => {
             cfg!(windows) && label == "main"
@@ -306,6 +307,8 @@ fn valid(op: &str, a: &V) -> bool {
         return false;
     }
     match op {
+        "gravity:threads" => a[0].is_string() && a[1].is_null(),
+        "gravity:preview" => a[0].is_string() && a[1].is_string(),
         "gravity:list" => a[0].is_null() || a[0].is_boolean(),
         "gravity:create" => a[0].is_null() && a[1].is_string(),
         "gravity:rename" => a[0].is_string() && a[1].is_string(),
@@ -690,6 +693,8 @@ mod tests {
                 assert!(!permitted(label, op));
             }
         }
+        assert!(!permitted("widget", "gravity:preview"));
+        assert!(!permitted("widget", "gravity:threads"));
         assert!(!permitted("widget", "gravity:create"));
         assert!(!permitted("widget", "gravity:archive"));
         assert!(!permitted("countdown", "gravity:open"));

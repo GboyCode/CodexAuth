@@ -203,6 +203,8 @@ impl Core {
                 return Ok(V::Null);
             }
             #[cfg(windows)]
+            "gravity:threads" | "gravity:preview" => return self.shared_workspace(op, &a),
+            #[cfg(windows)]
             "gravity:list" | "gravity:open" | "gravity:create" | "gravity:rename"
             | "gravity:archive" | "gravity:restore" => return self.gravity(op, &a),
             "state:get" => return Ok(self.state(a[0] == true)),

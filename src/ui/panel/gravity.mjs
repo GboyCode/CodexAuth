@@ -1,6 +1,7 @@
 import { api, createAccountList, node, setText, t } from "../shared/ui.mjs";
 import { state } from "./context.mjs";
 import { showToast, withAction } from "./feedback.mjs";
+import { createGravityHandoff } from "./gravity-handoff.mjs";
 
 const el = suffix => document.getElementById("gravity" + suffix);
 let archived = false;
@@ -8,6 +9,7 @@ let selected;
 let editing;
 let revision = 0;
 let snapshot;
+let handoff;
 
 function card(id) {
   const element = node("article", "account-card");
@@ -59,6 +61,7 @@ function paint() {
   const filtered = accounts.filter(a => Boolean(a.archived) === archived);
   setText(el("Primary"), primary.email || t("主账号"));
   el("PrimaryOpen").disabled = !snapshot.installed;
+  el("Handoff").disabled = !snapshot.accounts.some(a => !a.archived);
   el("Add").disabled = !snapshot.installed;
   el("ArchiveView").hidden = !hasArchive;
   setText(el("ArchiveView"), archived ? t("返回账号") : t("已归档"));
@@ -104,9 +107,19 @@ function edit(account) {
 
 export function wireGravity() {
   if (api.platform !== "win32") return;
+  handoff = createGravityHandoff({
+    getSnapshot: () => snapshot,
+    onOpened: () => setTimeout(refreshGravity, 1400),
+  });
+  handoff.wire();
   el("PrimaryOpen").onclick = () => launch("primary", el("PrimaryOpen"));
+  el("Handoff").onclick = () => handoff.open("primary");
   el("Add").onclick = () => edit(null);
   el("ArchiveView").onclick = () => { archived = !archived; paint(); };
+  el("MenuHandoff").onclick = () => {
+    el("Menu").hidePopover();
+    handoff.open(selected);
+  };
   el("Rename").onclick = () => {
     el("Menu").hidePopover();
     edit(snapshot.accounts.find(a => a.id === selected));
