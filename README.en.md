@@ -6,7 +6,7 @@ This branch installs independently of CodexAuth Switch on Windows. Choose the in
 
 English README | [中文说明](README.md)
 
-**Windows 0.2.11** Select Codex or Antigravity at the top. Accounts and Quota follow the selected provider. Antigravity uses the shared login from 0.2.9. Its quota view separates Gemini and Claude / GPT. Only the current account can be queried. The overview shows saved snapshots. This build reads and writes local Google credentials. Review the [service terms](https://antigravity.google/terms/) before use.
+**Windows 0.2.12** Select Codex or Antigravity at the top. Accounts and Quota follow the selected provider. Antigravity uses the shared login from 0.2.9. Its quota view separates Gemini and Claude / GPT. Only the current account can be queried. The overview shows saved snapshots. This build reads and writes local Google credentials. Review the [service terms](https://antigravity.google/terms/) before use.
 
 Independent windows and cross-window handoff have been removed. Existing profiles under `%LOCALAPPDATA%\Coding Auth\Antigravity` remain on disk. [CoGravity](https://github.com/keithligh/CoGravity) is still used for process detection ([license](src/ui/CoGravity-LICENSE.txt)).
 

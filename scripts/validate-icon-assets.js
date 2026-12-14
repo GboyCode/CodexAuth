@@ -28,21 +28,19 @@ function validateIco(filename) {
       assert.ok(Math.max(...channels) - Math.min(...channels) <= 12,
         `${path.basename(filename)} ${size}px: colored pixels in monochrome icon`);
     }
-    if (size < 64) continue;
-    // The white horizontal face stroke belongs near the center, not at the
-    // bottom. The cropped v0.1.36 CI icons put it around 82% of the image height.
-    const rows = [];
-    for (let y = Math.floor(size * 0.4); y < size * 0.85; y++) {
-      let white = 0;
-      for (let x = Math.floor(size * 0.43); x < size * 0.57; x++) {
-        const pixel = 40 + ((size - 1 - y) * size + x) * 4;
-        if ([0, 1, 2, 3].every(channel => dib[pixel + channel] >= 235)) white++;
+    // At every size the C must open to the right and the inner a must keep
+    // its counter. Compare the white silhouette to its vertical reflection.
+    const white = (x, y) => dib[40 + ((size - 1 - y) * size + x) * 4 + 1] > 150;
+    const sample = x => white(Math.floor(size * x), size / 2);
+    assert.deepEqual([.20, .405, .51, .615, .69, .80].map(sample),
+      [true, true, false, true, false, false], `${size}px: lost Ca outline`);
+    let asymmetric = 0;
+    for (let y = 0; y < size / 2; y++) {
+      for (let x = 0; x < size; x++) {
+        if (white(x, y) !== white(x, size - 1 - y)) asymmetric++;
       }
-      if (white >= size * 0.1) rows.push(y);
     }
-    assert.ok(rows.length, `${path.basename(filename)} ${size}px: missing face stroke`);
-    const center = rows.reduce((sum, y) => sum + y, 0) / rows.length / size;
-    assert.ok(center >= 0.5 && center <= 0.65, `${path.basename(filename)} ${size}px: distorted icon (face height ${center.toFixed(3)})`);
+    assert.ok(asymmetric <= size * size * 0.004, `${size}px: tilted Ca mark`);
   }
   assert.deepEqual(dimensions.sort((left, right) => left - right), [16, 24, 32, 48, 64, 128, 256]);
 }
@@ -58,5 +56,5 @@ function validateAssets(directory) {
 module.exports = { validateIco, validateAssets };
 if (require.main === module) {
   validateAssets(path.resolve(__dirname, "../src/ui/assets"));
-  console.log("Icon assets passed: 1024px PNG, all 7 ICO sizes, monochrome palette, complete frames and undistorted face placement.");
+  console.log("Icon assets passed: 1024px PNG, all 7 ICO sizes, monochrome palette, complete frames and level Ca silhouette.");
 }
