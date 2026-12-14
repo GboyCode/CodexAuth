@@ -35,8 +35,10 @@
     </div>
     <main class="shell">
       <section class="topbar">
-        <div>
-          <h1>Coding Auth</h1>
+        <h1>Coding Auth</h1>
+        <div class="provider-tabs" role="group" data-windows-only aria-label="平台" data-i18n-aria-label="平台">
+          <button type="button" id="codexTab" class="provider-button" aria-pressed="true">Codex</button>
+          <button type="button" id="gravityTab" class="provider-button" aria-pressed="false">Antigravity</button>
         </div>
         <div class="top-actions">
           <div class="page-tabs" role="tablist" aria-label="页面" data-i18n-aria-label="页面">
@@ -46,7 +48,6 @@
             <button id="usageTab" class="page-tab" type="button" role="tab" aria-selected="false" data-i18n="额度">
               额度
             </button>
-            <button id="gravityTab" data-windows-only class="page-tab" type="button" role="tab" aria-selected="false">Antigravity</button>
           </div>
           <button id="refreshBtn" class="icon-btn" title="刷新" data-i18n-title="刷新" aria-label="刷新" data-i18n-aria-label="刷新">↻</button>
           <button data-windows-only id="widgetBtn" class="ghost-btn" data-i18n="浮窗">浮窗</button>

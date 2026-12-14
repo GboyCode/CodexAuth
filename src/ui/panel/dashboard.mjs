@@ -55,31 +55,40 @@ export function syncDashboardPoll() {
   poll(api.platform !== "darwin" && !document.hidden && state.activePage === "usage");
 }
 
-function setActivePage(page) {
-  const isUsage = page === "usage";
-  state.activePage = page;
-  for (const key of ["accounts", "usage", "gravity"]) {
-    const tab = document.getElementById(key + "Tab");
-    tab.classList.toggle("active", page === key);
-    tab.setAttribute("aria-selected", String(page === key));
-    document.getElementById(key + "Page").classList.toggle("active", page === key);
-  }
+export function wireDashboard(refreshGravity) {
+  const codex = document.getElementById("codexTab");
+  const gravity = document.getElementById("gravityTab");
+  let useGravity = false;
+  let usage = false;
 
-  syncDashboardPoll();
-  if (isUsage) {
-    loadDashboard(true).catch((error) => showToast(error.message));
-    if (state.snapshot?.settings?.autoRefreshQuota === true) {
-      api.refreshStaleQuotas?.().catch(() => {});
+  function select(nextGravity, nextUsage) {
+    useGravity = nextGravity;
+    usage = nextUsage && !(useGravity && api.workspaceOnly);
+    state.activePage = useGravity ? (usage ? "gravityUsage" : "gravity") : (usage ? "usage" : "accounts");
+    codex.setAttribute("aria-pressed", String(!useGravity));
+    gravity.setAttribute("aria-pressed", String(useGravity));
+    els.usageTab.hidden = useGravity && api.workspaceOnly;
+    for (const [tab, active] of [[els.accountsTab, !usage], [els.usageTab, usage]]) {
+      tab.classList.toggle("active", active);
+      tab.setAttribute("aria-selected", String(active));
+    }
+    for (const page of document.querySelectorAll(".shell > .page")) {
+      page.classList.toggle("active", page.id === state.activePage + "Page");
+    }
+    syncDashboardPoll();
+    if (useGravity) {
+      refreshGravity();
+    } else if (usage) {
+      loadDashboard(true).catch(error => showToast(error.message));
+      if (state.snapshot?.settings?.autoRefreshQuota === true) {
+        api.refreshStaleQuotas?.().catch(() => {});
+      }
     }
   }
-}
 
-export function wireDashboard(refreshGravity) {
-  document.getElementById("gravityTab").addEventListener("click", () => {
-    setActivePage("gravity");
-    refreshGravity();
-  });
-  els.accountsTab.addEventListener("click", () => setActivePage("accounts"));
-  els.usageTab.addEventListener("click", () => setActivePage("usage"));
-  els.statsRefreshBtn.addEventListener("click", () => loadDashboard(false).catch((error) => showToast(error.message)));
+  codex.onclick = () => select(false, usage);
+  gravity.onclick = () => select(true, usage);
+  els.accountsTab.onclick = () => select(useGravity, false);
+  els.usageTab.onclick = () => select(useGravity, true);
+  els.statsRefreshBtn.addEventListener("click", () => loadDashboard(false).catch(error => showToast(error.message)));
 }

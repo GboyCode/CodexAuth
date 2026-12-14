@@ -1,5 +1,14 @@
 (function (root) {
   const messages = {
+    "平台": "Platform",
+    "模型组": "Model group",
+    "刷新当前账号额度": "Refresh current account quota",
+    "刷新已保存的额度记录": "Reload saved quota snapshots",
+    "其他账号显示上次查询结果": "Other accounts show saved quotas",
+    "暂无已保存账号": "No saved accounts",
+    "请在账号页登录 Antigravity": "Sign in to Antigravity on the Accounts page",
+    "请在账号页检查 agy CLI": "Check the agy CLI on the Accounts page",
+    "仅支持默认窗口。": "Only the default window is supported.",
     "共享工作区": "Shared workspace",
     "上次登录": "Last sign-in",
     "在官方客户端切换账号后，搜索原对话标题即可继续。请先等运行中的任务结束。": "Wait for running tasks to finish. After switching accounts in the official app, search for the original chat title to continue.",

@@ -7,8 +7,9 @@ import { createGravityShared } from "./gravity-shared.mjs";
 let shared;
 
 export async function refreshGravity(forceCli = false) {
-  if (state.activePage !== "gravity" || document.hidden) return;
+  if (!["gravity", "gravityUsage"].includes(state.activePage) || document.hidden) return;
   if (api.workspaceOnly) return refreshWorkspace();
+  if (state.activePage === "gravityUsage") shared?.repaintUsage();
   await shared?.refresh(forceCli);
 }
 

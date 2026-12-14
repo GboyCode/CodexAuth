@@ -1,15 +1,8 @@
 import { api, createAccountList, node, q, setText, t } from "../shared/ui.mjs";
+import { createGravityUsage, groupBuckets, renderGroupDetails } from "./gravity-usage.mjs";
 import { formatDate, showToast, withAction } from "./feedback.mjs";
 
 const el = suffix => document.getElementById("gravity" + suffix);
-
-function pickGroupBuckets(usage, matcher) {
-  const buckets = Array.isArray(usage?.buckets) ? usage.buckets : [];
-  const matched = buckets.filter(bucket => matcher(bucket));
-  const fiveHour = matched.find(b => b.window === "5h" || b.id?.endsWith("-5h"));
-  const weekly = matched.find(b => b.window === "weekly" || b.id?.endsWith("-weekly"));
-  return { fiveHour, weekly, matched };
-}
 
 function formatWindowPair(group) {
   const parts = [];
@@ -45,9 +38,11 @@ function positionPopover(menu, trigger) {
 }
 
 export function createGravityShared() {
+  const quotaView = createGravityUsage(refresh);
   let snapshot = null;
   let revision = 0;
   let selectedId = null;
+  let expandedId = null;
   let lastLoginState = "idle";
   let lastLoginFlowId = 0;
   let lastNotifiedDoneFlow = 0;
@@ -62,11 +57,11 @@ export function createGravityShared() {
     const line = node("div", "account-name-line");
     const name = node("h3", "account-name");
     const activePill = node("span", "active-pill");
-    const tierBadge = node("span", "plan-badge");
+    const checked = node("span");
     const meta = node("div", "account-meta");
     const email = node("span");
-    line.append(name, activePill, tierBadge);
-    meta.append(email);
+    line.append(name, activePill);
+    meta.append(email, checked);
     main.append(line, meta);
 
     const quota = node("div", "account-quota-preview");
@@ -89,8 +84,16 @@ export function createGravityShared() {
       syncMenuState();
       positionPopover(el("AuthMenu"), more);
     };
-    actions.append(switchBtn, more);
-    element.append(main, quota, actions);
+    const toggle = node("button", "account-expand-cue");
+    const details = node("div", "account-quota-details");
+    details.id = "gravity-details-" + id;
+    toggle.setAttribute("aria-controls", details.id);
+    toggle.onclick = () => {
+      expandedId = expandedId === id ? null : id;
+      updateCards(snapshot.accounts);
+    };
+    actions.append(toggle, switchBtn, more);
+    element.append(main, quota, actions, details);
 
     return {
       element,
@@ -100,23 +103,20 @@ export function createGravityShared() {
         name.title = account.displayName || "";
         setText(activePill, t("当前"));
         activePill.hidden = !account.isActive;
-        setText(tierBadge, account.tier || "");
-        tierBadge.hidden = !account.tier;
-
-        const metaParts = [];
-        if (account.email && account.email !== account.displayName) metaParts.push(account.email);
-        if (account.usage?.checkedAt) {
-          metaParts.push(t("最近查询 {0}", formatDate(account.usage.checkedAt)));
-        } else if (!metaParts.length) {
-          metaParts.push(t("已加密保存在本机"));
-        }
-        setText(email, metaParts.join(" · "));
+        setText(email, [account.email !== account.displayName && account.email, account.tier].filter(Boolean).join(" · "));
         email.title = email.textContent;
+        email.hidden = !email.textContent;
+        setText(checked, account.usage?.checkedAt ? t("最近查询 {0}", formatDate(account.usage.checkedAt)) : t("暂无数据"));
+        const expanded = expandedId === id;
+        element.classList.toggle("expanded", expanded);
+        setText(toggle, expanded ? t("收起") : t("详情"));
+        toggle.setAttribute("aria-expanded", String(expanded));
+        toggle.setAttribute("aria-label", t("{0}：{1}详情", name.textContent, expanded ? t("收起") : t("查看")));
+        details.hidden = !expanded;
+        if (expanded) renderGroupDetails(details, account.usage);
 
-        const gemini = pickGroupBuckets(account.usage, b =>
-          String(b.id || "").startsWith("gemini") || String(b.group || "").toLowerCase().includes("gemini"));
-        const thirdParty = pickGroupBuckets(account.usage, b =>
-          String(b.id || "").startsWith("3p") || /claude|gpt/i.test(String(b.group || "")));
+        const gemini = groupBuckets(account.usage, "gemini");
+        const thirdParty = groupBuckets(account.usage, "3p");
         setText(geminiLabel, "Gemini");
         setText(geminiVal, formatWindowPair(gemini));
         geminiCol.title = gemini.matched.length
@@ -259,6 +259,7 @@ export function createGravityShared() {
       : t("点击「添加账号」，在浏览器完成 Google 登录并粘贴授权码即可绑定。");
     setText(el("SharedHint"), hint);
 
+    quotaView.paint(snapshot);
     updateCards(accounts);
     el("SharedEmpty").hidden = accounts.length > 0;
   }
@@ -320,11 +321,7 @@ export function createGravityShared() {
     el("CliInstallBtn").onclick = () => api.openAppLink("antigravity-cli").catch(e => showToast(e.message));
     el("CliRefreshBtn").onclick = () => withAction(el("CliRefreshBtn"), t("检测中"), () => refresh(true, true));
 
-    el("UsageBtn").onclick = () => withAction(el("UsageBtn"), t("刷新中"), async () => {
-      await api.gravityAuthUsage();
-      await refresh(false);
-      showToast(t("Antigravity 额度已刷新"));
-    });
+    el("UsageBtn").onclick = () => quotaView.refreshUsage(el("UsageBtn"));
 
     el("SaveCurrentBtn").onclick = () => withAction(el("SaveCurrentBtn"), t("保存中"), async () => {
       snapshot = await api.gravityAuthSaveCurrent(null);
@@ -464,6 +461,7 @@ export function createGravityShared() {
     refresh,
     wire,
     getSnapshot: () => snapshot,
+    repaintUsage: quotaView.repaint,
     paint,
   };
 }

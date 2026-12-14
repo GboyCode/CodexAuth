@@ -138,7 +138,52 @@ h3 {
     box-shadow 150ms var(--ease-out);
 }
 
-#gravityTab { flex: 0 0 auto; }
+.custom-titlebar .topbar {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+  padding: 0;
+  border: none;
+  background: none;
+  box-shadow: none;
+}
+.custom-titlebar .topbar h1 { display: none; }
+.custom-titlebar .top-actions { align-items: center; gap: 8px; }
+.custom-titlebar .top-actions .page-tabs { margin-right: auto; background: #e9e9ed; border-color: #e4e4e7; }
+.custom-titlebar .top-actions .page-tab { min-width: 74px; }
+.custom-titlebar .top-actions :is(.ghost-btn, .icon-btn) { background: var(--surface); border-color: var(--line); }
+.custom-titlebar .top-actions :is(.ghost-btn, .icon-btn):hover { background: var(--soft); }
+.provider-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--line-soft);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.provider-button {
+  height: 36px;
+  border-radius: 10px;
+  font: 600 15px var(--font-display);
+  background: transparent;
+  color: var(--muted);
+  transition: background-color 150ms var(--ease-out), color 150ms var(--ease-out);
+}
+.provider-button:hover { background: var(--soft); color: var(--ink); }
+.provider-button[aria-pressed="true"] { color: white; background: var(--accent-gradient); box-shadow: var(--shadow-button); }
+#gravityUsagePage .section-head-actions { display: flex; align-items: center; gap: 12px; }
+#gravityUsagePage .page-tab { flex: auto; white-space: nowrap; }
+#gravityUsagePage .quota-title strong, #gravityUsagePage .all-account-head .plan-badge {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#gravityUsagePage .all-account-head .plan-badge { max-width: 55%; }
+#gravityUsagePage .all-account-card { grid-row: span 4; }
+#gravityUsagePage .overview-refresh-status { white-space: normal; }
+#gravityUsagePage .quota-card .muted { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.custom-titlebar .dashboard-panel { margin-top: 10px; }
+.custom-titlebar .current-account-bar { margin: 12px 0 16px; }
 #gravityWorkspaceList .account-card { grid-template-columns: minmax(0, 1fr) auto; }
 #gravityWorkspaceList .account-actions { grid-column: 2; grid-row: 1; }
 #gravityPage .account-meta span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1299,22 +1344,9 @@ html.mac-platform [data-windows-only] { display: none !important; }
 }
 .text-link-btn:hover { opacity: 0.78; transform: none; }
 .gravity-warn-copy { color: var(--danger); }
-#gravitySharedList .gravity-shared-card {
-  grid-template-columns: minmax(0, 1fr) 236px 136px;
-}
-#gravitySharedList .account-actions { justify-content: flex-end; }
-html[lang="en"] #gravitySharedList .gravity-shared-card {
-  grid-template-columns: minmax(0, 1fr) 244px 168px;
-}
-#gravitySharedList .plan-badge {
-  flex: 0 0 auto;
-  border-radius: 4px;
-  padding: 2px 6px;
-  color: var(--accent);
-  background: var(--accent-soft);
-  font-size: 11px;
-  font-weight: 500;
-}
+#gravitySharedList .account-quota-preview strong { font-size: 13px; }
+#gravitySharedList .account-quota-preview { gap: 8px; }
+#gravitySharedList .account-quota-grid + .account-quota-summary { margin-top: 12px; }
 @media (max-width: 720px) {
   .gravity-cli-banner { flex-direction: column; align-items: stretch; }
   .gravity-cli-actions { justify-content: flex-end; }

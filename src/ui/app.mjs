@@ -64,7 +64,7 @@ document.querySelectorAll("[data-close-dialog]").forEach((button) => {
   button.addEventListener("click", () => document.getElementById(button.dataset.closeDialog).close());
 });
 els.refreshBtn.addEventListener("click", () => {
-  if (state.activePage === "gravity") return refreshGravity();
+  if (state.activePage === "gravity" || state.activePage === "gravityUsage") return refreshGravity();
   refresh(false).catch(report);
 });
 els.widgetBtn.addEventListener("click", () => api.showWidget().catch(report));

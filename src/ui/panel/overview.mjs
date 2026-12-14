@@ -15,7 +15,7 @@ function renderOverviewPrivacy() {
   });
 }
 
-function toggleOverviewPrivacy() {
+export function toggleOverviewPrivacy() {
   state.overviewEmailsHidden = !state.overviewEmailsHidden;
   try { window.localStorage?.setItem(OVERVIEW_PRIVACY_KEY, String(state.overviewEmailsHidden)); }
   catch { /* Keep the toggle usable if local preferences cannot be saved. */ }
