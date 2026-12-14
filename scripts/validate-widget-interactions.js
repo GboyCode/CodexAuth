@@ -25,7 +25,7 @@ function installFixture() {
   const fixture = window.widgetFixture;
   window.codexAuth = {
     getState: async () => fixture.snapshot,
-    getQuota: async () => ({ quota: {} }),
+    getQuota: async options => { if (options?.online) fixture.onlineReads = (fixture.onlineReads || 0) + 1; return { quota: {} }; },
     getVersion: async () => "test",
     getWidgetTopmost: async () => ({ pinned: false }),
     setWidgetTopmost: async (pinned) => {
@@ -63,6 +63,9 @@ async function run() {
     await page.goto("https://ui.test/widget.html");
     await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
     assert.equal(await evaluate(`document.querySelectorAll('.account-row').length`), 7);
+    assert.equal(await evaluate("widgetFixture.onlineReads || 0"), 0);
+    await page.click("#refreshBtn");
+    await page.waitForFunction(() => widgetFixture.onlineReads === 1);
 
     const logoPoint = await evaluate(`(() => {
       widgetFixture.logoDrags = 0;

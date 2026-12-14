@@ -83,31 +83,51 @@ Var ExistingVersionKind
 !include "process.nsh"
 !include "shell.nsh"
 
+; The product key stores a bare path, while the uninstall entry quotes it.
+Function UnquotePath
+  StrCpy $1 $0 1
+  StrCpy $2 $0 1 -1
+  ${If} $1 == '"'
+  ${AndIf} $2 == '"'
+    StrCpy $0 $0 -1 1
+  ${EndIf}
+FunctionEnd
+
+; Do not trust a stale value left behind by a previous uninstall.
+Function CheckTauriDirectory
+  Call UnquotePath
+  ${If} $0 != ""
+  ${AndIf} ${FileExists} "$0\${MAINBINARYNAME}.exe"
+    StrCpy $INSTDIR "$0"
+  ${EndIf}
+FunctionEnd
+
 Function DetectInstallDir
-  ; An explicit /D always wins. Ignore stale paths left after uninstall.
+  ; NSIS applies an explicit /D= before .onInit. Keep that exact path.
   ${If} $INSTDIR != "${DEFAULT_DIR}"
     Return
   ${EndIf}
-  ReadRegStr $INSTDIR HKCU "${INSTALLKEY}" ""
-  ${If} $INSTDIR != ""
-  ${AndIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
-    Return
+  ReadRegStr $0 HKCU "${INSTALLKEY}" ""
+  Call CheckTauriDirectory
+  ${If} $INSTDIR == "${DEFAULT_DIR}"
+    ReadRegStr $0 HKCU "${UNINSTKEY}" "InstallLocation"
+    Call CheckTauriDirectory
   ${EndIf}
-  ; Unquote before assigning to $INSTDIR. NSIS otherwise strips the drive colon.
-  ReadRegStr $2 HKCU "${UNINSTKEY}" "InstallLocation"
-  StrCpy $0 $2 1
-  StrCpy $1 $2 1 -1
-  ${If} $0 == '"'
-  ${AndIf} $1 == '"'
-    StrCpy $2 $2 -1 1
+  ${If} $INSTDIR == "${DEFAULT_DIR}"
+    ; Only derive a path from the known entry, never execute it.
+    ReadRegStr $0 HKCU "${UNINSTKEY}" "UninstallString"
+    Call UnquotePath
+    ${GetFileName} "$0" $1
+    ${If} $1 == "uninstall.exe"
+      ${GetParent} "$0" $0
+      Call CheckTauriDirectory
+    ${EndIf}
   ${EndIf}
-  StrCpy $INSTDIR $2
-  ${If} $INSTDIR != ""
-  ${AndIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
-    Return
+  ${If} $INSTDIR == "${DEFAULT_DIR}"
+    StrCpy $0 "$LOCALAPPDATA\Programs\${PRODUCTNAME}"
+    Call CheckTauriDirectory
   ${EndIf}
-  StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${PRODUCTNAME}"
-  ${IfNot} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+  ${If} $INSTDIR == "${DEFAULT_DIR}"
     StrCpy $INSTDIR ""
   ${EndIf}
 FunctionEnd

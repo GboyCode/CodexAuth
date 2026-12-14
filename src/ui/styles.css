@@ -810,7 +810,7 @@ code {
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 12a9 9 0 1 1-2.64-6.36'/%3E%3Cpath d='M21 3v6h-6'/%3E%3C/svg%3E") center / contain no-repeat;
   transition: transform 220ms var(--ease-out);
 }
-.quota-refresh:not(:disabled):hover::before { transform: rotate(35deg); }
+.quota-refresh:not(:disabled):not([data-refresh-state="done"]):hover::before { transform: rotate(35deg); }
 .quota-refresh[aria-busy="true"] {
   background: var(--accent-soft);
   border-color: var(--line);
@@ -819,11 +819,6 @@ code {
   cursor: progress;
 }
 .quota-refresh[aria-busy="true"]::before { animation: quota-refresh-spin 0.85s linear infinite; }
-.quota-refresh[data-refresh-state="done"] {
-  background: #f0fdf4;
-  border-color: #bbf7d0;
-  color: #166534;
-}
 .quota-refresh[data-refresh-state="done"]::before {
   -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
   mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");

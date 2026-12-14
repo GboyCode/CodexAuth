@@ -29,10 +29,10 @@ export function renderQuotaPanel(dashboard) {
 
 const readDashboard = createRefreshQueue(async force => {
   try {
-    const dashboard = await api.getQuota({ force });
+    const dashboard = await api.getQuota({ force, online: force && api.platform === "win32" });
     renderQuotaPanel(dashboard);
-    if (force) showToast(t("额度已刷新"));
-    return !dashboard?.quota?.error;
+    if (force) showToast(dashboard?.refreshError || dashboard?.quota?.error || t("额度已刷新"));
+    return !dashboard?.refreshError && !dashboard?.quota?.error;
   } finally {
     if (!isRefreshing()) await renderAllAccountsQuota();
   }
