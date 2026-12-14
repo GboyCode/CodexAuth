@@ -596,6 +596,7 @@ dependencies = [
  "cogravity-core",
  "flate2",
  "fs2",
+ "image",
  "libc",
  "notify",
  "objc2-foundation",

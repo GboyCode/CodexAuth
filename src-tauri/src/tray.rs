@@ -12,7 +12,11 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager,
 };
-const LOGO: &[u8] = include_bytes!("../../src/ui/assets/codex-trayTemplate@2x.png");
+const LOGO: Image<'static> = Image::new(
+    include_bytes!(concat!(env!("OUT_DIR"), "/menu-bar-logo.rgba")),
+    40,
+    40,
+);
 fn quota_icon(quota: &V) -> Result<Image<'static>> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -30,12 +34,12 @@ fn quota_icon(quota: &V) -> Result<Image<'static>> {
     };
     let (s, w) = (tile(&quota["session"]), tile(&quota["weekly"]));
     if s == 101 && w == 101 {
-        return Ok(Image::from_bytes(LOGO)?);
+        return Ok(LOGO);
     }
     let atlas = Image::from_bytes(include_bytes!("../../src/ui/assets/quota-rows@2x.png"))?;
     // The quota atlas has a legacy mark in its first 40 pixels. Read only
     // the text columns and use the same Retina template for every state.
-    let logo = Image::from_bytes(LOGO)?;
+    let logo = LOGO;
     let side = logo.width() as usize;
     let width = atlas.width() as usize;
     if side != 40 || logo.height() != 40 || width < side || atlas.height() < 40 * 102 {
@@ -69,7 +73,7 @@ pub fn update(app: &AppHandle, a: &V) -> Result<()> {
         let icon = if cfg!(windows) {
             app.default_window_icon().ok_or("缺少应用图标")?.clone()
         } else {
-            Image::from_bytes(LOGO)?
+            LOGO
         };
         TrayIconBuilder::with_id("status")
             .icon_templated(icon)
@@ -286,6 +290,14 @@ mod tests {
     fn menu_bar_keeps_the_capybara_with_full_partial_or_missing_quota() {
         let logo = quota_icon(&V::Null).unwrap();
         assert_eq!((logo.width(), logo.height()), (40, 40));
+        let mut visible = false;
+        for (i, pixel) in logo.rgba().as_chunks::<4>().0.iter().enumerate() {
+            if pixel[3] != 0 {
+                visible = true;
+                assert!((4..36).contains(&(i % 40)) && (4..36).contains(&(i / 40)));
+            }
+        }
+        assert!(visible);
         let atlas =
             Image::from_bytes(include_bytes!("../../src/ui/assets/quota-rows@2x.png")).unwrap();
         for (quota, top, bottom) in [
