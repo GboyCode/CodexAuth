@@ -5,16 +5,19 @@ use crate::{auth::ms, Result};
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as V;
+#[cfg(windows)]
+use std::collections::HashMap;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::{
-    collections::HashMap,
     env, fs,
     io::Read,
-    os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
+#[cfg(windows)]
 use windows::{
     core::Owned,
     Win32::{
@@ -31,16 +34,18 @@ use windows::{
         },
     },
 };
+#[cfg(windows)]
 use winreg::{
     enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE},
     RegKey,
 };
 use zeroize::Zeroizing;
 
-pub const INSTALL_DOCS_URL: &str = "https://antigravity.google/docs/getting-started?tab=cli";
+pub const INSTALL_DOCS_URL: &str = "https://antigravity.google/docs/getting-started/?tab=cli";
 const OAUTH_CALLBACK_URL: &str = "https://antigravity.google/oauth-callback";
 const MAX_OAUTH_CHARS: usize = 16_384;
 const MAX_USAGE_BYTES: usize = 512 * 1024;
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const MIN_USAGE_VERSION: (u64, u64, u64) = (1, 1, 11);
 const MIN_SILENT_USAGE_VERSION: (u64, u64, u64) = (1, 5, 22);
@@ -50,6 +55,18 @@ const MAX_TOKEN_FILE_BYTES: usize = 64 * 1024;
 pub struct IsolatedUsageResult {
     pub usage: UsageSnapshot,
     pub updated_raw: Option<Zeroizing<String>>,
+}
+
+pub(super) fn isolated_home(parent: &Path) -> Result<tempfile::TempDir> {
+    fs::create_dir_all(parent)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(PROBE_DIR_PREFIX);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    Ok(builder.tempdir_in(parent)?)
 }
 
 struct TokenFileGuard {
@@ -138,6 +155,7 @@ pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
     Some((major, minor, patch))
 }
 
+#[cfg(windows)]
 fn expand_env_vars(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
@@ -165,6 +183,7 @@ fn expand_env_vars(raw: &str) -> String {
     out
 }
 
+#[cfg(windows)]
 fn registry_path_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let sources = [
@@ -189,6 +208,7 @@ fn registry_path_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+#[cfg(windows)]
 pub fn discover_agy() -> Option<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(local) = env::var_os("LOCALAPPDATA").map(PathBuf::from) {
@@ -217,6 +237,42 @@ pub fn discover_agy() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
+#[cfg(target_os = "macos")]
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path)
+        .ok()
+        .is_some_and(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
+}
+
+#[cfg(target_os = "macos")]
+pub fn discover_agy() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(home) = env::home_dir().filter(|p| p.is_absolute()) {
+        candidates.push(home.join(".local/bin/agy"));
+        candidates.push(home.join(".agy/bin/agy"));
+        candidates.push(home.join("Applications/Antigravity.app/Contents/Resources/bin/agy"));
+        candidates.push(home.join("Applications/Antigravity.app/Contents/Resources/app/bin/agy"));
+    }
+    candidates.push(PathBuf::from("/opt/homebrew/bin/agy"));
+    candidates.push(PathBuf::from("/usr/local/bin/agy"));
+    candidates.push(PathBuf::from(
+        "/Applications/Antigravity.app/Contents/Resources/bin/agy",
+    ));
+    candidates.push(PathBuf::from(
+        "/Applications/Antigravity.app/Contents/Resources/app/bin/agy",
+    ));
+    if let Some(path_var) = env::var_os("PATH") {
+        for dir in env::split_paths(&path_var) {
+            if dir.is_absolute() {
+                candidates.push(dir.join("agy"));
+            }
+        }
+    }
+    candidates.into_iter().find(|p| is_executable_file(p))
+}
+
+#[cfg(windows)]
 fn process_creation_time(pid: u32) -> Option<u64> {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
@@ -231,6 +287,7 @@ fn process_creation_time(pid: u32) -> Option<u64> {
 }
 
 /// Terminates a spawned CLI process and any descendants (such as `.cmd` wrapper children).
+#[cfg(windows)]
 pub fn kill_process_tree(root_pid: u32) {
     let Some(root_created) = process_creation_time(root_pid) else {
         return;
@@ -290,6 +347,17 @@ pub fn kill_process_tree(root_pid: u32) {
     }
 }
 
+/// Terminates a spawned CLI process group and any descendants on Unix/macOS.
+#[cfg(unix)]
+pub fn kill_process_tree(root_pid: u32) {
+    if root_pid == 0 || root_pid > i32::MAX as u32 {
+        return;
+    }
+    unsafe {
+        let _ = libc::kill(-(root_pid as libc::pid_t), libc::SIGKILL);
+    }
+}
+
 fn run_capture(
     exe: &Path,
     args: &[&str],
@@ -311,10 +379,16 @@ fn run_capture_with_env(
     cmd.args(args)
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
         .env_remove("AGY_ADC_AUTH")
-        .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
@@ -615,7 +689,7 @@ pub fn fetch_usage(cli: &CliInfo) -> Result<UsageSnapshot> {
     Err(classify_usage_error(code, &out, &err, false))
 }
 
-fn isolated_home_env(sandbox: &Path) -> Vec<(&'static str, String)> {
+pub(super) fn isolated_home_env(sandbox: &Path) -> Vec<(&'static str, String)> {
     let home_str = sandbox.to_string_lossy().into_owned();
     let mut vars = vec![
         ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1".to_owned()),
@@ -650,16 +724,25 @@ pub fn fetch_usage_for_credential(
         .map(PathBuf::from)
         .ok_or("未找到 Antigravity CLI 路径。")?;
 
-    fs::create_dir_all(sandbox_parent)?;
-    let sandbox = tempfile::Builder::new()
-        .prefix(PROBE_DIR_PREFIX)
-        .tempdir_in(sandbox_parent)?;
+    let sandbox = isolated_home(sandbox_parent)?;
     let cli_dir = sandbox.path().join(".gemini").join("antigravity-cli");
     fs::create_dir_all(&cli_dir)?;
     let token_path = cli_dir.join("antigravity-oauth-token");
     let _guard = TokenFileGuard {
         path: token_path.clone(),
     };
+    #[cfg(unix)]
+    {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&token_path)?;
+        f.write_all(raw_credential.as_bytes())?;
+    }
+    #[cfg(not(unix))]
     fs::write(&token_path, raw_credential)?;
 
     let extra_env = isolated_home_env(sandbox.path());

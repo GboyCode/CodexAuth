@@ -23,6 +23,7 @@
   "selectPortable": "account:select-portable",
   "cancelPortable": "account:cancel-portable",
   "importPortable": "account:import-portable",
+  "importCodexAuth": "account:import-codexauth",
   "switchAccount": "account:switch",
   "checkAccountQuota": "account:check-quota",
   "reorderAccounts": "account:reorder",

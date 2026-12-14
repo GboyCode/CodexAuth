@@ -35,6 +35,27 @@ export function createGravityUsage(refresh) {
   view.statsRefreshBtn.disabled = true;
   view.overviewRefreshBtn.disabled = true;
   view.overviewRefreshStatus.hidden = true;
+  const cliBanner = node("section", "gravity-cli-banner gravity-usage-cli-banner");
+  cliBanner.id = "gravityUsageCliBanner";
+  cliBanner.hidden = true;
+  const cliCopy = node("div", "gravity-cli-copy");
+  const cliTitle = node("strong");
+  cliTitle.id = "gravityUsageCliTitle";
+  const cliDesc = node("p", "small-copy");
+  cliDesc.id = "gravityUsageCliDesc";
+  cliCopy.append(cliTitle, cliDesc);
+  const cliActions = node("div", "gravity-cli-actions");
+  const cliInstallBtn = node("button", "primary-btn");
+  cliInstallBtn.id = "gravityUsageCliInstallBtn";
+  cliInstallBtn.type = "button";
+  const cliRefreshBtn = node("button", "ghost-btn");
+  cliRefreshBtn.id = "gravityUsageCliRefreshBtn";
+  cliRefreshBtn.type = "button";
+  cliActions.append(cliInstallBtn, cliRefreshBtn);
+  cliBanner.append(cliCopy, cliActions);
+  page.querySelector(".quota-grid").before(cliBanner);
+  cliInstallBtn.onclick = () => api.openAppLink("antigravity-cli").catch(e => showToast(e.message));
+  cliRefreshBtn.onclick = () => withAction(cliRefreshBtn, t("检测中"), () => refresh(true, true));
   original.after(page);
 
   let snapshot;
@@ -88,6 +109,20 @@ export function createGravityUsage(refresh) {
     if (!current?.signedIn || active || temporary?.subject !== current.subject) temporary = null;
     const usage = active?.usage || temporary?.usage;
     const cliReady = Boolean(cli?.installed && cli.supportsUsage);
+    const showCliBanner = Boolean(cli && !cliReady);
+    cliBanner.hidden = !showCliBanner;
+    if (showCliBanner) {
+      if (!cli.installed) {
+        setText(cliTitle, t("未检测到官方 Antigravity CLI (agy)"));
+        setText(cliDesc, t("粘贴授权码绑定多账号与读取剩余额度均依赖官方 agy CLI。安装完成后点击右侧刷新即可启用。"));
+        setText(cliInstallBtn, t("前往官方下载安装 ↗"));
+      } else {
+        setText(cliTitle, t("Antigravity CLI 版本过旧"));
+        setText(cliDesc, t("当前 CLI 版本（{0}）暂不支持额度查询，建议升级到 1.1.11 及以上后刷新状态。", cli.version || t("版本未知")));
+        setText(cliInstallBtn, t("查看官方安装文档 ↗"));
+      }
+      if (!cliRefreshBtn.hasAttribute("aria-busy")) setText(cliRefreshBtn, t("刷新安装状态"));
+    }
     const canQuery = cliReady && Boolean(current?.signedIn);
     const busyLogin = ["starting", "waiting", "verifying"].includes(login?.state);
     view.statsRefreshBtn.disabled = refreshing || batchRefreshing || !canQuery || Boolean(usageBusy) || busyLogin;

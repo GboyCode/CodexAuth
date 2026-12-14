@@ -75,6 +75,7 @@ mod platform {
     use security_framework::passwords::{get_generic_password, set_generic_password};
     const SERVICE: &str = "Coding Auth Safe Storage";
     const ACCOUNT: &str = "coding-auth";
+    #[derive(Clone)]
     pub struct Vault(Zeroizing<[u8; 16]>);
     impl Vault {
         pub fn open(existing: bool) -> Result<Self> {
@@ -89,6 +90,27 @@ mod platform {
                     s
                 }
                 _ => return Err(BAD.into()),
+            };
+            Self::from_secret(&secret)
+        }
+        pub fn open_legacy_codexauth() -> Result<Self> {
+            let lookup = get_generic_password("codexauth-switch Safe Storage", "codexauth-switch")
+                .or_else(|e| {
+                    if e.code() == -25300 {
+                        get_generic_password("CodexAuth Switch Safe Storage", "CodexAuth Switch")
+                    } else {
+                        Err(e)
+                    }
+                });
+            let secret = match lookup {
+                Ok(s) => Zeroizing::new(s),
+                Err(e) if e.code() == -25300 => {
+                    return Err("未找到原版 CodexAuth 的钥匙串密钥，无法解密凭证。".into())
+                }
+                Err(e) if matches!(e.code(), -128 | -25293) => {
+                    return Err("已取消 macOS 钥匙串授权，无法读取原版 CodexAuth 凭证。".into())
+                }
+                Err(_) => return Err(BAD.into()),
             };
             Self::from_secret(&secret)
         }
@@ -123,10 +145,14 @@ mod platform {
     use super::*;
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
+    #[derive(Clone)]
     pub struct Vault;
     impl Vault {
         pub fn open(_: bool) -> Result<Self> {
             Ok(Self)
+        }
+        pub fn open_legacy_codexauth() -> Result<Self> {
+            Self::open(true)
         }
         fn dpapi(data: &[u8], encrypt: bool) -> Result<Zeroizing<Vec<u8>>> {
             let input = CRYPT_INTEGER_BLOB {

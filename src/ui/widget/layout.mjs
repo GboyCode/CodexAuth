@@ -14,20 +14,25 @@ function fitMacPanelToContent() {
   if (!isMacPanel || document.body.classList.contains("panel-closing")) return;
   const widget = document.querySelector(".widget");
   const accounts = document.querySelector(".accounts");
+  const providers = document.getElementById("widgetProviders");
+  const cliBanner = document.getElementById("gravityWidgetCliBanner");
+  const list = widgetState.gravity ? els.gravityList : els.accountList;
   const vertical = (element, properties) => {
     const style = getComputedStyle(element);
     return properties.reduce((total, property) => total + (parseFloat(style[property]) || 0), 0);
   };
   const margins = ["marginTop", "marginBottom"];
   const edges = ["paddingTop", "paddingBottom", "borderTopWidth", "borderBottomWidth"];
-  const outer = element => element.offsetHeight + vertical(element, margins);
-  const listStyle = getComputedStyle(els.accountList);
-  const count = Math.max(1, els.accountList.children.length);
-  const rowsHeight = count * parseFloat(listStyle.gridAutoRows) + (count - 1) * (parseFloat(listStyle.rowGap) || 0);
+  const outer = element => element && !element.hidden ? element.offsetHeight + vertical(element, margins) : 0;
+  const listStyle = getComputedStyle(list);
+  const count = Math.max(1, list.children.length);
+  const rowHeight = parseFloat(listStyle.gridAutoRows) || 42;
+  const rowsHeight = count * rowHeight + (count - 1) * (parseFloat(listStyle.rowGap) || 0);
   const height = Math.ceil(vertical(widget, edges)
-    + outer(document.querySelector(".widget-head")) + outer(document.querySelector(".quota-card"))
-    + outer(document.querySelector(".quick-actions")) + vertical(accounts, [...margins, ...edges])
-    + outer(accounts.querySelector(".section-title")) + vertical(els.accountList, [...margins, ...edges]) + rowsHeight);
+    + outer(document.querySelector(".widget-head")) + outer(providers) + outer(cliBanner)
+    + outer(document.querySelector(".quota-card")) + outer(document.querySelector(".quick-actions"))
+    + vertical(accounts, [...margins, ...edges]) + outer(accounts.querySelector(".section-title"))
+    + vertical(list, [...margins, ...edges]) + rowsHeight);
   if (!Number.isFinite(height) || height === lastMacPanelHeight) return;
   lastMacPanelHeight = height;
   api.fitMacPanel?.(height).catch(() => { lastMacPanelHeight = 0; });

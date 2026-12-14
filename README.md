@@ -1,26 +1,36 @@
+<img src="site/assets/codex.svg" width="84" alt="CapySwitch" />
+
 # CapySwitch
 
-这个分支的 Windows 独立版可与 CodexAuth Switch 并存。首次安装需选择程序目录，重装时会自动识别已有的 CapySwitch 安装位置。CapySwitch 是 Coding Auth 的新名称。选择旧版原目录安装即可原位升级，保留原账号和设置。账号库位于 `%APPDATA%\coding-auth`。安装不会升级原版或接管 `.codexauth` 文件。两个工具仍连接同一个 Codex 客户端，在任一工具里切换 Codex 账号会改变该客户端的登录。下方原项目的发布链接和旧版迁移步骤只适用于 CodexAuth Switch。
+[English](README.en.md) · [下载与发行说明](https://github.com/GboyCode/CodexAuth/releases) · [0.3.0 升级指南](docs/releases/0.3.0.md)
 
-![CodexAuth Switch 横版海报](docs/assets/readme-poster.png)
+**CodexAuth 全面升级为 CapySwitch。** 认准新的水豚图标，在 Windows 和 macOS 上管理 Codex 与 Antigravity 账号。主面板和浮窗都能切换平台、选择账号和查看额度。
 
-[English README](README.en.md) | 中文说明
+![CapySwitch 升级引导，使用示例账号](site/assets/panel-settings.png)
 
-**Windows Antigravity 多账号（0.2.17）**　主窗口和浮窗均可在顶部选择 Codex 或 Antigravity，下方「账号」「额度」跟随平台切换。Antigravity 只展示 Gemini 的 5 小时和周额度，只有当前账号可查询实时额度，其他账号显示上次查询结果。保留 0.2.9 的授权码添加、切换、额度查询和主窗口重启功能。此功能会读写 Google 登录凭据，使用前请核对[登录说明](https://antigravity.google/docs/install/)和[服务条款](https://antigravity.google/terms/)。
+## 从 CodexAuth 升级
 
-自 0.2.11 起移除独立多开及其跨窗口对话交接。旧版独立账号保存在 `%LOCALAPPDATA%\Coding Auth\Antigravity`，升级不会删除或合并这些数据。仍使用 [CoGravity](https://github.com/keithligh/CoGravity) 识别客户端进程，避免重启时误关旧窗口（见[许可证](src/ui/CoGravity-LICENSE.txt)）。
+1. 从系统托盘或菜单栏退出 CodexAuth。首次安装请选择独立目录，保留旧程序和账号库。已有 Coding Auth 用户可沿用原安装位置和账号库。
+2. 使用同一台电脑和系统用户启动 CapySwitch，选择一键导入，或稍后从「更多」导入。Mac 用户请按提示允许钥匙串访问。
+3. 核对账号、备注和当前登录。有效凭证无需重复登录。导入会保留已有登录，不会替换正在使用的 Codex 登录。失败项可重试，失效账号需重新登录。跨设备请用密码加密的 Codex 凭证导出和导入。
+4. 在系统启动项里关闭旧版，再按需开启 CapySwitch 登录时启动。请避免同时运行两款工具。
 
-> 此分支的 0.2.7 使用 Tauri 2，账号、额度、登录、切换和任务恢复均由 Rust 处理。系统 WebView 继续加载原有的 `src/ui` 界面。安装版无需 Electron 或 Node.js。升级及回退步骤见 [Tauri 迁移说明](docs/tauri.md)。
+## 新增 Antigravity
 
-CodexAuth Switch 是一个 Windows 与 macOS 本地桌面工具，用来在多个 Codex App 登录账号之间快速切换。
+![Antigravity 账号和额度示例](site/assets/panel-accounts.png)
 
-它适合同时使用多个 OpenAI / Codex App 账号的人：从面板发起官方登录或保存当前登录状态，之后通过这个工具切换当前生效的 Codex 登录。凭证加密保存在本机；Windows 当前账号额度通过 Codex 桌面接口更新，备用账号由主进程直接向 OpenAI 查询额度并按需续期。不会向项目作者或第三方上传凭证或会话历史。
+安装[官方 agy CLI](https://antigravity.google/docs/install/) 后可添加 Google 账号并查询 Gemini 的 5 小时和每周额度。也可以保存本机现有登录。开启自动切换后，Antigravity 会核验备用账号并提供可取消的倒计时。切换成功后请手动继续任务。Codex 的任务恢复只适用于符合条件的中断。
 
-一句话定位：**CodexAuth Switch 是一个本地优先的 Codex App 多账号切换工具，支持 `auth.json` 快照管理、Windows DPAPI / macOS Keychain 加密、额度快照和多账号额度总览。**
+## 安全边界
 
-> 这是非官方项目，与 OpenAI 无官方关联。
+账号库在本机加密保存。切换会改变对应客户端的实际登录，启用重启后可能关闭客户端，请先保存工作。登录和额度查询会连接相应服务商。请使用自己的账号并遵守[服务条款](https://antigravity.google/terms/)。独立开源项目，与 OpenAI 和 Google 无官方关联。
 
-[Windows 与 macOS 已发布版本](https://github.com/GboyCode/CodexAuth/releases) · [发布流程](docs/releases/channels.md) · [问题反馈](https://github.com/GboyCode/CodexAuth/issues)
+## 开发
+
+使用 Node.js、Rust 和 Tauri 2。运行 `npm ci`、`npm run verify`，再安装 Playwright Chromium 并运行 `npm run test:ui`。安装包在对应系统运行 `npm run pack:mac` 或 `npm run pack:win` 构建。详见[发布渠道](docs/releases/channels.md)。进程识别使用 [CoGravity](https://github.com/keithligh/CoGravity) 的相关实现，见[许可证](src/ui/CoGravity-LICENSE.txt)。
+
+<details>
+<summary>历史文档 · CodexAuth Switch 的功能、路径和安装方式仅供旧版参考</summary>
 
 ## 适合谁
 
@@ -488,5 +498,7 @@ Windows 安装包为 `.codexauth` 加密凭证安装独立的 ICO 文件，并�
 - 重置次数只接受结构化本地 Codex 记录；没有记录显示“未知”，旧记录或过期记录明确标注。不联网查询，也不提供兑换重置操作。
 - 自检展示实际运行版本、凭据同步与日志状态；索引损坏时先保留原索引和加密快照，再恢复可解密账号。恢复目录不自动删除。
 - 当前账号统计从最近一次切换起，不能据此推断其他设备用量。首次完整统计可能较慢，后续复用未变化文件的解析结果。
+
+</details>
 
 </details>

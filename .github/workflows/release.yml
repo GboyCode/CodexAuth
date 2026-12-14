@@ -55,7 +55,10 @@ jobs:
         with:
           name: windows-installer
           if-no-files-found: error
-          path: release/CapySwitch-Setup-*.exe
+          path: |
+            release/CapySwitch-Setup-*.exe
+            release/CodexAuthSwitch-Setup-*.exe
+            release/CapySwitch-Setup-*.exe.sha256
 
   build-macos:
     needs: release-config
@@ -90,7 +93,10 @@ jobs:
         with:
           name: macos-installers
           if-no-files-found: error
-          path: release/CapySwitch-*.dmg
+          path: |
+            release/CapySwitch-*.dmg
+            release/CodexAuthSwitch-*.dmg
+            release/CapySwitch-*.dmg.sha256
 
   publish-release:
     name: Publish GitHub Release
@@ -107,6 +113,16 @@ jobs:
           path: release-assets
           pattern: '*-installer*'
 
+      - name: Verify both update channels before publication
+        shell: bash
+        run: |
+          for platform in windows-installer macos-installers; do
+            (cd "release-assets/$platform" && sha256sum --check *.sha256)
+          done
+          for arch in x64 arm64; do
+            test -s "release-assets/macos-installers/CodexAuthSwitch-$GITHUB_REF_NAME-$arch.dmg"
+          done
+          test -s "release-assets/windows-installer/CodexAuthSwitch-Setup-$GITHUB_REF_NAME.exe"
       - name: Publish macOS update
         uses: softprops/action-gh-release@v2
         with:

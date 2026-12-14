@@ -101,7 +101,6 @@ pub fn update(app: &AppHandle, a: &V) -> Result<()> {
                         }
                     }
                     "quit" => quit(app),
-                    #[cfg(windows)]
                     "gravity-restart" => action(app, "gravity:restart", json!([])),
                     "restart" => action(app, "codex:restart", json!([])),
                     "autostart" => {
@@ -110,7 +109,6 @@ pub fn update(app: &AppHandle, a: &V) -> Result<()> {
                         action(app, "settings:update", json!([{"launchAtLogin":!enabled}]))
                     }
                     _ => {
-                        #[cfg(windows)]
                         if let Some(key) = id.strip_prefix("gravity-switch-") {
                             let restart = app.state::<Shell>().settings.lock().unwrap()
                                 ["restartAfterSwitch"]
@@ -118,7 +116,6 @@ pub fn update(app: &AppHandle, a: &V) -> Result<()> {
                             action(app, "gravity:auth-switch", json!([key, restart]));
                             return;
                         }
-                        #[cfg(windows)]
                         if let Some(key) = id.strip_prefix("gravity-") {
                             action(app, "gravity:open", json!([key]));
                             return;
@@ -219,7 +216,6 @@ pub fn update(app: &AppHandle, a: &V) -> Result<()> {
         )?)?;
     }
     menu.append(&sub)?;
-    #[cfg(windows)]
     if let Some(rows) = a[4].as_array().filter(|v| !v.is_empty()) {
         let gravity = Submenu::new(app, "Antigravity", true)?;
         for row in rows {

@@ -182,6 +182,11 @@ fn entries() -> Result<HashMap<u32, (u32, String)>> {
     }
     Ok(entries)
 }
+pub fn legacy_running() -> Result<bool> {
+    Ok(entries()?
+        .values()
+        .any(|(_, name)| name.eq_ignore_ascii_case("CodexAuth Switch.exe")))
+}
 fn snapshot() -> Result<Vec<Process>> {
     let entries = entries()?;
     // Query identity only for potential writers and their ancestors.

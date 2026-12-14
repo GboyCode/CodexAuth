@@ -16,7 +16,6 @@ pub enum Event {
     ChildEnded(u64),
     Stop,
     Update(Result<V>, bool, Option<Answer>),
-    #[cfg(windows)]
     Gravity(Box<crate::antigravity::GravityEvent>),
 }
 #[derive(Clone)]
@@ -48,6 +47,7 @@ impl Engine {
                 | "account:reauth"
                 | "account:import-current"
                 | "account:import-portable"
+                | "account:import-codexauth"
                 | "codex:restart"
                 | "recovery-countdown:cancel"
                 | "settings:update"
@@ -95,13 +95,9 @@ pub struct Core {
     pub recovery: Recovery,
     #[cfg(target_os = "macos")]
     pub client: Option<String>,
-    #[cfg(windows)]
     pub gravity_flow: crate::antigravity::AuthFlow,
-    #[cfg(windows)]
     pub gravity_cli: Option<crate::antigravity::cli::CliInfo>,
-    #[cfg(windows)]
     pub gravity_usage_jobs: u32,
-    #[cfg(windows)]
     pub gravity_auto: crate::antigravity::GravityAuto,
     pub client_version: V,
     pub cache: Option<(String, i64, V)>,
@@ -134,13 +130,9 @@ impl Core {
             pending: None,
             #[cfg(target_os = "macos")]
             client: None,
-            #[cfg(windows)]
             gravity_flow: crate::antigravity::AuthFlow::default(),
-            #[cfg(windows)]
             gravity_cli: None,
-            #[cfg(windows)]
             gravity_usage_jobs: 0,
-            #[cfg(windows)]
             gravity_auto: crate::antigravity::GravityAuto::new(),
         }
     }
@@ -200,8 +192,10 @@ impl Core {
             #[cfg(windows)]
             {
                 let _ = self.worker("watch", json!([2, self.store.home.join("sessions"), true]));
-                self.start_gravity_watchers();
             }
+            // A broken optional provider must not lock users out of Codex.
+            let _ = self.recover_gravity_selection();
+            self.start_gravity_watchers();
         }
         self.menu()?;
         Ok(json!({"settings":self.settings()}))
@@ -220,16 +214,12 @@ impl Core {
                 if self.login.busy() {
                     self.end_login("cancelled", "已取消登录。")
                 }
-                #[cfg(windows)]
-                {
-                    let _ = self.cancel_gravity_countdown(false);
-                    if self.gravity_flow.busy() {
-                        self.gravity_flow.cancel("cancelled", "已取消登录。");
-                    }
+                let _ = self.cancel_gravity_countdown(false);
+                if self.gravity_flow.busy() {
+                    self.gravity_flow.cancel("cancelled", "已取消登录。");
                 }
                 return Ok(V::Null);
             }
-            #[cfg(windows)]
             "gravity:auth-state"
             | "gravity:auth-save-current"
             | "gravity:auth-login-start"
@@ -240,7 +230,6 @@ impl Core {
             | "gravity:auth-rename"
             | "gravity:auth-delete"
             | "gravity:restart" => return self.gravity_auth(op, &a),
-            #[cfg(windows)]
             "gravity:open" => return self.open_gravity_primary(id),
             "state:get" => return Ok(self.state(a[0] == true)),
             "dashboard:all-accounts" => return Ok(self.dashboard()),
@@ -269,6 +258,10 @@ impl Core {
             "account:import-portable" => {
                 self.flush()?;
                 return self.import_files(id, text(&a[1]));
+            }
+            "account:import-codexauth" => {
+                self.flush()?;
+                return self.import_codexauth();
             }
             "account:import-current" => {
                 self.flush()?;
@@ -310,14 +303,12 @@ impl Core {
                 return Ok(V::Null);
             }
             "recovery-countdown:ready" => {
-                #[cfg(windows)]
                 if self.gravity_auto.counting() {
                     return self.ready_gravity_countdown();
                 }
                 return self.ready_countdown();
             }
             "recovery-countdown:cancel" | "countdownClosed" => {
-                #[cfg(windows)]
                 if self.gravity_auto.counting() {
                     return self.cancel_gravity_countdown(true);
                 }
@@ -339,7 +330,6 @@ impl Core {
                 self.schedule.logs = ms() + 1000;
             }
         } else {
-            #[cfg(windows)]
             if id == crate::antigravity::auto::WATCH_ROOT_ID
                 || id == crate::antigravity::auto::WATCH_CONVERSATIONS_ID
             {
@@ -435,12 +425,7 @@ fn run(
             Ok(Event::Call(op, a, reply)) => {
                 if op == "updates:check" && active {
                     core.update(false, reply)
-                } else if cfg!(windows)
-                    && op == "gravity:auth-usage"
-                    && active
-                    && !core.store.profile.verify
-                {
-                    #[cfg(windows)]
+                } else if op == "gravity:auth-usage" && active && !core.store.profile.verify {
                     core.gravity_usage_async(&a, reply);
                 } else {
                     let result = if !active && op != "start" && op != "shutdown" {
@@ -462,7 +447,6 @@ fn run(
                 answer(reply, core.present_update(result, auto))
             }
             Ok(Event::Deliver(msg)) => core.stream(msg),
-            #[cfg(windows)]
             Ok(Event::Gravity(ev)) => core.on_gravity_event(*ev),
             Ok(Event::ChildEnded(id)) => {
                 core.workers.reap(id);

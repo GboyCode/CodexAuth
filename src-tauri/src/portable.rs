@@ -3,15 +3,16 @@ use crate::{
     crypto,
     data::{limited, string},
     engine::Core,
-    store::{atomic, read},
+    store::{atomic, read, EXT},
     Result,
 };
 use serde_json::{json, Value as V};
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
-    path::Path,
+    path::{Path, PathBuf},
 };
+use uuid::Uuid;
 pub struct Selection {
     pub id: String,
     files: Vec<String>,
@@ -33,6 +34,37 @@ fn encode(a: &Auth, name: &str, p: &str) -> Result<String> {
         p,
     )?)?
     .to_string())
+}
+fn inherit_settings(settings: &mut V, old: &V) {
+    // Keep system login registration separate, and never replay old recovery jobs.
+    if matches!(text(&old["language"]), "zh-CN" | "en") {
+        settings["language"] = old["language"].clone();
+    }
+    for k in [
+        "restartAfterSwitch",
+        "autoRefreshQuota",
+        "tokenKeepAlive",
+        "autoSwitchOnLimit",
+        "autoResetOnWeeklyLimit",
+    ] {
+        if old[k].is_boolean() {
+            settings[k] = old[k].clone();
+        }
+    }
+    if settings["autoSwitchOnLimit"] == true {
+        settings["autoSwitchEnabledAt"] = json!(ms());
+    }
+    if old["autoSwitchCountdownSeconds"]
+        .as_u64()
+        .is_some_and(|v| (1..=300).contains(&v))
+    {
+        settings["autoSwitchCountdownSeconds"] = old["autoSwitchCountdownSeconds"].clone();
+    }
+    for k in ["widgetBounds", "recoveryCountdownPosition"] {
+        if old[k].is_object() && ["x", "y"].iter().all(|p| old[k][p].is_number()) {
+            settings[k] = select(&old[k], &["x", "y", "width", "height"]);
+        }
+    }
 }
 impl Core {
     pub fn export(&mut self, p: &str, all: bool) -> Result<V> {
@@ -234,5 +266,451 @@ impl Core {
         Ok(
             json!({"canceled":false,"importedCount":n,"skippedCount":skipped,"alreadyActive":n==0&&skipped>0,"snapshot":self.state(false)}),
         )
+    }
+
+    fn legacy_codexauth_dir(&self) -> PathBuf {
+        self.store.profile.app_data.join("codex-auth-switcher")
+    }
+
+    fn read_legacy_codexauth_index(&self) -> Result<V> {
+        let path = self.legacy_codexauth_dir().join("accounts.json");
+        if !path.symlink_metadata()?.is_file() {
+            return Err("旧版账号索引无效。".into());
+        }
+        let bytes = limited(File::open(path)?, 16 * 1024 * 1024)?;
+        let index: V = serde_json::from_slice(&bytes)?;
+        if index["version"] != 1 || !index["accounts"].is_array() {
+            return Err("旧版账号索引无效。".into());
+        }
+        Ok(index)
+    }
+
+    pub fn legacy_codexauth_info(&self) -> V {
+        let Ok(index) = self.read_legacy_codexauth_index() else {
+            return if self.legacy_codexauth_dir().join("accounts.json").exists() {
+                json!({"available":true,"invalid":true})
+            } else {
+                V::Null
+            };
+        };
+        let rows = index["accounts"].as_array().unwrap();
+        if rows.is_empty() {
+            return V::Null;
+        }
+        let known: HashSet<_> = self
+            .store
+            .rows()
+            .iter()
+            .map(|r| key(&r["identity"]))
+            .collect();
+        let current = self.store.current().ok().map(|a| a.key());
+        let mut seen = HashSet::new();
+        let mut new_count = 0;
+        let mut active = false;
+        for row in rows {
+            let k = key(&row["identity"]);
+            if !k.is_empty() && !seen.insert(k.clone()) {
+                continue;
+            }
+            if current.as_ref() == Some(&k) {
+                active = true;
+            } else if !known.contains(&k) {
+                new_count += 1;
+            }
+        }
+        let report = &self.store.index["codexAuthMigration"];
+        json!({"available":true,"count":rows.len(),"newCount":new_count,"hasCurrent":active,
+            "completed":report["completed"]==true,"failedCount":report["failedCount"],
+            "autoSwitch":index["settings"]["autoSwitchOnLimit"]==true,
+            "launchAtLogin":index["settings"]["launchAtLogin"]==true})
+    }
+
+    pub fn import_codexauth(&mut self) -> Result<V> {
+        self.import_codexauth_with_vault(None)
+    }
+
+    fn import_codexauth_with_vault(&mut self, override_vault: Option<crypto::Vault>) -> Result<V> {
+        if self.login.busy() || self.recovery.counting() || self.gravity_auto.counting() {
+            return Err("请先完成或取消登录和自动切换。".into());
+        }
+        let index = self
+            .read_legacy_codexauth_index()
+            .map_err(|_| "旧版账号索引无法读取，请在 CodexAuth 中检查后重试。")?;
+        let rows = index["accounts"].as_array().unwrap();
+        if rows.is_empty() {
+            return Err("未在本机找到可导入的原版 CodexAuth 账号。".into());
+        }
+        let dir = self.legacy_codexauth_dir().join("accounts");
+        let legacy_vault = match override_vault {
+            Some(v) => v,
+            None => {
+                if self.store.profile.isolated && cfg!(target_os = "macos") {
+                    return Err("开发环境禁止使用真实钥匙串。".into());
+                }
+                crypto::Vault::open_legacy_codexauth()?
+            }
+        };
+        let path = self.store.home.join("auth.json");
+        let original = read(&path)?;
+        let mut live = original.clone().map(Auth::parse).transpose()?;
+        let current = live.as_ref().map(Auth::key);
+        let first = self.store.index["codexAuthMigration"].is_null();
+        let fresh = first
+            && self
+                .store
+                .rows()
+                .iter()
+                .all(|r| Some(key(&r["identity"])) == current);
+        let preserve_order = fresh
+            || (self.store.index["codexAuthMigration"]["restoreOrder"] == true
+                && self.store.index["codexAuthMigration"]["completed"] == false);
+        let mut seen = HashSet::new();
+        let mut batch = Vec::new();
+        let mut meta = HashMap::new();
+        let mut order = HashMap::new();
+        let mut skipped = 0;
+        let mut failed = Vec::new();
+        let mut imported = 0;
+        let mut kept_current = false;
+        let mut needs_reauth = 0;
+        for (pos, row) in rows.iter().enumerate() {
+            let id = text(&row["id"]);
+            let expected = key(&row["identity"]);
+            let name: String = text(&row["displayName"]).trim().chars().take(100).collect();
+            let load = || -> Result<Auth> {
+                if id.len() != 36 || Uuid::parse_str(id).is_err() {
+                    return Err("旧版账号标识无效。".into());
+                }
+                let blob = dir.join(format!("{id}.{EXT}"));
+                if !blob.symlink_metadata()?.is_file() {
+                    return Err("旧版凭证无效。".into());
+                }
+                let bytes = limited(File::open(blob)?, 1024 * 1024)?;
+                let enc = std::str::from_utf8(&bytes).map_err(|_| "旧版凭证无效。")?;
+                let a = Auth::parse(legacy_vault.unprotect(enc)?)?;
+                if !expected.is_empty() && a.key() != expected {
+                    return Err("凭据与索引身份不一致。".into());
+                }
+                Ok(a)
+            };
+            let Ok(old) = load() else {
+                failed.push(json!({"position":pos+1,"displayName":name}));
+                continue;
+            };
+            let k = old.key();
+            if !seen.insert(k.clone()) {
+                skipped += 1;
+                continue;
+            }
+            order.insert(k.clone(), pos);
+            let exists = self.store.find(&k);
+            let is_live = current.as_ref() == Some(&k);
+            // An existing CapySwitch login always wins. Replaying a previous
+            // import must never replace a token that has since rotated.
+            if is_live {
+                kept_current = true;
+                let a = live.take().ok_or("当前登录已改变，请重新导入。")?;
+                let unchanged = a.parsed["tokens"] == old.parsed["tokens"];
+                if exists.is_none_or(|i| self.store.rows()[i]["authFingerprint"] != hash(&a.raw)) {
+                    batch.push((a, String::new(), !unchanged, false));
+                }
+                if !unchanged && (first || exists.is_none()) {
+                    let mut clean = row.clone();
+                    drop_keys(
+                        &mut clean,
+                        &[
+                            "needsReauth",
+                            "reauthMarkedAt",
+                            "reauthReason",
+                            "onlineQuotaStatus",
+                        ],
+                    );
+                    meta.insert(k.clone(), clean);
+                }
+                skipped += 1;
+            } else if exists.is_some() {
+                skipped += 1;
+                continue;
+            } else {
+                batch.push((old, name, false, false));
+                imported += 1;
+            }
+            if exists.is_none() || (first && is_live) {
+                meta.entry(k).or_insert_with(|| row.clone());
+            }
+        }
+        if read(&path)? != original || self.read_legacy_codexauth_index()? != index {
+            return Err("当前登录已改变，请重新导入。".into());
+        }
+        if !seen.is_empty() {
+            self.store.save_batch_with(batch, false, |store| {
+                let mut reserved: HashSet<Uuid> = store
+                    .rows()
+                    .iter()
+                    .filter(|r| !meta.contains_key(&key(&r["identity"])))
+                    .filter_map(|r| Uuid::parse_str(text(&r["installationId"])).ok())
+                    .collect();
+                for row in store.rows_mut() {
+                    let k = key(&row["identity"]);
+                    let Some(old) = meta.get(&k) else { continue };
+                    if !text(&old["displayName"]).trim().is_empty()
+                        && (row["displayName"] == row["identity"]["email"]
+                            || text(&row["displayName"]).is_empty())
+                    {
+                        row["displayName"] = json!(text(&old["displayName"])
+                            .chars()
+                            .take(100)
+                            .collect::<String>());
+                    }
+                    if let Ok(id) = Uuid::parse_str(text(&old["installationId"])) {
+                        if !id.is_nil() && reserved.insert(id) {
+                            row["installationId"] = json!(id.to_string());
+                        }
+                    }
+                    for field in [
+                        "quotaSnapshot",
+                        "quotaSnapshotUpdatedAt",
+                        "subscription",
+                        "onlineQuotaStatus",
+                        "needsReauth",
+                        "reauthReason",
+                        "reauthMarkedAt",
+                        "lastSwitchedAt",
+                    ] {
+                        if row[field].is_null() && !old[field].is_null() {
+                            row[field] = old[field].clone();
+                        }
+                    }
+                }
+                if preserve_order {
+                    store.rows_mut().sort_by_key(|r| {
+                        order
+                            .get(&key(&r["identity"]))
+                            .copied()
+                            .unwrap_or(usize::MAX)
+                    });
+                }
+                if fresh {
+                    inherit_settings(&mut store.index["settings"], &index["settings"]);
+                }
+                if let Some(i) = current.as_ref().and_then(|k| store.find(k)) {
+                    store.index["activeAccountId"] = store.rows()[i]["id"].clone();
+                }
+                for k in &seen {
+                    let i = store.find(k).ok_or("迁移校验失败。")?;
+                    let id = text(&store.rows()[i]["id"]).to_owned();
+                    let check = store.saved(&id)?;
+                    if hash(&check.raw) != store.rows()[i]["authFingerprint"] {
+                        return Err("迁移校验失败。".into());
+                    }
+                    if store.rows()[i]["needsReauth"] == true {
+                        needs_reauth += 1;
+                    }
+                }
+                if read(&path)? != original {
+                    return Err("当前登录已改变，请重新导入。".into());
+                }
+                store.index["codexAuthMigration"] =
+                    json!({"completed":failed.is_empty(),"restoreOrder":preserve_order && !failed.is_empty(),"failedCount":failed.len(),"at":now()});
+                Ok(())
+            })?;
+            self.changed();
+        }
+        Ok(
+            json!({"canceled":false,"importedCount":imported,"skippedCount":skipped,
+            "failedCount":failed.len(),"failures":failed,"needsReauthCount":needs_reauth,
+            "keptCurrent":kept_current,"alreadyImported":imported==0&&skipped>0&&failed.is_empty(),
+            "snapshot":self.state(false)}),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::Profile;
+    use std::sync::{atomic::AtomicU64, mpsc, Arc};
+
+    fn test_vault(secret: &[u8]) -> crypto::Vault {
+        #[cfg(target_os = "macos")]
+        {
+            crypto::Vault::from_secret(secret).unwrap()
+        }
+        #[cfg(windows)]
+        {
+            let _ = secret;
+            crypto::Vault::open(false).unwrap()
+        }
+    }
+
+    #[test]
+    fn retry_preserves_live_session_and_migrates_metadata_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let app_data = tmp.path().join("app");
+        let legacy = app_data.join("codex-auth-switcher");
+        let vault = test_vault(b"legacy");
+        std::fs::create_dir_all(legacy.join("accounts")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let a = Auth::parse(crate::tests::auth("alpha")).unwrap();
+        let b = Auth::parse(crate::tests::auth("beta")).unwrap();
+        let first = a.record("备用号");
+        let mut live = b.record("主号");
+        let installation = Uuid::new_v4().to_string();
+        live["installationId"] = json!(installation);
+        live["needsReauth"] = json!(true);
+        let path = |r: &V| {
+            legacy
+                .join("accounts")
+                .join(format!("{}.{EXT}", text(&r["id"])))
+        };
+        // The first blob belongs to the wrong identity. The second is stale.
+        for r in [&first, &live] {
+            std::fs::write(path(r), vault.protect(&b.raw).unwrap()).unwrap();
+        }
+        std::fs::write(
+            legacy.join("accounts.json"),
+            json!({"version":1,"accounts":[first,live],
+            "settings":{"launchAtLogin":true,"autoSwitchCountdownSeconds":26,"language":"en"}})
+            .to_string(),
+        )
+        .unwrap();
+        let current = home.join("auth.json");
+        let rotated = b.raw.replace("synthetic-only", "rotated");
+        std::fs::write(&current, &rotated).unwrap();
+        let (tx, _rx) = mpsc::channel();
+        let mut core = Core::new(
+            None,
+            Profile {
+                app_data,
+                home,
+                isolated: true,
+                verify: false,
+                vault: Some(test_vault(b"new")),
+            },
+            tx,
+            Arc::new(AtomicU64::new(0)),
+        );
+        core.store.open().unwrap();
+        core.store.sync(None).unwrap();
+        let report = core
+            .import_codexauth_with_vault(Some(vault.clone()))
+            .unwrap();
+        assert_eq!(report["failedCount"], 1);
+        assert_eq!(report["failures"][0]["position"], 1);
+        assert_eq!(report["keptCurrent"], true);
+        assert_eq!(report["needsReauthCount"], 0);
+        assert_eq!(core.store.rows()[0]["displayName"], "主号");
+        assert_eq!(core.store.rows()[0]["installationId"], installation);
+        assert_eq!(
+            core.store.index["settings"]["autoSwitchCountdownSeconds"],
+            26
+        );
+        assert_ne!(core.store.index["settings"]["launchAtLogin"], true);
+        core.store.index["settings"]["autoSwitchCountdownSeconds"] = json!(12);
+        core.store.rows_mut()[0]["displayName"] = json!("edited");
+        std::fs::write(path(&first), vault.protect(&a.raw).unwrap()).unwrap();
+        let retry = core.import_codexauth_with_vault(Some(vault)).unwrap();
+        assert_eq!(retry["importedCount"], 1);
+        assert_eq!(retry["failedCount"], 0);
+        assert_eq!(
+            core.store.index["settings"]["autoSwitchCountdownSeconds"],
+            12
+        );
+        assert_eq!(core.store.rows()[1]["displayName"], "edited");
+        let id = text(&core.store.rows()[1]["id"]).to_owned();
+        assert_eq!(core.store.index["activeAccountId"], id);
+        assert_eq!(core.store.saved(&id).unwrap().raw, rotated);
+        assert_eq!(std::fs::read_to_string(current).unwrap(), rotated);
+        assert_eq!(core.legacy_codexauth_info()["completed"], true);
+    }
+
+    #[test]
+    fn imports_legacy_codexauth_readonly_and_idempotently() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app_data = tmp.path().join("app");
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+
+        let legacy_dir = app_data.join("codex-auth-switcher");
+        std::fs::create_dir_all(legacy_dir.join("accounts")).unwrap();
+        let legacy_vault = test_vault(b"legacy-codexauth-secret");
+        let capy_vault = test_vault(b"capyswitch-new-secret");
+
+        let auth_a = Auth::parse(crate::tests::auth("alpha")).unwrap();
+        let auth_b = Auth::parse(crate::tests::auth("beta")).unwrap();
+        let id_a = Uuid::new_v4().to_string();
+        let id_b = Uuid::new_v4().to_string();
+
+        let mut row_a = auth_a.record("旧主号");
+        row_a["id"] = json!(id_a);
+        row_a["quotaSnapshot"] = json!({"source":"online-account","checkedAt":"2026-12-14T10:00:00Z","session":{"usedPercent":15.0}});
+        let mut row_b = auth_b.record("旧备用号");
+        row_b["id"] = json!(id_b);
+
+        let legacy_index = json!({"version": 1, "accounts": [row_a, row_b]}).to_string();
+        let legacy_index_path = legacy_dir.join("accounts.json");
+        std::fs::write(&legacy_index_path, &legacy_index).unwrap();
+        std::fs::write(
+            legacy_dir.join("accounts").join(format!("{id_a}.{EXT}")),
+            legacy_vault.protect(&auth_a.raw).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            legacy_dir.join("accounts").join(format!("{id_b}.{EXT}")),
+            legacy_vault.protect(&auth_b.raw).unwrap(),
+        )
+        .unwrap();
+
+        let (tx, _rx) = mpsc::channel();
+        let mut core = Core::new(
+            None,
+            Profile {
+                app_data: app_data.clone(),
+                home,
+                isolated: true,
+                verify: false,
+                vault: Some(capy_vault),
+            },
+            tx,
+            Arc::new(AtomicU64::new(0)),
+        );
+        core.store.open().unwrap();
+
+        assert_eq!(core.legacy_codexauth_info()["newCount"], 2);
+
+        let first = core
+            .import_codexauth_with_vault(Some(legacy_vault.clone()))
+            .unwrap();
+        assert_eq!(first["importedCount"], 2);
+        assert_eq!(first["skippedCount"], 0);
+        assert_eq!(core.store.rows().len(), 2);
+        assert_eq!(core.store.rows()[0]["displayName"], "旧主号");
+        assert_eq!(
+            core.store.rows()[0]["quotaSnapshot"]["session"]["usedPercent"],
+            15.0
+        );
+        assert_eq!(core.store.rows()[1]["displayName"], "旧备用号");
+
+        // Re-encrypted under CapySwitch's own vault and decryptable by CapySwitch.
+        let saved_id = text(&core.store.rows()[0]["id"]).to_owned();
+        let saved_a = core.store.saved(&saved_id).unwrap();
+        assert_eq!(saved_a.raw, auth_a.raw);
+
+        // Legacy directory remains untouched.
+        assert_eq!(
+            std::fs::read_to_string(&legacy_index_path).unwrap(),
+            legacy_index
+        );
+        assert_eq!(core.legacy_codexauth_info()["newCount"], 0);
+        assert_eq!(core.legacy_codexauth_info()["completed"], true);
+
+        // Running import again is idempotent (skips identical credentials without prompting).
+        let second = core
+            .import_codexauth_with_vault(Some(legacy_vault))
+            .unwrap();
+        assert_eq!(second["importedCount"], 0);
+        assert_eq!(second["skippedCount"], 2);
+        assert_eq!(second["alreadyImported"], true);
     }
 }

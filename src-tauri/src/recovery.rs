@@ -484,7 +484,6 @@ impl Core {
             .as_u64()
             .filter(|n| (1..=300).contains(n))
             .unwrap_or(30);
-        #[cfg(windows)]
         if self.gravity_auto.counting() {
             return Ok(());
         }

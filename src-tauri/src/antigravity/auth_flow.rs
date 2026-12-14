@@ -1,21 +1,23 @@
 //! Asynchronous `agy acp --login` paste-code sign-in manager and main-window restart helper.
+#[cfg(windows)]
+use super::Space;
 use super::{
     cli::{self, CliInfo},
     cred::{self, NativeCredential},
     vault::UsageSnapshot,
-    Space,
 };
 use crate::{
     auth::ms,
     engine::{Answer, Event, Sender},
     Result,
 };
+#[cfg(windows)]
 use cogravity_core as co;
 use serde_json::{json, Value as V};
+#[cfg(windows)]
+use std::{collections::HashSet, os::windows::process::CommandExt};
 use std::{
-    collections::HashSet,
     io::{BufRead, BufReader, Write},
-    os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
@@ -25,6 +27,7 @@ use std::{
     thread,
     time::Duration,
 };
+#[cfg(windows)]
 use windows::{
     core::{Owned, PWSTR},
     Win32::{
@@ -43,13 +46,14 @@ use windows::{
 };
 use zeroize::Zeroizing;
 
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const FLOW_TIMEOUT_MS: i64 = 300_000;
 
 pub struct CompletedLogin {
     pub credential: NativeCredential,
     pub usage: Option<UsageSnapshot>,
-    pub restored_previous: bool,
+    pub previous: Option<Zeroizing<String>>,
 }
 
 pub enum GravityEvent {
@@ -156,10 +160,10 @@ impl AuthFlow {
     pub fn start(
         &mut self,
         cli_info: CliInfo,
-        home: PathBuf,
+        root: PathBuf,
         label: Option<String>,
         target_id: Option<String>,
-        restore_before: Option<Zeroizing<String>>,
+        previous: Option<Zeroizing<String>>,
         tx: Sender,
     ) -> Result<V> {
         if self.busy() {
@@ -174,14 +178,25 @@ impl AuthFlow {
             .map(PathBuf::from)
             .ok_or("未找到 Antigravity CLI 路径。")?;
 
+        // agy writes only to an isolated profile. Cancel, timeout and a
+        // mismatched reauthorization can never replace the user's live login.
+        let sandbox = cli::isolated_home(&root)?;
         let mut cmd = Command::new(&exe);
+        cmd.current_dir(sandbox.path())
+            .envs(cli::isolated_home_env(sandbox.path()));
         cmd.args(["acp", "--login"])
             .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
             .env_remove("AGY_ADC_AUTH")
-            .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
 
         let mut child = cmd
             .spawn()
@@ -280,9 +295,7 @@ impl AuthFlow {
             }
 
             let outcome = match status {
-                Ok(s) if s.success() => {
-                    finish_login_background(&home, &cli_info, restore_before, &handle.cancelled)
-                }
+                Ok(s) if s.success() => finish_login_background(sandbox.path(), previous),
                 Ok(_) => {
                     let text = tail
                         .lock()
@@ -413,50 +426,22 @@ impl AuthFlow {
 
 fn finish_login_background(
     home: &Path,
-    cli_info: &CliInfo,
-    restore_before: Option<Zeroizing<String>>,
-    cancelled: &AtomicBool,
+    previous: Option<Zeroizing<String>>,
 ) -> std::result::Result<CompletedLogin, String> {
-    if cancelled.load(Ordering::SeqCst) {
-        return Err("已取消登录。".to_owned());
-    }
-    let (raw, _) = cred::read_native_raw(home)
-        .map_err(|e| e.message)?
-        .ok_or_else(|| "未检测到新的 Antigravity 登录凭证，请重试。".to_owned())?;
-    let mut parsed = cred::parse_native_credential(&raw).map_err(|e| e.message)?;
-
+    let mut parsed = cred::isolated_login(home).map_err(|e| e.message)?;
     if parsed.subject().is_none() || parsed.best_email().is_none() {
         if let Ok(identity) = cred::fetch_google_identity(&parsed.access_token) {
             parsed.identity = Some(identity);
         }
     }
-
-    if cancelled.load(Ordering::SeqCst) {
-        return Err("已取消登录。".to_owned());
-    }
-
-    let usage = cli::fetch_usage(cli_info).ok();
-
-    let mut restored_previous = false;
-    if let Some(prev_raw) = restore_before {
-        let same_account = cred::parse_native_credential(&prev_raw)
-            .ok()
-            .is_some_and(|prev| cred::same_account(&prev, &parsed));
-        if !same_account && prev_raw.as_str() != raw.as_str() {
-            if cancelled.load(Ordering::SeqCst) {
-                return Err("已取消登录。".to_owned());
-            }
-            restored_previous = cred::compare_and_write_native(home, &prev_raw, Some(&raw)).is_ok();
-        }
-    }
-
     Ok(CompletedLogin {
         credential: parsed,
-        usage,
-        restored_previous,
+        usage: None,
+        previous,
     })
 }
 
+#[cfg(windows)]
 fn process_image_path(pid: u32) -> Option<String> {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
@@ -476,6 +461,7 @@ fn process_image_path(pid: u32) -> Option<String> {
 
 /// Stops only the primary (non-isolated) Antigravity Desktop process tree(s),
 /// never touching isolated CoGravity space windows.
+#[cfg(windows)]
 pub fn stop_primary_antigravity(root: &Path, spaces: &[Space], exe: &Path) -> Result<()> {
     let profiles = spaces
         .iter()
@@ -544,6 +530,71 @@ pub fn stop_primary_antigravity(root: &Path, spaces: &[Space], exe: &Path) -> Re
             .map_err(|_| "无法关闭 Antigravity 主窗口，请手动退出后重试。")?;
     }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn macos_antigravity_pids(app: &Path) -> Result<(Vec<i32>, Vec<i32>)> {
+    let uid = unsafe { libc::getuid() }.to_string();
+    let out = crate::services::run(&json!(["/bin/ps", ["-u", uid, "-o", "pid=,comm="], 5000]))?;
+    let text = out.as_str().unwrap_or("");
+    let main_exe = app
+        .join("Contents/MacOS/Antigravity")
+        .to_string_lossy()
+        .into_owned();
+    let ls_exe = app
+        .join("Contents/Resources/bin/language_server")
+        .to_string_lossy()
+        .into_owned();
+    let mut main_pids = Vec::new();
+    let mut ls_pids = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let Some((pid_str, comm)) = trimmed.split_once(char::is_whitespace) else {
+            continue;
+        };
+        let Ok(pid) = pid_str.parse::<i32>() else {
+            continue;
+        };
+        if pid <= 1 {
+            continue;
+        }
+        let path = comm.trim();
+        if path == main_exe || path.ends_with("/Antigravity.app/Contents/MacOS/Antigravity") {
+            main_pids.push(pid);
+        } else if path == ls_exe
+            || path.ends_with("/Antigravity.app/Contents/Resources/bin/language_server")
+        {
+            ls_pids.push(pid);
+        }
+    }
+    Ok((main_pids, ls_pids))
+}
+
+#[cfg(target_os = "macos")]
+pub fn is_primary_antigravity_running(app: &Path) -> bool {
+    macos_antigravity_pids(app).is_ok_and(|(main_pids, _)| !main_pids.is_empty())
+}
+
+#[cfg(target_os = "macos")]
+pub fn stop_primary_antigravity(app: &Path) -> Result<()> {
+    let (main_pids, _) = macos_antigravity_pids(app)?;
+    if main_pids.is_empty() {
+        return Ok(());
+    }
+    for pid in main_pids {
+        unsafe {
+            let _ = libc::kill(pid, libc::SIGTERM);
+        }
+    }
+    for _ in 0..60 {
+        thread::sleep(Duration::from_millis(200));
+        if let Ok((main, ls)) = macos_antigravity_pids(app) {
+            if main.is_empty() && ls.is_empty() {
+                return Ok(());
+            }
+        }
+    }
+    Err("无法关闭 Antigravity 主窗口，请手动退出后重试。".into())
 }
 
 #[cfg(test)]

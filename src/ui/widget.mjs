@@ -5,7 +5,7 @@ import { patchWidgetAccount, renderAccounts, wireRows } from "./widget/accounts.
 import { els, isMacPanel, showToast, widgetState } from "./widget/context.mjs";
 import { resetRestartConfirm, syncRestartButton, wireControls } from "./widget/controls.mjs";
 import { clearGravityQuick, refreshGravityQuick } from "./widget/gravity.mjs";
-import { wirePanelFocus } from "./widget/layout.mjs";
+import { queueAccountListOverflowUpdate, wirePanelFocus } from "./widget/layout.mjs";
 import { destroyAccountPopover, wirePopover } from "./widget/popover.mjs";
 import { deferWhileDragging, wireReorder } from "./widget/reorder.mjs";
 
@@ -25,7 +25,6 @@ function syncPinLabels() {
 }
 
 function render(snapshot, dashboard) {
-  widgetState.restartAfterSwitch = snapshot?.settings?.restartAfterSwitch !== false;
   if (window.CodexI18n.setLanguage(snapshot?.settings?.language)) {
     syncPinLabels();
     syncRestartButton();
@@ -67,11 +66,11 @@ function refresh(silent = true, queue = true) {
 }
 
 const providers = document.getElementById("widgetProviders");
-if (api.platform === "win32" && api.gravityAuthState) {
+if (api.gravityAuthState) {
   const codex = document.getElementById("codexQuick");
   const gravity = document.getElementById("gravityQuick");
   providers.hidden = false;
-  document.body.classList.add("dual-widget");
+  if (!isMacPanel) document.body.classList.add("dual-widget");
   function select(next) {
     if (next === widgetState.gravity) return;
     revision++;
@@ -90,6 +89,7 @@ if (api.platform === "win32" && api.gravityAuthState) {
       label.textContent = "--";
       label.title = "";
     }
+    queueAccountListOverflowUpdate();
     syncVisibility();
   }
   codex.onclick = () => select(false);
@@ -112,11 +112,6 @@ api.onStateChanged(payload => {
   if (document.hidden) return;
   if (widgetState.gravity) {
     if (payload?.scope === "gravity") refreshGravityQuick();
-    else if (payload?.scope === "accounts") {
-      api.getState(true).then(s => {
-        widgetState.restartAfterSwitch = s?.settings?.restartAfterSwitch !== false;
-      }).catch(() => {});
-    }
     return;
   }
   if (payload?.scope === "account-quota") {
@@ -136,4 +131,5 @@ function syncVisibility() {
   }
 }
 document.addEventListener("visibilitychange", syncVisibility);
+if (isMacPanel) api.onMacPanelVisibility?.(({ visible }) => { if (visible) syncVisibility(); });
 syncVisibility();

@@ -1,16 +1,19 @@
-//! Windows Credential Manager (`gemini:antigravity`) and file-store adapter
+//! Native credential store (Windows Credential Manager `gemini:antigravity` /
+//! macOS Keychain `service="gemini", account="antigravity"`) and file-store adapter
 //! for Google Antigravity logins, modeled after Orca's native credential backend.
 use crate::{data::limited, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::DateTime;
 use serde_json::Value as V;
 use sha2::{Digest, Sha256};
+#[cfg(windows)]
+use std::ptr::null_mut;
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    ptr::null_mut,
     time::Duration,
 };
+#[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::{GetLastError, ERROR_NOT_FOUND},
     Security::Credentials::{
@@ -19,9 +22,18 @@ use windows_sys::Win32::{
 };
 use zeroize::Zeroizing;
 
+#[cfg(windows)]
 pub const NATIVE_TARGET: &str = "gemini:antigravity";
+#[cfg(windows)]
 const NATIVE_USERNAME: &str = "antigravity";
+#[cfg(windows)]
 const MAX_CRED_BYTES: usize = 2560;
+#[cfg(target_os = "macos")]
+const MACOS_KEYCHAIN_SERVICE: &str = "gemini";
+#[cfg(target_os = "macos")]
+const MACOS_KEYCHAIN_ACCOUNT: &str = "antigravity";
+#[cfg(any(target_os = "macos", test))]
+const GO_KEYRING_B64_PREFIX: &str = "go-keyring-base64:";
 const MAX_FILE_BYTES: usize = 64 * 1024;
 const MAX_EMAIL_LEN: usize = 320;
 const USERINFO_URL: &str = "https://openidconnect.googleapis.com/v1/userinfo";
@@ -71,6 +83,7 @@ pub fn same_account(a: &NativeCredential, b: &NativeCredential) -> bool {
         || a.digest == b.digest
 }
 
+#[cfg(windows)]
 fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -257,6 +270,7 @@ fn file_token_path(home: &Path) -> PathBuf {
         .join("antigravity-oauth-token")
 }
 
+#[cfg(windows)]
 fn read_windows_cred(target: &str) -> Result<Option<(Zeroizing<Vec<u8>>, u32)>> {
     let wide_target = wide(target);
     let mut ptr: *mut CREDENTIALW = null_mut();
@@ -290,6 +304,7 @@ fn read_windows_cred(target: &str) -> Result<Option<(Zeroizing<Vec<u8>>, u32)>> 
     }
 }
 
+#[cfg(windows)]
 fn write_windows_cred(target: &str, bytes: &[u8], persist: u32) -> Result<()> {
     if bytes.len() > MAX_CRED_BYTES {
         return Err("Antigravity 凭证体积超出 Windows 凭据管理器限制。".into());
@@ -315,6 +330,82 @@ fn write_windows_cred(target: &str, bytes: &[u8], persist: u32) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn decode_macos_keychain_secret(bytes: &[u8]) -> Result<(Zeroizing<String>, bool)> {
+    let text = String::from_utf8(bytes.to_vec())
+        .map_err(|_| "macOS 钥匙串中的 Antigravity 登录无法解码。")?;
+    if let Some(encoded) = text.strip_prefix(GO_KEYRING_B64_PREFIX) {
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(encoded.trim())
+            .map_err(|_| "macOS 钥匙串中的 Antigravity 登录无法解码。")?;
+        if decoded.len() > MAX_FILE_BYTES {
+            return Err("Antigravity 登录凭证体积超出限制。".into());
+        }
+        let plain = String::from_utf8(decoded)
+            .map_err(|_| "macOS 钥匙串中的 Antigravity 登录无法解码。")?;
+        return Ok((Zeroizing::new(plain), true));
+    }
+    if text.len() > MAX_FILE_BYTES {
+        return Err("Antigravity 登录凭证体积超出限制。".into());
+    }
+    Ok((Zeroizing::new(text), false))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn encode_macos_keychain_secret(contents: &str, prefer_base64: bool) -> Zeroizing<Vec<u8>> {
+    let needs_b64 = prefer_base64
+        || contents.len() > 128
+        || contents.bytes().any(|b| !(0x20..=0x7e).contains(&b));
+    if needs_b64 {
+        let encoded = format!(
+            "{GO_KEYRING_B64_PREFIX}{}",
+            base64::engine::general_purpose::STANDARD.encode(contents.as_bytes())
+        );
+        Zeroizing::new(encoded.into_bytes())
+    } else {
+        Zeroizing::new(contents.as_bytes().to_vec())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn read_macos_keychain() -> Result<Option<Zeroizing<Vec<u8>>>> {
+    use security_framework::passwords::get_generic_password;
+    match get_generic_password(MACOS_KEYCHAIN_SERVICE, MACOS_KEYCHAIN_ACCOUNT) {
+        Ok(bytes) => {
+            if bytes.len() > MAX_FILE_BYTES * 2 {
+                return Err("macOS 钥匙串中的 Antigravity 登录格式异常。".into());
+            }
+            Ok(Some(Zeroizing::new(bytes)))
+        }
+        Err(e) if e.code() == -25300 => Ok(None),
+        Err(e) if matches!(e.code(), -128 | -25293) => {
+            Err("已取消 macOS 钥匙串授权，无法读取 Antigravity 登录。".into())
+        }
+        Err(_) => Err("无法读取 macOS 钥匙串中的 Antigravity 登录。".into()),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn write_macos_keychain(bytes: &[u8]) -> Result<()> {
+    use security_framework::passwords::set_generic_password;
+    if bytes.len() > MAX_FILE_BYTES * 2 {
+        return Err("Antigravity 登录凭证体积超出限制。".into());
+    }
+    set_generic_password(MACOS_KEYCHAIN_SERVICE, MACOS_KEYCHAIN_ACCOUNT, bytes).map_err(|e| {
+        if matches!(e.code(), -128 | -25293) {
+            "已取消 macOS 钥匙串授权，无法写入 Antigravity 登录。".into()
+        } else {
+            "无法写入 macOS 钥匙串中的 Antigravity 登录。".into()
+        }
+    })
+}
+
+pub(super) fn isolated_login(home: &Path) -> Result<NativeCredential> {
+    let raw = read_file_cred(&file_token_path(home))?
+        .ok_or("未检测到新的 Antigravity 登录凭证，请重试。")?;
+    parse_native_credential(&raw)
+}
+
 fn read_file_cred(path: &Path) -> Result<Option<Zeroizing<String>>> {
     if !path.try_exists()? {
         return Ok(None);
@@ -336,7 +427,10 @@ fn write_file_cred(path: &Path, contents: &str) -> Result<()> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeBackendKind {
+    #[cfg(windows)]
     WindowsCredentialManager,
+    #[cfg(target_os = "macos")]
+    MacosKeychain,
     FileStore,
 }
 
@@ -345,6 +439,7 @@ pub fn read_native_raw(home: &Path) -> Result<Option<(Zeroizing<String>, NativeB
     if forces_file_store() {
         return Ok(read_file_cred(&file_path)?.map(|raw| (raw, NativeBackendKind::FileStore)));
     }
+    #[cfg(windows)]
     if let Some((bytes, _)) = read_windows_cred(NATIVE_TARGET)? {
         let text = String::from_utf8(bytes.to_vec())
             .map_err(|_| "Windows 凭据管理器中的 Antigravity 登录无法解码。")?;
@@ -352,6 +447,11 @@ pub fn read_native_raw(home: &Path) -> Result<Option<(Zeroizing<String>, NativeB
             Zeroizing::new(text),
             NativeBackendKind::WindowsCredentialManager,
         )));
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(bytes) = read_macos_keychain()? {
+        let (text, _) = decode_macos_keychain_secret(&bytes)?;
+        return Ok(Some((text, NativeBackendKind::MacosKeychain)));
     }
     Ok(read_file_cred(&file_path)?.map(|raw| (raw, NativeBackendKind::FileStore)))
 }
@@ -380,7 +480,14 @@ pub fn compare_and_write_native(
     } else if let Some((_, existing_kind)) = current {
         existing_kind
     } else {
-        NativeBackendKind::WindowsCredentialManager
+        #[cfg(windows)]
+        {
+            NativeBackendKind::WindowsCredentialManager
+        }
+        #[cfg(target_os = "macos")]
+        {
+            NativeBackendKind::MacosKeychain
+        }
     };
 
     match kind {
@@ -391,6 +498,7 @@ pub fn compare_and_write_native(
                 return Err("Antigravity 凭据写入校验失败。".into());
             }
         }
+        #[cfg(windows)]
         NativeBackendKind::WindowsCredentialManager => {
             let persist = read_windows_cred(NATIVE_TARGET)?
                 .map(|(_, p)| p)
@@ -398,6 +506,17 @@ pub fn compare_and_write_native(
             write_windows_cred(NATIVE_TARGET, contents.as_bytes(), persist)?;
             let verified = read_windows_cred(NATIVE_TARGET)?;
             if verified.as_ref().map(|(b, _)| b.as_slice()) != Some(contents.as_bytes()) {
+                return Err("Antigravity 凭据写入校验失败。".into());
+            }
+        }
+        #[cfg(target_os = "macos")]
+        NativeBackendKind::MacosKeychain => {
+            let encoded = encode_macos_keychain_secret(contents, true);
+            write_macos_keychain(&encoded)?;
+            let verified = read_macos_keychain()?
+                .map(|b| decode_macos_keychain_secret(&b))
+                .transpose()?;
+            if verified.as_ref().map(|(s, _)| s.as_str()) != Some(contents) {
                 return Err("Antigravity 凭据写入校验失败。".into());
             }
         }
@@ -491,5 +610,36 @@ mod tests {
         assert!(same_account(&a1, &a2));
         assert_ne!(a1.content_hash, a2.content_hash);
         assert!(!same_account(&a1, &b1));
+    }
+
+    #[test]
+    fn macos_keychain_decodes_go_keyring_base64_and_raw_payloads() {
+        let json_payload = serde_json::json!({
+            "auth_method": "google_oauth",
+            "token": {
+                "access_token": "ya29.macos-test",
+                "refresh_token": "1//macos-refresh"
+            }
+        })
+        .to_string();
+
+        let encoded = encode_macos_keychain_secret(&json_payload, true);
+        assert!(encoded.starts_with(GO_KEYRING_B64_PREFIX.as_bytes()));
+        let (decoded, was_b64) = decode_macos_keychain_secret(&encoded).unwrap();
+        assert!(was_b64);
+        assert_eq!(decoded.as_str(), json_payload);
+        assert_eq!(
+            parse_native_credential(&decoded)
+                .unwrap()
+                .access_token
+                .as_str(),
+            "ya29.macos-test"
+        );
+
+        let (plain, was_b64_plain) = decode_macos_keychain_secret(json_payload.as_bytes()).unwrap();
+        assert!(!was_b64_plain);
+        assert_eq!(plain.as_str(), json_payload);
+
+        assert!(decode_macos_keychain_secret(b"go-keyring-base64:!!!invalid!!!").is_err());
     }
 }

@@ -28,8 +28,8 @@ function accountRow(id) {
     try {
       if (id === "primary") await api.gravityOpen("primary");
       else {
-        const restart = (snapshot?.restartAfterSwitch ?? widgetState.restartAfterSwitch) !== false;
-        await api.gravityAuthSwitch(id, restart);
+        const result = await api.gravityAuthSwitch(id);
+        const restart = result?.desktop?.installed && result?.restartAfterSwitch !== false;
         if (widgetState.gravity) {
           showToast(restart ? t("已切换 Antigravity 账号并重启客户端") : t("已切换 Antigravity 账号"));
         }
@@ -56,11 +56,34 @@ function accountRow(id) {
   }};
 }
 
+const cliBanner = document.getElementById("gravityWidgetCliBanner");
+const cliText = document.getElementById("gravityWidgetCliText");
+const cliInstallBtn = document.getElementById("gravityWidgetCliInstallBtn");
+const cliRefreshBtn = document.getElementById("gravityWidgetCliRefreshBtn");
+if (cliInstallBtn) {
+  cliInstallBtn.onclick = () => api.openAppLink?.("antigravity-cli").catch(err => showToast(err.message));
+}
+if (cliRefreshBtn) {
+  cliRefreshBtn.onclick = () => refreshGravityQuick(true, true);
+}
+
 const rows = createAccountList(els.gravityList, accountRow);
+function paintCliBanner(cli) {
+  if (!cliBanner) return;
+  const show = Boolean(widgetState.gravity && cli && (!cli.installed || !cli.supportsUsage));
+  cliBanner.hidden = !show;
+  if (!show) return;
+  setText(cliText, !cli.installed ? t("未检测到 agy CLI") : t("agy CLI 版本过旧"));
+  setText(cliInstallBtn, !cli.installed ? t("安装 CLI ↗") : t("更新 CLI ↗"));
+  setText(cliRefreshBtn, usageRefreshing ? t("检测中") : t("刷新检测"));
+  cliRefreshBtn.disabled = Boolean(switching) || usageRefreshing;
+}
+
 function render(auth) {
   if (!widgetState.gravity) return;
   snapshot = auth;
-  const { accounts = [], current, desktop } = auth || {};
+  const { accounts = [], current, desktop, cli } = auth || {};
+  paintCliBanner(cli);
   const active = accounts.find(a => a.isActive);
   if (!current?.signedIn || active || temporary?.subject !== current.subject) temporary = null;
   const usage = current?.signedIn ? active?.usage || temporary?.usage : null;
@@ -92,12 +115,13 @@ export function clearGravityQuick() {
   revision++;
   snapshot = null;
   widgetState.gravityDesktop = null;
+  if (cliBanner) cliBanner.hidden = true;
   els.gravityList.querySelector(".empty")?.remove();
   rows([]);
   els.refreshBtn.disabled = false;
 }
 
-export async function refreshGravityQuick(manual = false) {
+export async function refreshGravityQuick(manual = false, announceCli = false) {
   if (!widgetState.gravity || document.hidden || switching) return;
   if (manual && usageRefreshing) return;
   const ticket = ++revision;
@@ -109,7 +133,7 @@ export async function refreshGravityQuick(manual = false) {
       usageRefreshing = true;
       render(snapshot);
     }
-    let auth = await api.gravityAuthState(false);
+    let auth = await api.gravityAuthState(manual);
     if (!current()) return;
     if (manual && auth.current?.signedIn && auth.cli?.supportsUsage && !auth.usageBusy) {
       const subject = auth.current.subject;
@@ -118,8 +142,22 @@ export async function refreshGravityQuick(manual = false) {
       auth = await api.gravityAuthState(false);
       if (!current()) return;
       if (subject && subject === auth.current?.subject) temporary = { subject, usage: result.usage };
-      showToast(t("Antigravity 额度已刷新"));
-    } else if (manual) showToast(t("已刷新本地数据"));
+      showToast(announceCli && auth.cli?.version
+        ? t("已检测到 Antigravity CLI v{0}", auth.cli.version)
+        : t("Antigravity 额度已刷新"));
+    } else if (announceCli) {
+      if (auth.cli?.installed) {
+        showToast(auth.cli.version
+          ? t("已检测到 Antigravity CLI v{0}", auth.cli.version)
+          : t("已检测到 Antigravity CLI"));
+      } else {
+        showToast(t("仍未检测到 agy CLI，请确认已完成安装"));
+      }
+    } else if (manual) {
+      showToast(auth.cli && !auth.cli.installed
+        ? t("请先安装官方 Antigravity CLI (agy)")
+        : t("已刷新本地数据"));
+    }
     snapshot = auth;
   } catch (err) {
     if (current()) {

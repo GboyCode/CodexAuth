@@ -1,4 +1,4 @@
-//! DPAPI-encrypted local vault for shared Antigravity accounts.
+//! OS-encrypted local vault (Windows DPAPI / macOS Keychain) for shared Antigravity accounts.
 use super::cred::{parse_native_credential, NativeCredential};
 use crate::{auth::ms, crypto::Vault, store, Result};
 use serde::{Deserialize, Serialize};
@@ -60,6 +60,8 @@ pub struct AccountVault {
     pub version: u32,
     #[serde(default)]
     pub selected_account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_selection: Option<String>,
     #[serde(default)]
     pub accounts: Vec<VaultAccount>,
 }
@@ -69,6 +71,7 @@ impl Default for AccountVault {
         Self {
             version: VAULT_VERSION,
             selected_account_id: None,
+            pending_selection: None,
             accounts: Vec::new(),
         }
     }
@@ -123,13 +126,13 @@ pub fn validate_label(raw: &str) -> Result<String> {
 
 pub fn upsert_account(
     vault: &mut AccountVault,
+    cipher: &Vault,
     cred: &NativeCredential,
     label: Option<&str>,
     target_id: Option<&str>,
     usage: Option<UsageSnapshot>,
     select: bool,
 ) -> Result<(String, bool)> {
-    let cipher = Vault::open(false)?;
     let encrypted = cipher.protect(&cred.contents)?;
     let now = ms();
     let clean_label = match label.map(str::trim).filter(|s| !s.is_empty()) {
@@ -138,18 +141,17 @@ pub fn upsert_account(
     };
 
     let matched = find_matching(vault, cred);
-    let target_idx = target_id.and_then(|tid| vault.accounts.iter().position(|a| a.id == tid));
-    let mismatch = target_id.is_some() && matched.is_some() && matched != target_idx;
-
-    let idx = matched.or_else(|| {
-        // When re-authenticating an older entry whose subject wasn't known yet, update it in place.
-        target_idx.filter(|&i| {
-            vault.accounts[i].subject.is_none()
-                || cred.subject().is_none()
-                || vault.accounts[i].subject.as_deref() == cred.subject()
-        })
-    });
-
+    if let Some(id) = target_id {
+        let i = vault
+            .accounts
+            .iter()
+            .position(|a| a.id == id)
+            .ok_or("找不到该账号。")?;
+        if matched != Some(i) {
+            return Err("登录的 Google 账号与所选账号不一致，未覆盖任何账号。".into());
+        }
+    }
+    let idx = matched;
     let id = if let Some(i) = idx {
         let account = &mut vault.accounts[i];
         if let Some(name) = clean_label {
@@ -204,18 +206,19 @@ pub fn upsert_account(
     if select {
         vault.selected_account_id = Some(id.clone());
     }
-    Ok((id, mismatch))
+    Ok((id, false))
 }
 
-pub fn sync_credential(account: &mut VaultAccount, cred: &NativeCredential) -> bool {
+pub fn sync_credential(
+    account: &mut VaultAccount,
+    cipher: &Vault,
+    cred: &NativeCredential,
+) -> bool {
     if account.digest == cred.digest
         && account.content_hash.as_deref() == Some(cred.content_hash.as_str())
     {
         return false;
     }
-    let Ok(cipher) = Vault::open(false) else {
-        return false;
-    };
     let Ok(enc) = cipher.protect(&cred.contents) else {
         return false;
     };
@@ -238,10 +241,62 @@ pub fn sync_credential(account: &mut VaultAccount, cred: &NativeCredential) -> b
     true
 }
 
-pub fn decrypt_credentials(account: &VaultAccount) -> Result<NativeCredential> {
-    let cipher = Vault::open(true)?;
+pub fn decrypt_credentials(account: &VaultAccount, cipher: &Vault) -> Result<NativeCredential> {
     let raw = cipher.unprotect(&account.credentials_enc)?;
-    parse_native_credential(&raw)
+    let parsed = parse_native_credential(&raw)?;
+    if parsed.digest != account.digest
+        || account
+            .content_hash
+            .as_ref()
+            .is_some_and(|s| s != &parsed.content_hash)
+        || matches!((account.subject.as_deref(),parsed.subject()),(Some(a),Some(b)) if a!=b)
+    {
+        return Err("凭据与索引身份不一致。".into());
+    }
+    Ok(parsed)
+}
+
+// The vault is durable before touching the shared login. If the process dies
+// between writes, the native credential is authoritative on the next launch.
+pub fn reconcile(vault: &mut AccountVault, current: Option<&NativeCredential>) {
+    vault.selected_account_id = current
+        .and_then(|c| find_matching(vault, c))
+        .map(|i| vault.accounts[i].id.clone());
+    vault.pending_selection = None;
+}
+
+pub fn activate(
+    root: &Path,
+    home: &Path,
+    vault: &mut AccountVault,
+    id: &str,
+    target: &NativeCredential,
+    previous: Option<&str>,
+) -> Result<()> {
+    vault.pending_selection = Some(id.to_owned());
+    save(root, vault)?;
+    let result =
+        super::cred::compare_and_write_native(home, &target.contents, previous).and_then(|_| {
+            vault.selected_account_id = Some(id.to_owned());
+            vault.pending_selection = None;
+            save(root, vault)
+        });
+    if let Err(e) = result {
+        // Never undo an external switch or a fresh token rotation.
+        if e.message != super::cred::CREDENTIAL_CONFLICT {
+            if let Some(before) = previous {
+                if super::cred::read_native_raw(home)?.is_some_and(|(s, _)| *s == *target.contents)
+                {
+                    super::cred::compare_and_write_native(home, before, Some(&target.contents))?;
+                }
+            }
+        }
+        let live = super::cred::read_native_credential(home)?;
+        reconcile(vault, live.as_ref());
+        save(root, vault)?;
+        return Err(e);
+    }
+    Ok(())
 }
 
 pub fn rename_account(vault: &mut AccountVault, id: &str, label: &str) -> Result<()> {
@@ -307,15 +362,27 @@ mod tests {
         parse_native_credential(&raw).unwrap()
     }
 
+    fn test_vault() -> Vault {
+        #[cfg(target_os = "macos")]
+        {
+            Vault::from_secret(b"isolated-test-secret").unwrap()
+        }
+        #[cfg(windows)]
+        {
+            Vault::open(false).unwrap()
+        }
+    }
+
     #[test]
-    fn dpapi_vault_saves_deduplicates_renames_and_deletes() {
+    fn vault_saves_deduplicates_renames_and_deletes() {
         let tmp = tempfile::tempdir().unwrap();
+        let cipher = test_vault();
         let mut vault = load(tmp.path()).unwrap();
         assert!(vault.accounts.is_empty());
 
         let c1 = sample_cred("sub-1", "one@example.com", "rt-1");
         let (id1, mismatch1) =
-            upsert_account(&mut vault, &c1, Some("主号"), None, None, true).unwrap();
+            upsert_account(&mut vault, &cipher, &c1, Some("主号"), None, None, true).unwrap();
         assert!(!mismatch1);
         assert_eq!(vault.accounts.len(), 1);
         assert_eq!(vault.selected_account_id.as_deref(), Some(id1.as_str()));
@@ -323,14 +390,14 @@ mod tests {
         // Re-saving same subject updates token in place without duplicating or wiping display_name.
         let c1_refreshed = sample_cred("sub-1", "one@example.com", "rt-1-new");
         let (id1_again, _) =
-            upsert_account(&mut vault, &c1_refreshed, None, None, None, false).unwrap();
+            upsert_account(&mut vault, &cipher, &c1_refreshed, None, None, None, false).unwrap();
         assert_eq!(id1, id1_again);
         assert_eq!(vault.accounts.len(), 1);
         assert_eq!(vault.accounts[0].display_name, "主号");
 
         // Second distinct account.
         let c2 = sample_cred("sub-2", "two@example.com", "rt-2");
-        let (id2, _) = upsert_account(&mut vault, &c2, None, None, None, false).unwrap();
+        let (id2, _) = upsert_account(&mut vault, &cipher, &c2, None, None, None, false).unwrap();
         assert_ne!(id1, id2);
         assert_eq!(vault.accounts.len(), 2);
         assert_eq!(vault.accounts[1].display_name, "two@example.com");
@@ -338,13 +405,28 @@ mod tests {
         save(tmp.path(), &vault).unwrap();
         let reloaded = load(tmp.path()).unwrap();
         assert_eq!(reloaded.accounts.len(), 2);
-        let decrypted = decrypt_credentials(&reloaded.accounts[0]).unwrap();
+        let decrypted = decrypt_credentials(&reloaded.accounts[0], &cipher).unwrap();
         assert_eq!(
             decrypted.refresh_token.as_deref().map(String::as_str),
             Some("rt-1-new")
         );
 
         let mut edited = reloaded;
+        assert!(upsert_account(
+            &mut edited,
+            &cipher,
+            &c2,
+            Some("wrong"),
+            Some(&id1),
+            None,
+            false
+        )
+        .is_err());
+        assert_eq!(edited.accounts[1].display_name, "two@example.com");
+        edited.pending_selection = Some(id2.clone());
+        reconcile(&mut edited, Some(&c1));
+        assert_eq!(edited.selected_account_id.as_deref(), Some(id1.as_str()));
+        assert!(edited.pending_selection.is_none());
         rename_account(&mut edited, &id2, "工作号").unwrap();
         assert_eq!(edited.accounts[1].display_name, "工作号");
         delete_account(&mut edited, &id1).unwrap();
@@ -354,10 +436,11 @@ mod tests {
 
     #[test]
     fn sync_credential_updates_refreshed_access_token_with_same_refresh_token() {
+        let cipher = test_vault();
         let mut vault = AccountVault::default();
         let c1 = sample_cred("sub-1", "one@example.com", "rt-same");
-        upsert_account(&mut vault, &c1, Some("主号"), None, None, true).unwrap();
-        assert!(!sync_credential(&mut vault.accounts[0], &c1));
+        upsert_account(&mut vault, &cipher, &c1, Some("主号"), None, None, true).unwrap();
+        assert!(!sync_credential(&mut vault.accounts[0], &cipher, &c1));
 
         let refreshed_raw = c1
             .contents
@@ -366,10 +449,10 @@ mod tests {
         let c1_fresh = parse_native_credential(&refreshed_raw).unwrap();
         assert_eq!(c1.digest, c1_fresh.digest);
         assert_ne!(c1.content_hash, c1_fresh.content_hash);
-        assert!(sync_credential(&mut vault.accounts[0], &c1_fresh));
+        assert!(sync_credential(&mut vault.accounts[0], &cipher, &c1_fresh));
         assert_eq!(vault.accounts[0].tier.as_deref(), Some("Ultra"));
-        let decrypted = decrypt_credentials(&vault.accounts[0]).unwrap();
+        let decrypted = decrypt_credentials(&vault.accounts[0], &cipher).unwrap();
         assert_eq!(decrypted.access_token.as_str(), "ya29.sub-1-fresh");
-        assert!(!sync_credential(&mut vault.accounts[0], &c1_fresh));
+        assert!(!sync_credential(&mut vault.accounts[0], &cipher, &c1_fresh));
     }
 }

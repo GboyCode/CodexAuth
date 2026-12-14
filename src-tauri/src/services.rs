@@ -261,6 +261,7 @@ impl Workers {
                 use notify::{event::ModifyKind, EventKind, RecursiveMode, Watcher};
                 let dir = PathBuf::from(string(&a[1])?);
                 let base = dir.clone();
+                let canonical = dir.canonicalize().unwrap_or_else(|_| dir.clone());
                 let tx = tx.clone();
                 let mut watcher =
                     notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
@@ -274,7 +275,10 @@ impl Workers {
                             _ => "rename",
                         };
                         for p in e.paths {
-                            if let Ok(name) = p.strip_prefix(&base) {
+                            if let Ok(name) = p
+                                .strip_prefix(&base)
+                                .or_else(|_| p.strip_prefix(&canonical))
+                            {
                                 stream(&tx, id, kind, json!(name));
                             }
                         }

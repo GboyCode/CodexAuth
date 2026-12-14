@@ -75,8 +75,12 @@ fn read(db: &mut DB) -> Value {
 
 pub fn legacy(app_data: &Path) -> Value {
     std::panic::catch_unwind(|| {
-        let dir = app_data.join("coding-auth/Local Storage/leveldb");
-        snapshot(&dir).map(|mut db| read(&mut db))
+        ["coding-auth", "codexauth-switch"]
+            .into_iter()
+            .find_map(|folder| {
+                let dir = app_data.join(folder).join("Local Storage/leveldb");
+                snapshot(&dir).map(|mut db| read(&mut db))
+            })
     })
     .ok()
     .flatten()

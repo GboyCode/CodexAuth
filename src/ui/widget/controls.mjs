@@ -195,8 +195,8 @@ export function wireControls(refreshGravity) {
       resetRestartConfirm();
     }
   });
-  els.mainBtn.addEventListener("click", () => isMacPanel ? api.showMainWindow()
-    : api.showMainWindow(widgetState.gravity ? "gravity" : "codex"));
+  els.mainBtn.addEventListener("click", () =>
+    api.showMainWindow(widgetState.gravity ? "gravity" : "codex"));
   els.hideBtn.addEventListener("click", () => api.hideWidget());
   els.dockCollapseBtn?.addEventListener("click", async (event) => {
     event.stopPropagation();

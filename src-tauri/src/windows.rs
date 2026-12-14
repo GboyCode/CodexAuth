@@ -23,10 +23,10 @@ pub fn build(app: &AppHandle, label: &str, page: &str) -> Result<Window> {
         if let Some(lang @ ("en" | "zh-CN")) = settings["language"].as_str() {
             preferences["codexauth.language"] = json!(lang);
         }
-        if label == "main" {
-            if let Some(provider) = shell.pending_provider.lock().unwrap().take() {
-                preferences["__initialProvider"] = json!(provider);
-            }
+    }
+    if label == "main" {
+        if let Some(provider) = shell.pending_provider.lock().unwrap().take() {
+            preferences["__initialProvider"] = json!(provider);
         }
     }
     let init = include_str!("bridge.js")

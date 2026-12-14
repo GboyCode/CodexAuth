@@ -66,6 +66,7 @@ pub struct GravityAuto {
     pub cached_usage: Option<UsageSnapshot>,
     pub dismissed: Vec<String>,
     pub warning: Option<GravityWarning>,
+    pub verifying: Option<(String, String, i64)>,
     pub pending_refresh: Option<(Option<String>, Option<String>)>,
 }
 
@@ -88,6 +89,7 @@ impl GravityAuto {
             cached_usage: None,
             dismissed: Vec::new(),
             warning: None,
+            verifying: None,
             pending_refresh: None,
         }
     }
@@ -429,6 +431,22 @@ pub fn is_candidate_depleted(account: &VaultAccount, now_ms: i64) -> bool {
         .any(|bucket| bucket.remaining_percent <= 2.0 && bucket_still_active(bucket, now_ms))
 }
 
+pub fn verified_candidate(account: &VaultAccount, now: i64, max_age: i64) -> bool {
+    let Some(usage) = account.usage.as_ref() else {
+        return false;
+    };
+    if !(0..=max_age).contains(&now.saturating_sub(usage.checked_at))
+        || is_candidate_depleted(account, now)
+    {
+        return false;
+    }
+    let (session, weekly) = gemini_buckets(usage);
+    [session, weekly]
+        .into_iter()
+        .flatten()
+        .any(|b| bucket_still_active(b, now) && b.remaining_percent > 2.)
+}
+
 fn effective_remaining(bucket: Option<&UsageBucket>, now_ms: i64) -> Option<f64> {
     let b = bucket?;
     if b.resets_at.is_some_and(|r| r <= now_ms) {
@@ -632,6 +650,10 @@ mod tests {
             lower,
             higher,
         ];
+        assert!(!verified_candidate(&all[1], now, 60000));
+        assert!(!verified_candidate(&all[2], now, 60000));
+        assert!(verified_candidate(&all[4], now, 60000));
+        assert!(!verified_candidate(&all[4], now + 60001, 60000));
         let picked = select_candidate(&all, "src", now);
         assert_eq!(picked.map(|a| a.id.as_str()), Some("higher"));
 

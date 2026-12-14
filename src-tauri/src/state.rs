@@ -33,12 +33,9 @@ impl Core {
         }
         let invalidate =
             patch.get("autoResetOnWeeklyLimit").is_some() || patch["autoSwitchOnLimit"] == false;
-        #[cfg(windows)]
         let gravity_cancel = patch["autoSwitchOnLimit"] == false;
-        #[cfg(windows)]
         let gravity_re_enabled =
             patch["autoSwitchOnLimit"] == true && self.store.setting("autoSwitchOnLimit") != true;
-        #[cfg(windows)]
         let gravity_refresh_now =
             patch["autoRefreshQuota"] == true && self.store.setting("autoRefreshQuota") == false;
         self.store.edit(|idx| {
@@ -51,20 +48,17 @@ impl Core {
         if invalidate {
             self.invalidate()?
         }
-        #[cfg(windows)]
-        {
-            if gravity_cancel {
-                let _ = self.cancel_gravity_countdown(false);
-            }
-            if gravity_re_enabled {
-                self.gravity_auto.dismissed.clear();
-                if self.store.setting("autoRefreshQuota") != false {
-                    self.gravity_auto.next_refresh = ms() + 1500;
-                }
-            }
-            if gravity_refresh_now {
+        if gravity_cancel {
+            let _ = self.cancel_gravity_countdown(false);
+        }
+        if gravity_re_enabled {
+            self.gravity_auto.dismissed.clear();
+            if self.store.setting("autoRefreshQuota") != false {
                 self.gravity_auto.next_refresh = ms() + 1500;
             }
+        }
+        if gravity_refresh_now {
+            self.gravity_auto.next_refresh = ms() + 1500;
         }
         Ok(())
     }
@@ -162,6 +156,9 @@ impl Core {
         v["storeRoot"] = json!(s.root);
         v["autoRecovery"] = recovery;
         v["accountLogin"] = self.login.status.clone();
+        v["legacyCodexAuth"] = self.legacy_codexauth_info();
+        v["showUpgrade"] =
+            json!(!s.profile.isolated && s.index["codexAuthMigration"]["completed"] != true);
         v
     }
     pub fn dashboard(&self) -> V {
@@ -207,10 +204,7 @@ impl Core {
             .map(|r| r["displayName"].clone())
             .or_else(|| live.as_ref().map(|a| a.identity["email"].clone()));
         let rows=self.store.rows().iter().map(|r|json!({"id":r["id"],"displayName":r["displayName"],"isActive":if k.is_empty(){r["id"]==self.store.index["activeAccountId"]}else{key(&r["identity"])==k}})).collect::<Vec<_>>();
-        #[cfg(windows)]
         let gravity = self.gravity_menu().unwrap_or_default();
-        #[cfg(not(windows))]
-        let gravity = V::Null;
         self.ui(
             "tray",
             json!([

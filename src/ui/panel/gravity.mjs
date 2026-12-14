@@ -12,7 +12,7 @@ export async function refreshGravity(forceCli = false) {
 }
 
 export function wireGravity() {
-  if (api.platform !== "win32") return;
+  if (!api.gravityAuthState) return;
   shared = createGravityShared();
   shared.wire();
   const primary = document.getElementById("gravityPrimaryOpen");
@@ -29,8 +29,12 @@ export function wireGravity() {
     });
     shared.paint();
   };
-  window.addEventListener("focus", () => refreshGravity());
-  document.addEventListener("visibilitychange", () => refreshGravity());
+  const refreshOnReturn = () => {
+    const cli = shared.getSnapshot()?.cli;
+    refreshGravity(Boolean(cli && (!cli.installed || !cli.supportsUsage)));
+  };
+  window.addEventListener("focus", refreshOnReturn);
+  document.addEventListener("visibilitychange", refreshOnReturn);
   document.addEventListener("languagechange", () => refreshGravity());
   document.addEventListener("settingschange", () => shared?.paint());
 }

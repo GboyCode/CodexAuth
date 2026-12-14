@@ -120,13 +120,15 @@ impl Store {
     pub fn blob(&self, id: &str) -> PathBuf {
         self.root.join("accounts").join(format!("{id}.{EXT}"))
     }
-    fn vault(&mut self, existing: bool) -> Result<&Vault> {
+    pub(crate) fn vault(&mut self, existing: bool) -> Result<&Vault> {
         if self.profile.vault.is_none() {
             if self.profile.isolated && cfg!(target_os = "macos") {
                 return Err("开发环境禁止使用真实钥匙串。".into());
             }
-            let mut required =
-                existing || self.profile.verify || self.root.join("switch.pending").try_exists()?;
+            let mut required = existing
+                || self.profile.verify
+                || self.root.join("switch.pending").try_exists()?
+                || self.root.join("antigravity/vault.json").try_exists()?;
             for dir in ["accounts", "backups", "before-tauri-v1/accounts"] {
                 let path = self.root.join(dir);
                 if !required && path.try_exists()? {
@@ -418,6 +420,16 @@ impl Store {
         items: Vec<(Auth, String, bool, bool)>,
         active: bool,
     ) -> Result<()> {
+        self.save_batch_with(items, active, |_| Ok(()))
+    }
+
+    // Stage metadata and verify the new blobs before committing the same index.
+    pub fn save_batch_with(
+        &mut self,
+        items: Vec<(Auth, String, bool, bool)>,
+        active: bool,
+        finish: impl FnOnce(&mut Store) -> Result<()>,
+    ) -> Result<()> {
         self.writable()?;
         let prev = self.index.clone();
         let mut undo = vec![];
@@ -473,6 +485,7 @@ impl Store {
                     v.retain(|s| *s != k)
                 }
             }
+            finish(self)?;
             self.installations(
                 current.or_else(|| self.pos(text(&self.index["activeAccountId"])).ok()),
             );

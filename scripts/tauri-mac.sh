@@ -23,11 +23,8 @@ fi
 plist="$app/Contents/Info.plist"
 test "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "$version"
 plutil -replace LSUIElement -bool true "$plist"
-assets="${CODEXAUTH_ICON_RESOURCES:-$PWD/release/precompiled-icons}"
-if [[ -f "$assets/Assets.car" ]]; then
-  cp "$assets/Assets.car" "$app/Contents/Resources/Assets.car"
-  plutil -replace CFBundleIconName -string Icon "$plist"
-fi
+# Ship the tracked CapySwitch icon. A local Electron Assets.car can override it.
+cmp src-tauri/icons/icon.icns "$app/Contents/Resources/icon.icns"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 exe=$(plutil -extract CFBundleExecutable raw "$plist")
@@ -36,9 +33,13 @@ if [[ "$arch" == "$(node -p 'process.arch')" ]]; then
 fi
 mkdir -p release
 stage=$(mktemp -d)
-trap 'rm -f "$stage/Applications"; rm -r "$stage/CapySwitch.app"; rmdir "$stage"' EXIT
+trap 'rm -f "$stage/Applications" "$stage/.VolumeIcon.icns" "$stage/Upgrade.txt"; rm -r "$stage/CapySwitch.app"; rmdir "$stage"' EXIT
 ditto "$app" "$stage/CapySwitch.app"
 ln -s /Applications "$stage/Applications"
+cp docs/releases/upgrade.txt "$stage/Upgrade.txt"
+cp src-tauri/icons/icon.icns "$stage/.VolumeIcon.icns"
+if command -v SetFile >/dev/null; then SetFile -a C "$stage"; fi
 hdiutil create -ov -volname "CapySwitch" -srcfolder "$stage" -format UDZO "$image"
 hdiutil verify "$image" >/dev/null
+node scripts/compat-installer.js "$image"
 echo "Verified $image"

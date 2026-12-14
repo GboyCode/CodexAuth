@@ -1,0 +1,13 @@
+CodexAuth 全面升级为 CapySwitch
+
+1. 从菜单栏退出 CodexAuth Switch。将 CapySwitch 拖入“应用程序”。
+2. 首次打开 CapySwitch，选择导入，按系统提示允许钥匙串访问。
+3. 核对账号和当前登录，在“系统设置 → 通用 → 登录项”关闭旧版。
+4. 新增 Antigravity 支持。使用官方 agy CLI 添加账号和查询 Gemini 额度。
+
+CodexAuth is now CapySwitch
+
+1. Quit CodexAuth Switch from the menu bar. Drag CapySwitch to Applications.
+2. Open CapySwitch, choose Import and allow Keychain access when prompted.
+3. Verify your accounts and disable the old app in System Settings → General → Login Items.
+4. To sign in to Antigravity and check Gemini quotas, install the official agy CLI.

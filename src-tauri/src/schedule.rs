@@ -175,7 +175,6 @@ impl Core {
         if self.login.busy() && t >= self.login.deadline {
             self.end_login("error", "登录超时，请重试。")
         }
-        #[cfg(windows)]
         if self.gravity_flow.check_timeout() {
             let _ = self.ui("emit", json!(["*","state:changed",{"scope":"gravity"}]));
         }
@@ -197,11 +196,13 @@ impl Core {
             }
         }
         if t >= self.schedule.update {
-            self.schedule.update = i64::MAX;
+            // Retry when a quiet launch later becomes visible.
+            self.schedule.update = t + 15000;
             if ["main", "widget"]
                 .iter()
                 .any(|k| self.ui("visible", json!([k])).is_ok_and(|v| v == true))
             {
+                self.schedule.update = t + 86400000;
                 self.update(true, None)
             }
         }
@@ -215,14 +216,12 @@ impl Core {
             }
             self.schedule.recovery = ms() + if self.recovery.counting() { 500 } else { 3000 };
         }
-        #[cfg(windows)]
         if !self.recovery.counting() {
             self.gravity_tick(elapsed);
         }
         if self.recovery.counting() {
             return;
         }
-        #[cfg(windows)]
         if self.gravity_auto.counting() {
             return;
         }

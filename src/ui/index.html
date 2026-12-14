@@ -33,10 +33,43 @@
         <svg aria-hidden="true" viewBox="0 0 12 12"><path d="m1.5 1.5 9 9m0-9-9 9"/></svg>
       </button>
     </div>
+    <dialog id="upgradeDialog" class="confirm-dialog" aria-labelledby="upgradeTitle">
+      <div class="upgrade-main">
+        <div class="upgrade-marks" aria-hidden="true">
+          <img class="old-mark" src="./assets/provider-codex.png" alt="" />
+          <span>→</span>
+          <img class="new-mark" src="./assets/codex-color.svg" alt="" />
+        </div>
+        <h2 id="upgradeTitle" data-i18n="CodexAuth 全面升级为 CapySwitch">CodexAuth 全面升级为 CapySwitch</h2>
+        <p class="upgrade-sub" data-i18n="在一个面板里管理 Codex 和 Antigravity 的账号与额度">在一个面板里管理 Codex 和 Antigravity 的账号与额度</p>
+        <section>
+          <img src="./assets/provider-antigravity.svg" alt="" />
+          <div><strong data-i18n="新增 Antigravity 支持">新增 Antigravity 支持</strong>
+          <p data-i18n="切换 Google 账号，查看 Gemini 的 5 小时和每周剩余额度。登录和查询额度需安装官方 agy CLI。">切换 Google 账号，查看 Gemini 的 5 小时和每周剩余额度。登录和查询额度需安装官方 agy CLI。</p></div>
+        </section>
+        <section>
+          <img src="./assets/provider-codex.png" alt="" />
+          <div><strong data-i18n="继续使用原有 Codex 账号">继续使用原有 Codex 账号</strong>
+          <p data-i18n="有效凭证可直接沿用，原版账号数据和当前登录保持不变。">有效凭证可直接沿用，原版账号数据和当前登录保持不变。</p></div>
+        </section>
+      </div>
+      <footer>
+        <div role="status" aria-live="polite">
+          <strong id="upgradeStatus"></strong>
+          <p id="upgradeDetail"></p>
+          <button id="upgradeStartup" type="button" class="ghost-btn" hidden data-i18n="启用 CapySwitch 登录时启动">启用 CapySwitch 登录时启动</button>
+          <p id="upgradeError" hidden></p>
+        </div>
+        <div class="dialog-actions">
+          <button id="upgradeLater" type="button" class="ghost-btn" autofocus></button>
+          <button id="upgradeAction" type="button" class="primary-btn"></button>
+        </div>
+      </footer>
+    </dialog>
     <main class="shell">
       <section class="topbar">
         <h1>CapySwitch</h1>
-        <div class="provider-tabs" role="group" data-windows-only aria-label="平台" data-i18n-aria-label="平台">
+        <div class="provider-tabs" role="group" aria-label="平台" data-i18n-aria-label="平台">
           <button type="button" id="codexTab" class="provider-button" aria-pressed="true"><img src="./assets/provider-codex.png" alt="" draggable="false" />Codex</button>
           <button type="button" id="gravityTab" class="provider-button" aria-pressed="false"><img src="./assets/provider-antigravity.svg" alt="" draggable="false" />Antigravity</button>
         </div>
@@ -62,6 +95,15 @@
           </div>
           <button id="autoRecoverySummary" class="status-link" aria-haspopup="dialog" data-i18n="自动切换：关闭">自动切换：关闭</button>
         </section>
+        <section id="legacyCodexBanner" class="gravity-cli-banner legacy-codex-banner" hidden>
+          <div class="gravity-cli-copy">
+            <strong id="legacyCodexTitle" data-i18n="检测到本机原版 CodexAuth 账号">检测到本机原版 CodexAuth 账号</strong>
+            <p id="legacyCodexDesc" class="small-copy" data-i18n="可一键只读导入已保存的 Codex 账号，原版 CodexAuth 数据保持不变。">可一键只读导入已保存的 Codex 账号，原版 CodexAuth 数据保持不变。</p>
+          </div>
+          <div class="gravity-cli-actions">
+            <button id="importCodexAuthBannerBtn" class="primary-btn" type="button" data-i18n="一键导入">一键导入</button>
+          </div>
+        </section>
         <section class="account-toolbar">
           <h2><span id="savedAccountsTitle" data-i18n="已保存账号">已保存账号</span> <span id="accountCount" class="count-label">0</span></h2>
           <div class="toolbar-actions">
@@ -79,7 +121,7 @@
         <div class="account-list scrolling-cards" id="accountList" role="region" aria-labelledby="savedAccountsTitle" tabindex="0"></div>
       </section>
 
-      <section id="gravityPage" class="page" data-windows-only>
+      <section id="gravityPage" class="page">
         <section class="current-account-bar">
           <div class="current-account-identity">
             <div class="gravity-identity-label">
@@ -91,6 +133,17 @@
           <div class="gravity-hero-actions">
             <button id="gravityUsageBtn" class="status-link" type="button" hidden data-i18n="刷新额度">刷新额度</button>
             <button id="gravityPrimaryOpen" class="status-link" type="button" data-i18n="打开 Antigravity">打开 Antigravity</button>
+          </div>
+        </section>
+
+        <section id="gravityCliBanner" class="gravity-cli-banner" hidden>
+          <div class="gravity-cli-copy">
+            <strong id="gravityCliTitle" data-i18n="未检测到官方 Antigravity CLI (agy)">未检测到官方 Antigravity CLI (agy)</strong>
+            <p id="gravityCliDesc" class="small-copy" data-i18n="粘贴授权码绑定多账号与读取剩余额度均依赖官方 agy CLI。安装完成后点击右侧刷新即可启用。">粘贴授权码绑定多账号与读取剩余额度均依赖官方 agy CLI。安装完成后点击右侧刷新即可启用。</p>
+          </div>
+          <div class="gravity-cli-actions">
+            <button id="gravityCliInstallBtn" class="primary-btn" type="button" data-i18n="前往官方下载安装 ↗">前往官方下载安装 ↗</button>
+            <button id="gravityCliRefreshBtn" class="ghost-btn" type="button" data-i18n="刷新安装状态">刷新安装状态</button>
           </div>
         </section>
 
@@ -124,17 +177,6 @@
           <div id="gravitySharedEmpty" class="empty-state" hidden>
             <p data-i18n="还没有保存 Antigravity 账号。添加后可一键切换账号、自动重启并查看剩余额度。">还没有保存 Antigravity 账号。添加后可一键切换账号、自动重启并查看剩余额度。</p>
             <button id="gravityEmptyAddBtn" class="primary-btn" type="button" data-i18n="添加账号">添加账号</button>
-          </div>
-        </section>
-
-        <section id="gravityCliBanner" class="gravity-cli-banner" hidden>
-          <div class="gravity-cli-copy">
-            <strong id="gravityCliTitle" data-i18n="未检测到官方 Antigravity CLI (agy)">未检测到官方 Antigravity CLI (agy)</strong>
-            <p id="gravityCliDesc" class="small-copy" data-i18n="粘贴授权码绑定多账号与读取剩余额度均依赖官方 agy CLI。安装完成后点击右侧刷新即可启用。">粘贴授权码绑定多账号与读取剩余额度均依赖官方 agy CLI。安装完成后点击右侧刷新即可启用。</p>
-          </div>
-          <div class="gravity-cli-actions">
-            <button id="gravityCliInstallBtn" class="primary-btn" type="button" data-i18n="前往官方下载安装 ↗">前往官方下载安装 ↗</button>
-            <button id="gravityCliRefreshBtn" class="ghost-btn" type="button" data-i18n="刷新安装状态">刷新安装状态</button>
           </div>
         </section>
       </section>
@@ -197,6 +239,7 @@
 
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
     <div id="transferMenu" class="action-menu" popover aria-label="账号迁移" data-i18n-aria-label="账号迁移">
+      <button id="importCodexAuthBtn" type="button" hidden data-i18n="从本机 CodexAuth 导入">从本机 CodexAuth 导入</button>
       <button id="importCredentialsBtn" type="button" data-i18n="导入凭证文件">导入凭证文件</button>
       <button id="exportCredentialsBtn" type="button" data-i18n="导出账号凭证">导出账号凭证</button>
     </div>
@@ -221,7 +264,13 @@
         <label for="gravityAuthLabelInput" data-i18n="备注（选填）">备注（选填）</label>
         <input id="gravityAuthLabelInput" class="name-input dialog-input" maxlength="48" autocomplete="off" placeholder="例如：工作账号" data-i18n-placeholder="例如：工作账号" />
         <p class="small-copy" data-i18n="通过官方 agy CLI 打开 Google 授权页；登录后将授权码粘贴回来即可加密保存，不覆盖当前已登录的 Antigravity 账号。">通过官方 agy CLI 打开 Google 授权页；登录后将授权码粘贴回来即可加密保存，不覆盖当前已登录的 Antigravity 账号。</p>
-        <p id="gravityAuthAddCliNote" class="small-copy gravity-warn-copy" hidden data-i18n="当前未检测到官方 agy CLI，暂无法启动粘贴授权码登录；可先保存本机已有登录或前往安装 CLI。">当前未检测到官方 agy CLI，暂无法启动粘贴授权码登录；可先保存本机已有登录或前往安装 CLI。</p>
+        <div id="gravityAuthAddCliBox" class="gravity-dialog-cli-box" hidden>
+          <p id="gravityAuthAddCliNote" class="small-copy gravity-warn-copy" data-i18n="当前未检测到官方 agy CLI，暂无法启动粘贴授权码登录；可先保存本机已有登录或前往安装 CLI。">当前未检测到官方 agy CLI，暂无法启动粘贴授权码登录；可先保存本机已有登录或前往安装 CLI。</p>
+          <div class="gravity-dialog-cli-actions">
+            <button id="gravityDialogCliInstallBtn" type="button" class="primary-btn" data-i18n="前往官方下载安装 ↗">前往官方下载安装 ↗</button>
+            <button id="gravityDialogCliRefreshBtn" type="button" class="ghost-btn" data-i18n="刷新安装状态">刷新安装状态</button>
+          </div>
+        </div>
         <div class="dialog-actions">
           <button id="gravityDialogSaveCurrentBtn" type="button" class="ghost-btn" data-i18n="保存当前登录">保存当前登录</button>
           <button id="gravityDialogStartLoginBtn" type="button" class="primary-btn" data-i18n="登录新账号">登录新账号</button>
@@ -295,12 +344,12 @@
           </div>
           <label class="toggle-row"><span id="restartAfterSwitchLabel" data-i18n="切换后重启 Agent">切换后重启 Agent</span><input id="restartAfterSwitch" type="checkbox" checked /></label>
           <label class="toggle-row"><span><span data-i18n="后台自动刷新额度">后台自动刷新额度</span><small class="setting-note" data-i18n="Codex 与 Antigravity 均支持全账号错时刷新；Antigravity 活跃对话自动加速，到点自动复核">Codex 与 Antigravity 均支持全账号错时刷新；Antigravity 活跃对话自动加速，到点自动复核</small></span><input id="autoRefreshQuota" type="checkbox" checked /></label>
-          <label class="toggle-row"><span><span data-i18n="备用账号定时保活">备用账号定时保活</span><span data-windows-only class="codex-only-tag" data-i18n="仅 Codex">仅 Codex</span><small class="setting-note" data-i18n="启动、唤醒及每 6 小时检查，按需联网续期。额度查询也可能触发续期。">启动、唤醒及每 6 小时检查，按需联网续期。额度查询也可能触发续期。</small></span><input id="tokenKeepAlive" type="checkbox" checked /></label>
+          <label class="toggle-row"><span><span data-i18n="备用账号定时保活">备用账号定时保活</span><span class="codex-only-tag" data-i18n="仅 Codex">仅 Codex</span><small class="setting-note" data-i18n="启动、唤醒及每 6 小时检查，按需联网续期。额度查询也可能触发续期。">启动、唤醒及每 6 小时检查，按需联网续期。额度查询也可能触发续期。</small></span><input id="tokenKeepAlive" type="checkbox" checked /></label>
           <div id="loginItemControl" hidden>
             <label class="toggle-row"><span data-i18n="登录时启动">登录时启动</span><input id="launchAtLogin" type="checkbox" /></label>
             <p id="loginItemStatus" class="small-copy" role="status"></p>
           </div>
-          <label class="toggle-row"><span><span data-i18n="额度用尽时自动切换">额度用尽时自动切换</span><small class="setting-note" data-i18n="Codex 自动切号并续任务；Antigravity 额度归零时弹窗倒计时按缓存切号（不续任务）">Codex 自动切号并续任务；Antigravity 额度归零时弹窗倒计时按缓存切号（不续任务）</small></span><input id="autoSwitchOnLimit" type="checkbox" aria-describedby="autoSwitchHelp" /></label>
+          <label class="toggle-row"><span><span data-i18n="额度用尽时自动切换">额度用尽时自动切换</span><small class="setting-note" data-i18n="Codex 自动切号并续任务；Antigravity 额度归零时核验备用账号，倒计时后切换（不续任务）">Codex 自动切号并续任务；Antigravity 额度归零时核验备用账号，倒计时后切换（不续任务）</small></span><input id="autoSwitchOnLimit" type="checkbox" aria-describedby="autoSwitchHelp" /></label>
           <div class="countdown-setting">
             <label for="autoSwitchCountdownSeconds" data-i18n="切换倒计时">切换倒计时</label>
             <div class="countdown-controls">

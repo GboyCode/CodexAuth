@@ -8,7 +8,7 @@ import { renderAccountLogin, wireLogin } from "./panel/login.mjs";
 import { paintOverview, patchOverview, wireOverview } from "./panel/overview.mjs";
 import { renderSettings, wireSettings } from "./panel/settings.mjs";
 import { renderStatus, wireStatus } from "./panel/status.mjs";
-import { wireTransfer } from "./panel/transfer.mjs";
+import { renderLegacyImport, wireTransfer } from "./panel/transfer.mjs";
 import { createRefreshQueue, readAccountSnapshot, rememberAccountPatch } from "./shared/refresh.mjs";
 import { api, t } from "./shared/ui.mjs";
 
@@ -26,6 +26,7 @@ function render(snapshot) {
   renderSettings(snapshot);
   renderStatus(snapshot);
   renderAccounts(snapshot);
+  renderLegacyImport(snapshot);
   if (languageChanged) {
     const quotaDashboard = state.quotaDashboard;
     if (quotaDashboard) renderQuotaPanel(quotaDashboard);
@@ -66,7 +67,7 @@ document.querySelectorAll("[data-close-dialog]").forEach((button) => {
 els.widgetBtn.addEventListener("click", () => api.showWidget().catch(report));
 
 api.onStateChanged(payload => {
-  if (payload?.scope === "provider" && api.platform === "win32") {
+  if (payload?.scope === "provider" && api.gravityAuthState) {
     document.getElementById(payload.provider === "gravity" ? "gravityTab" : "codexTab").click();
     return;
   }

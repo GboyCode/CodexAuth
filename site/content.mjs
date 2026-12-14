@@ -4,12 +4,12 @@ export const translations = {
   navStart: "Get started",
   navFaq: "FAQ",
   navDownload: "Free download",
-  heroPill: "Multi-account manager for Codex App",
-  heroTitle1: "Out of quota? Auto-switch.",
-  heroTitle2: "Keep your task going.",
+  heroPill: "CodexAuth is now CapySwitch",
+  heroTitle1: "Codex and Antigravity.",
+  heroTitle2: "One place to switch.",
   heroDescription:
-    "Optional auto-recovery on Windows · Your accounts stay under local control",
-  heroDownload: "Get CodexAuth",
+    "See remaining quotas and switch accounts. Import your saved CodexAuth accounts and keep valid sessions.",
+  heroDownload: "Get CapySwitch",
   heroGithub: "View on GitHub",
   freeOpen: "Free & open source",
   localFirst: "Local first",
@@ -17,7 +17,7 @@ export const translations = {
   previewHint: "Interactive preview · Sample data",
   previewLocal: "LOCAL WORKSPACE",
   appEyebrow: "A LITTLE MORE ORGANIZED",
-  appTitle: "CodexAuth",
+  appTitle: "CapySwitch",
   addAccount: "Add account",
   settings: "Settings",
   localUsage: "Local usage",
@@ -29,12 +29,12 @@ export const translations = {
   statExplanation: "The scope affects local usage only, not the current account quota. Cached input and reasoning output are already included in the totals.",
   restartOnSwitch: "Restart Codex after switching",
   autoSwitch: "Auto-switch when quota runs out",
-  autoSwitchHelp: "Windows: restart Codex and resume the task, with 30 seconds to cancel before switching.",
+  autoSwitchHelp: "Cancel the countdown before switching a quota-interrupted Codex task.",
   autoReset: "Use reset credits automatically",
   autoResetHelp: "Requires auto-switch. When no account is available, use one reset credit for a backup account with exhausted weekly quota. You can cancel before it is used.",
   screenshotsTitle: "View the desktop interface · Sample accounts",
-  accountsScreenshot: "Accounts and quotas at a glance",
-  settingsScreenshot: "Settings and explanations when you need them",
+  accountsScreenshot: "Antigravity accounts and Gemini quotas",
+  settingsScreenshot: "Import accounts from CodexAuth",
   tabAccounts: "Accounts",
   tabUsage: "Usage",
   widgetButton: "Widget",
@@ -96,9 +96,9 @@ export const translations = {
   feature2Copy:
     "View session and weekly quotas with reset times and clear online, cached, or estimated labels. Choose the local usage scope separately and expand statistics details when needed.",
   feature2Note: "See the status. Make your choice.",
-  feature3Title: "Switch automatically. Keep going.",
+  feature3Title: "Switch when quota runs out.",
   feature3Copy:
-    "On Windows, opt into recovery after a quota interruption. A cancellable countdown, account switch, and quota check come before resuming your task.",
+    "Codex can try to resume quota-interrupted tasks. Antigravity checks a standby account and switches after a countdown. Resume your work manually.",
   feature3Note: "Opt in · Stay in control",
   feature4Title: "Small widget. Clear overview.",
   feature4Copy:
@@ -106,9 +106,9 @@ export const translations = {
   feature4Note: "Hide email addresses when sharing your screen",
   privacyTitle: "Your credentials.<br>Your computer.",
   privacyCopy:
-    "Account snapshots are encrypted using Windows DPAPI or macOS Keychain. Moving to another computer? Transfer them in a password-encrypted credential file.",
+    "Account snapshots are encrypted locally. Move Codex accounts to another computer using a password-protected export.",
   privacyDetail:
-    "Credentials and session history are not uploaded to the project author. Sign-in, quota checks, and token refresh connect to official OpenAI services.",
+    "Sign-in, quota checks and token refresh use OpenAI or Google services. The project author receives no credentials or session history.",
   privacyLink: "Read about credential protection",
   startTitle: "Make yourself at home.",
   startDescription:
@@ -119,24 +119,24 @@ export const translations = {
   step1Link: "Choose your platform",
   step2Title: "Add your accounts",
   step2Copy:
-    "Choose “Add account”, then sign in to a new account or save your current login. To move accounts between computers, import a credential file from “More”.",
+    "Quit CodexAuth and choose Import on first launch. Install the official agy CLI to sign in to Antigravity and check Gemini quotas.",
   step2Tip: "Credentials are encrypted on your computer",
   step3Title: "Switch. Keep creating.",
   step3Copy:
-    "Check your remaining quota and choose an account. Windows users can also opt into automatic recovery.",
+    "Check your remaining quota and choose an account. Turn on automatic switching in Settings if desired.",
   step3Link: "Read the full guide",
   faqTitle: "A few things to know.",
   faqIntro: "Some answers before you get started.",
   faqLink: "Ask a question on GitHub",
   faq1Title: "Is this an official OpenAI app?",
   faq1Copy:
-    "No. CodexAuth Switch is an independently developed open-source project and is not affiliated with OpenAI. It manages your own Codex App accounts and does not provide accounts or subscriptions.",
+    "CapySwitch is independent of OpenAI and Google. Use your own accounts and subscriptions.",
   faq2Title: "Does it cost anything?",
   faq2Copy:
-    "CodexAuth Switch is free and open source under the MIT license. You manage your own Codex / ChatGPT accounts and subscriptions. This tool does not increase or bypass official account quotas.",
+    "CapySwitch is free and open source under the MIT license. You manage your own Codex / ChatGPT accounts and subscriptions. This tool does not increase or bypass official account quotas.",
   faq3Title: "Do Windows and macOS have the same features?",
   faq3Copy:
-    "Both provide account management, quota and local usage views, and credential migration. Automatic switching and task resumption currently target Windows. Native macOS login, Keychain, and full GUI workflows still await end-to-end testing on a real Mac. See the repository and release notes for details.",
+    "Both support Codex and Antigravity account switching, quota checks and local CodexAuth import. Choose Windows x64, Mac with Apple silicon or Intel Mac.",
   faq4Title: "Can this website access my real accounts?",
   faq4Copy:
     "No. This interactive preview uses fictional accounts and sample quotas. It does not read local login files. Download the desktop app to manage real accounts on your own computer.",
@@ -144,12 +144,12 @@ export const translations = {
   faq5Copy:
     "No. Token usage comes from local Codex logs and depends on the available records and selected scope. Quota information includes its source and timestamp. Local statistics are not the complete official history of your account.",
   downloadTitle: "Your flow is waiting.",
-  downloadCopy: "A lightweight local companion for your Codex workflow.",
+  downloadCopy: "Manage Codex and Antigravity accounts on your desktop.",
   downloadButton: "Download on GitHub",
   downloadNote: "Free & open source · No extra account required",
   downloadStar: "Enjoy the app? Give it a star on GitHub",
   footerReleases: "Release notes",
-  disclaimer: "An independent open-source project. Not affiliated with OpenAI.",
+  disclaimer: "Independent open-source project. Unaffiliated with OpenAI or Google.",
   backTop: "Back to top",
 };
 export const messages = {
@@ -188,14 +188,14 @@ export const messages = {
     tabs: "演示页面",
     platforms: "选择操作系统",
     nav: "主要导航",
-    home: "CodexAuth Switch 首页",
+    home: "CapySwitch 首页",
     windows: "选择 .exe 安装包 · Windows x64",
     mac: "选择 .dmg 安装包 · Apple Silicon 用 arm64，Intel 用 x64",
     chart:
       "示例 Token 用量，周一到周日：1.2、2.4、1.8、3.2、0.8、2.0、1.4 百万",
-    title: "CodexAuth Switch — Codex 多账号自动切换与额度管理工具",
+    title: "CapySwitch — Codex 与 Antigravity 多账号切换及额度管理",
     description:
-      "CodexAuth Switch：本地优先的 Codex App 多账号管理工具。Windows 支持额度耗尽后自动切换账号并继续任务。支持 Windows 与 macOS，免费开源。",
+      "CodexAuth 全面升级为 CapySwitch。在 Windows 与 macOS 上管理 Codex 和 Antigravity 账号、切换登录和查看额度。",
   },
   en: {
     autoOff: "Auto-switch: off",
@@ -233,13 +233,13 @@ export const messages = {
     tabs: "Preview pages",
     platforms: "Choose your operating system",
     nav: "Main navigation",
-    home: "CodexAuth Switch home",
+    home: "CapySwitch home",
     windows: "Choose the .exe installer · Windows x64",
     mac: "Choose a .dmg installer · arm64 for Apple Silicon, x64 for Intel",
     chart:
       "Sample token usage from Monday to Sunday: 1.2, 2.4, 1.8, 3.2, 0.8, 2.0, and 1.4 million",
-    title: "CodexAuth Switch — Codex Account Switcher & Quota Manager",
+    title: "CapySwitch — Codex & Antigravity Account Switcher",
     description:
-      "A local-first account manager for Codex App. Automatically switch accounts and resume quota-interrupted tasks on Windows. Free and open source for Windows and macOS.",
+      "CodexAuth is now CapySwitch. Switch Codex and Antigravity accounts and track quotas on Windows and macOS.",
   },
 };

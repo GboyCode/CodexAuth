@@ -131,7 +131,9 @@ pub fn background(app: &AppHandle, op: &str, a: &V, home: &Path, root: &Path) ->
                 Some("codexauth.toagi.cc") => u.path() == "/",
                 Some("ryanlin.me") => u.path() == "/assets/contact/wechat-qr.png",
                 Some("auth.openai.com" | "chatgpt.com") => true,
-                Some("antigravity.google") => u.path() == "/docs/getting-started",
+                Some("antigravity.google") => {
+                    matches!(u.path(), "/docs/getting-started" | "/docs/getting-started/")
+                }
                 Some("accounts.google.com") => {
                     matches!(u.path(), "/o/oauth2/auth" | "/o/oauth2/v2/auth")
                 }
@@ -258,7 +260,7 @@ fn permitted(label: &str, op: &str) -> bool {
     }
     match op {
         "gravity:auth-state" | "gravity:auth-switch" | "gravity:auth-usage" | "gravity:restart" => {
-            cfg!(windows)
+            true
         }
         "gravity:auth-save-current"
         | "gravity:auth-login-start"
@@ -266,9 +268,10 @@ fn permitted(label: &str, op: &str) -> bool {
         | "gravity:auth-login-cancel"
         | "gravity:auth-login-open"
         | "gravity:auth-rename"
-        | "gravity:auth-delete" => cfg!(windows) && label == "main",
-        "gravity:open" => cfg!(windows),
+        | "gravity:auth-delete" => label == "main",
+        "gravity:open" => true,
         "app:version"
+        | "app:open-link"
         | "state:get"
         | "quota:get"
         | "account:check-quota"
@@ -293,8 +296,7 @@ fn permitted(label: &str, op: &str) -> bool {
         | "window:collapse-widget-dock"
         | "window:widget-pointer-enter"
         | "window:widget-pointer-leave" => label == "widget",
-        "app:open-link"
-        | "path:open"
+        "path:open"
         | "updates:check"
         | "settings:update"
         | "account:import-current"
@@ -305,6 +307,7 @@ fn permitted(label: &str, op: &str) -> bool {
         | "account:select-portable"
         | "account:cancel-portable"
         | "account:import-portable"
+        | "account:import-codexauth"
         | "account:update"
         | "account:delete"
         | "quota:refresh-stale"
@@ -323,9 +326,10 @@ fn valid(op: &str, a: &V) -> bool {
             (a[0].is_null() || a[0].is_string()) && (a[1].is_null() || a[1].is_string())
         }
         "gravity:auth-login-submit" => a[0].is_string() && a[1].is_null(),
-        "gravity:auth-login-cancel" | "gravity:auth-login-open" | "gravity:restart" => {
-            a[0].is_null() && a[1].is_null()
-        }
+        "gravity:auth-login-cancel"
+        | "gravity:auth-login-open"
+        | "gravity:restart"
+        | "account:import-codexauth" => a[0].is_null() && a[1].is_null(),
         "gravity:auth-usage" => (a[0].is_null() || a[0].is_string()) && a[1].is_null(),
         "gravity:auth-switch" => a[0].is_string() && (a[1].is_null() || a[1].is_boolean()),
         "gravity:auth-rename" => a[0].is_string() && a[1].is_string(),
@@ -402,12 +406,23 @@ async fn handle(w: &WebviewWindow, op: &str, a: V) -> Result<V> {
         "app:version" => return Ok(json!(env!("CARGO_PKG_VERSION"))),
         "app:open-link" | "path:open" => {
             let app = app.clone();
+            if op == "app:open-link" && label == "main" && a[0] == "startup-settings" {
+                let url = if cfg!(windows) {
+                    "ms-settings:startupapps"
+                } else {
+                    "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"
+                };
+                app.opener()
+                    .open_url(url, None::<&str>)
+                    .map_err(|_| "无法打开系统启动项设置。")?;
+                return Ok(json!({"ok":true}));
+            }
             let (kind, args) = if op == "app:open-link" {
                 let url = match string(&a[0])? {
                     "website" => "https://codexauth.toagi.cc",
                     "github" => "https://github.com/GboyCode/CodexAuth",
                     "developer" => "https://ryanlin.me/assets/contact/wechat-qr.png",
-                    "antigravity-cli" => "https://antigravity.google/docs/getting-started?tab=cli",
+                    "antigravity-cli" => "https://antigravity.google/docs/getting-started/?tab=cli",
                     _ => return Err("链接无效。".into()),
                 };
                 ("open", json!([url]))
@@ -558,6 +573,37 @@ fn verify_store() -> i32 {
         }
     }
 }
+// Keep the 0.2.x lock for our lifetime. Neither manager may rotate the
+// same refresh token in parallel. Electron used a different process name.
+fn lock_previous(app_data: &Path) -> Result<Option<std::fs::File>> {
+    let dir = app_data.join("codex-auth-switcher");
+    if !dir.try_exists()? {
+        return Ok(None);
+    }
+    #[cfg(windows)]
+    let running = crate::win_client::legacy_running()?;
+    #[cfg(target_os = "macos")]
+    let running = std::process::Command::new("/usr/bin/pgrep")
+        .args(["-x", "CodexAuth Switch"])
+        .output()?
+        .status
+        .code()
+        != Some(1);
+    let busy = "请先从托盘或菜单栏退出 CodexAuth Switch，再打开 CapySwitch。\nQuit CodexAuth Switch from the tray or menu bar before opening CapySwitch.";
+    if running {
+        return Err(busy.into());
+    }
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(".tauri.lock"))?;
+    fs2::FileExt::try_lock_exclusive(&lock).map_err(|_| busy)?;
+    if dir.join("switch.pending").try_exists()? {
+        return Err("请先启动 CodexAuth 完成上次中断的切换，再退出并重新打开 CapySwitch。\nOpen CodexAuth to recover the interrupted switch, then quit it and reopen CapySwitch.".into());
+    }
+    Ok(Some(lock))
+}
 fn startup_error(app: &AppHandle, msg: &str) {
     if app.state::<Shell>().smoke {
         eprintln!("Smoke failed: {msg}");
@@ -636,6 +682,15 @@ pub fn launch() {
             }
             tauri::async_runtime::spawn(async move {
                 if !isolated {
+                    match lock_previous(&app_data) {
+                        Ok(lock) => {
+                            app.manage(lock);
+                        }
+                        Err(e) => {
+                            startup_error(&app, &e.message);
+                            return;
+                        }
+                    }
                     let locked = crate::data::mkdir(&root).and_then(|_| {
                         let lock = std::fs::File::options()
                             .create(true)
@@ -700,13 +755,25 @@ pub fn launch() {
 mod tests {
     use super::*;
     #[test]
+    fn legacy_lock_blocks_both_launch_orders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("codex-auth-switcher");
+        std::fs::create_dir(&dir).unwrap();
+        let old = std::fs::File::create(dir.join(".tauri.lock")).unwrap();
+        fs2::FileExt::try_lock_exclusive(&old).unwrap();
+        assert!(lock_previous(tmp.path()).is_err());
+        drop(old);
+        let guard = lock_previous(tmp.path()).unwrap();
+        assert!(lock_previous(tmp.path()).is_err());
+        drop(guard);
+        std::fs::write(dir.join("switch.pending"), "pending").unwrap();
+        assert!(lock_previous(tmp.path()).is_err());
+    }
+
+    #[test]
     fn window_contract() {
         let channels: V = serde_json::from_str(include_str!("channels.json")).unwrap();
         for op in channels.as_object().unwrap().values().filter_map(V::as_str) {
-            if op.starts_with("gravity:") && !cfg!(windows) {
-                assert!(!permitted("main", op));
-                continue;
-            }
             assert!(
                 ["main", "widget", "countdown"]
                     .iter()

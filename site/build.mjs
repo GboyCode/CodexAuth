@@ -46,16 +46,16 @@ export async function buildSite({preview = false, outputDirectory = path.join(so
     hashes.add(`'sha256-${createHash('sha256').update(json).digest('base64')}'`);
     return `<script type="application/ld+json">${json}</script>`;
   };
-  const websiteSchema = {'@type':'WebSite','@id':`${siteUrl}/#website`,url:`${siteUrl}/`,name:'CodexAuth Switch',alternateName:'CodexAuth',inLanguage:['zh-CN','en'],sameAs:repository};
+  const websiteSchema = {'@type':'WebSite','@id':`${siteUrl}/#website`,url:`${siteUrl}/`,name:'CapySwitch',alternateName:'CodexAuth',inLanguage:['zh-CN','en'],sameAs:repository};
   const baseHead = (title, description, canonical) => `
     <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#f5f5f5"><meta name="robots" content="${robots}">
     <title>${escape(title)}</title><meta name="description" content="${escape(description)}">
     <link rel="canonical" href="${canonical}">${languageLinks}
-    <meta property="og:type" content="website"><meta property="og:site_name" content="CodexAuth Switch">
+    <meta property="og:type" content="website"><meta property="og:site_name" content="CapySwitch">
     <meta property="og:title" content="${escape(title)}"><meta property="og:description" content="${escape(description)}"><meta property="og:url" content="${canonical}">
-    <meta property="og:image" content="${siteUrl}/assets/app-icon.png"><meta property="og:image:alt" content="CodexAuth Switch">
-    <meta name="twitter:card" content="summary"><meta name="twitter:title" content="${escape(title)}"><meta name="twitter:description" content="${escape(description)}"><meta name="twitter:image" content="${siteUrl}/assets/app-icon.png"><meta name="twitter:image:alt" content="CodexAuth Switch">
+    <meta property="og:image" content="${siteUrl}/assets/app-icon.png"><meta property="og:image:alt" content="CapySwitch">
+    <meta name="twitter:card" content="summary"><meta name="twitter:title" content="${escape(title)}"><meta name="twitter:description" content="${escape(description)}"><meta name="twitter:image" content="${siteUrl}/assets/app-icon.png"><meta name="twitter:image:alt" content="CapySwitch">
     <link rel="icon" href="/assets/codex.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/assets/app-icon.png">
     <link rel="stylesheet" href="/assets/theme.css"><link rel="stylesheet" href="/styles.css">`;
   const generated = [];
@@ -106,15 +106,15 @@ export async function buildSite({preview = false, outputDirectory = path.join(so
     const softwareId = `${siteUrl}/#software`;
     const graph = [websiteSchema,
       {'@type':'WebPage','@id':`${canonical}#webpage`,url:canonical,name:copy.title,description:copy.description,inLanguage:language === 'zh' ? 'zh-CN' : 'en',isPartOf:{'@id':`${siteUrl}/#website`},mainEntity:{'@id':softwareId}},
-      {'@type':'SoftwareApplication','@id':softwareId,name:'CodexAuth Switch',description:copy.description,url:canonical,operatingSystem:'Windows, macOS',applicationCategory:'DeveloperApplication',isAccessibleForFree:true,license:`${repository}/blob/main/LICENSE`,downloadUrl:`${repository}/releases`,sameAs:repository,image:`${siteUrl}/assets/app-icon.png`,author:{'@type':'Person',name:'GboyCode',url:'https://github.com/GboyCode'},offers:{'@type':'Offer',price:0,priceCurrency:'USD',url:`${repository}/releases`}},
+      {'@type':'SoftwareApplication','@id':softwareId,name:'CapySwitch',description:copy.description,url:canonical,operatingSystem:'Windows, macOS',applicationCategory:'DeveloperApplication',isAccessibleForFree:true,license:`${repository}/blob/main/LICENSE`,downloadUrl:`${repository}/releases`,sameAs:repository,image:`${siteUrl}/assets/app-icon.png`,author:{'@type':'Person',name:'GboyCode',url:'https://github.com/GboyCode'},offers:{'@type':'Offer',price:0,priceCurrency:'USD',url:`${repository}/releases`}},
       {'@type':'FAQPage','@id':`${canonical}#faq`,inLanguage:language === 'zh' ? 'zh-CN' : 'en',mainEntity:questions}
     ];
     setHtml(head, baseHead(copy.title,copy.description,canonical) + `<meta property="og:locale" content="${language === 'zh' ? 'zh_CN' : 'en_US'}"><meta property="og:locale:alternate" content="${language === 'zh' ? 'en_US' : 'zh_CN'}">` + schemaScript(graph) + '<script src="/app.js" type="module"></script>');
     generated.push([`${language}/index.html`, serialize(doc)]);
   }
-  const entryTitle = 'CodexAuth Switch — Codex 多账号管理 / Account Switcher';
-  const entryDescription = '免费开源的 Codex App 多账号管理工具。Free, local-first Codex account switching and quota management for Windows and macOS.';
-  const entry = `<!doctype html><html lang="en"><head>${baseHead(entryTitle,entryDescription,`${siteUrl}/`)}${schemaScript([websiteSchema])}<script type="module" src="/entry.mjs"></script></head><body><main class="hero container language-entry"><a href="https://github.com/GboyCode/CodexAuth" class="brand"><img src="/assets/codex.svg" width="48" height="48" alt="">CodexAuth Switch</a><h1>Codex account switcher</h1><p class="hero-description"><span lang="zh-CN">Codex 多账号管理与自动切换，凭证保存在本机。</span><br>A local-first account switcher for Windows and macOS.</p><div class="hero-actions"><a class="button dark" href="/zh/" hreflang="zh" lang="zh-CN">中文</a><a class="button light" href="/en/" hreflang="en" lang="en">English</a></div><p class="hero-meta"><span lang="zh-CN">根据浏览器语言自动选择，也可手动进入。</span></p></main></body></html>`;
+  const entryTitle = 'CapySwitch — Codex & Antigravity Account Switcher';
+  const entryDescription = '管理 Codex 和 Antigravity 账号与额度。Manage Codex and Antigravity accounts on Windows and macOS.';
+  const entry = `<!doctype html><html lang="en"><head>${baseHead(entryTitle,entryDescription,`${siteUrl}/`)}${schemaScript([websiteSchema])}<script type="module" src="/entry.mjs"></script></head><body><main class="hero container language-entry"><a href="https://github.com/GboyCode/CodexAuth" class="brand"><img src="/assets/codex.svg" width="48" height="48" alt="">CapySwitch</a><h1>Codex account switcher</h1><p class="hero-description"><span lang="zh-CN">Codex 多账号管理与自动切换，凭证保存在本机。</span><br>A local-first account switcher for Windows and macOS.</p><div class="hero-actions"><a class="button dark" href="/zh/" hreflang="zh" lang="zh-CN">中文</a><a class="button light" href="/en/" hreflang="en" lang="en">English</a></div><p class="hero-meta"><span lang="zh-CN">根据浏览器语言自动选择，也可手动进入。</span></p></main></body></html>`;
   generated.push(['index.html', entry]);
   const csp = `default-src 'self'; script-src 'self' ${[...hashes].join(' ')}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`;
   await mkdir(outputDirectory, {recursive:true});

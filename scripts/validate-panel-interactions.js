@@ -132,7 +132,7 @@ function installFixture(appVersion, platform = "win32") {
       fixture.calls.push(["gravity-auth-login-open"]);
       return copy(fixture.gravityAuth.login);
     },
-    gravityAuthSwitch: async (id, restart) => {
+    gravityAuthSwitch: async (id, restart = fixture.snapshot.settings.restartAfterSwitch) => {
       fixture.calls.push(["gravity-auth-switch", id, restart]);
       fixture.gravityAuth.accounts.forEach(a => { a.isActive = a.id === id; });
       fixture.gravityAuth.activeAccountId = id;
@@ -197,6 +197,15 @@ function installFixture(appVersion, platform = "win32") {
     openAccountLogin: async () => copy(fixture.snapshot.accountLogin),
     selectPortable: async () => { fixture.calls.push(["import-file"]); return { canceled: true }; },
     cancelPortable: async () => {},
+    importCodexAuth: async () => {
+      fixture.calls.push(["import-codexauth"]);
+      if (fixture.partial) {
+        fixture.snapshot.legacyCodexAuth = { available: true, count: 2, newCount: 1, failedCount: 1 };
+        return { importedCount: 1, skippedCount: 0, failedCount: 1, failures: [{displayName: "test-account"}], snapshot: copy(fixture.snapshot) };
+      }
+      fixture.snapshot.legacyCodexAuth = { available: true, count: 2, newCount: 0, completed: true, launchAtLogin: true };
+      return { canceled: false, importedCount: 2, skippedCount: 0, alreadyImported: false, snapshot: copy(fixture.snapshot) };
+    },
     restartCodex: async () => { fixture.calls.push(["restart"]); },
     showWidget: async () => {}, openPath: async () => {},
     openAppLink: async key => { fixture.calls.push(["open-link", key]); },
@@ -438,6 +447,36 @@ async function run() {
     assert.equal(await evaluate("document.querySelector('#accountLoginPanel').hidden"), true, "success explanations do not remain on the page");
     await click('[popovertarget="transferMenu"]'); await click('#importCredentialsBtn');
     assert.equal(await evaluate("panelFixture.calls.some(call => call[0] === 'import-file')"), true);
+    assert.equal(await evaluate("document.querySelector('#legacyCodexBanner').hidden"), true, "legacy CodexAuth banner stays hidden when no legacy store is present");
+    await evaluate("panelFixture.snapshot.legacyCodexAuth = { available: true, count: 2, newCount: 2 }; panelFixture.notify({ scope: 'accounts' })");
+    await settle();
+    assert.equal(await evaluate("document.querySelector('#legacyCodexBanner').hidden"), false, "legacy CodexAuth banner renders when importable accounts are detected");
+    assert.equal(await evaluate("document.querySelector('#importCodexAuthBtn').hidden"), false, "More menu exposes local CodexAuth import");
+    await capture("codex-legacy-import");
+    await evaluate("panelFixture.snapshot.showUpgrade=true; panelFixture.notify({scope:'accounts'})");
+    await settle();
+    assert.equal(await evaluate("document.querySelector('#upgradeDialog').open"), true);
+    await capture("capyswitch-welcome");
+    await click("#upgradeLater");
+    await settle();
+    assert.equal(await evaluate("localStorage.getItem('capyswitch.welcome.0.3')"), "seen");
+    await evaluate("panelFixture.partial=true; panelFixture.notify({scope:'accounts'})");
+    await settle();
+    assert.equal(await evaluate("document.querySelector('#upgradeDialog').open"), false);
+    await click("#importCodexAuthBannerBtn");
+    await click("#upgradeAction");
+    assert.match(await evaluate("document.querySelector('#upgradeError').innerText"), /test-account/);
+    await evaluate("panelFixture.partial=false");
+    await click("#upgradeAction");
+    await click("#upgradeLater");
+    assert.equal(await evaluate("panelFixture.calls.some(call => call[1] === 'startup-settings')"), true);
+    await click("#upgradeStartup");
+    await click("#upgradeAction");
+    assert.equal(await evaluate("panelFixture.calls.some(call => call[0] === 'import-codexauth')"), true);
+    assert.equal(await evaluate("document.querySelector('#legacyCodexBanner').hidden"), true, "legacy CodexAuth banner hides after all accounts are imported");
+    assert.equal(await evaluate("document.querySelector('#importCodexAuthBtn').hidden"), false, "More menu retains local CodexAuth import while legacy store exists");
+    await evaluate("delete panelFixture.snapshot.legacyCodexAuth; panelFixture.notify({ scope: 'accounts' })");
+    await settle();
     await click('[popovertarget="transferMenu"]'); await click('#exportCredentialsBtn');
     await click('#exportScopeDialog [value="current"]');
     assert.equal(await evaluate("document.querySelector('#transferDialog').open"), true);
@@ -669,11 +708,28 @@ async function run() {
     await capture("capyswitch-codex");
     await click("#gravityTab");
     assert.equal(await evaluate("document.querySelector('#gravityCliBanner').hidden"), false, "missing CLI prompts installation");
+    assert.equal(await evaluate("document.querySelector('#gravityCliBanner').getBoundingClientRect().top < document.querySelector('#gravitySharedPane').getBoundingClientRect().top"), true, "missing CLI banner renders prominently above the account list");
     await click("#gravityCliInstallBtn");
     assert.deepEqual(await evaluate("panelFixture.calls.at(-1)"), ["open-link", "antigravity-cli"]);
     await capture("antigravity-cli-missing");
+    await click("#gravityAuthAddBtn");
+    assert.equal(await evaluate("document.querySelector('#gravityAuthAddCliBox').hidden"), false, "add-account dialog shows install & refresh controls when CLI is missing");
+    assert.equal(await evaluate("document.querySelector('#gravityDialogStartLoginBtn').disabled"), true);
+    await click("#gravityDialogCliInstallBtn");
+    assert.deepEqual(await evaluate("panelFixture.calls.at(-1)"), ["open-link", "antigravity-cli"]);
+    await capture("antigravity-add-cli-missing");
+    await click('[data-close-dialog="gravityAuthAddDialog"]');
+    await click("#usageTab");
+    assert.equal(await evaluate("document.querySelector('#gravityUsageCliBanner').hidden"), false, "usage page shows CLI install & refresh banner when CLI is missing");
+    await click("#gravityUsageCliInstallBtn");
+    assert.deepEqual(await evaluate("panelFixture.calls.at(-1)"), ["open-link", "antigravity-cli"]);
+    await click("#accountsTab");
+    await click("#gravityAuthAddBtn");
     await evaluate("panelFixture.installCliOnRefresh = true");
-    await click("#gravityCliRefreshBtn");
+    await click("#gravityDialogCliRefreshBtn");
+    assert.equal(await evaluate("document.querySelector('#gravityAuthAddCliBox').hidden"), true, "refresh inside add-account dialog hides CLI warning once detected");
+    assert.equal(await evaluate("document.querySelector('#gravityDialogStartLoginBtn').disabled"), false, "refresh inside add-account dialog enables sign-in immediately");
+    await click('[data-close-dialog="gravityAuthAddDialog"]');
     assert.equal(await evaluate("document.querySelector('#gravityCliBanner').hidden"), true, "refresh hides banner once CLI is detected");
     await click("#gravityUsageBtn");
     assert.deepEqual(await evaluate("panelFixture.calls.find(c => c[0] === 'gravity-auth-usage')"), ["gravity-auth-usage"]);
@@ -944,10 +1000,30 @@ async function run() {
     assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').disabled"), false);
     await click("#autoSwitchOnLimit");
     assert.equal(await evaluate("panelFixture.snapshot.settings.autoSwitchOnLimit"), false);
+    await click('[data-close-dialog="settingsDialog"]');
+    assert.equal(await evaluate("document.querySelector('#codexTab').checkVisibility()"), true, "macOS topbar shows Codex provider button");
+    assert.equal(await evaluate("document.querySelector('#gravityTab').checkVisibility()"), true, "macOS topbar shows Antigravity provider button");
+    assert.equal(await evaluate("document.documentElement.scrollWidth > innerWidth"), false, "macOS topbar with provider switcher does not overflow at 860px");
+    await click("#gravityTab");
+    assert.equal(await page.isVisible("#gravityPage"), true, "macOS switches to Antigravity accounts page");
+    assert.equal(await evaluate("document.querySelector('#gravityCliBanner').hidden"), false, "macOS shows missing CLI banner");
+    await click("#gravityCliInstallBtn");
+    assert.deepEqual(await evaluate("panelFixture.calls.at(-1)"), ["open-link", "antigravity-cli"], "macOS opens official CLI install docs");
+    assert.equal(await page.locator("#gravitySharedList .account-card").count(), 2);
+    assert.equal(await evaluate("document.documentElement.scrollWidth > innerWidth"), false, "macOS Antigravity page does not overflow");
+    await capture("mac-antigravity");
+    await click("#usageTab");
+    assert.equal(await page.isVisible("#gravityUsagePage"), true, "macOS switches to Antigravity quota page");
+    assert.equal(await evaluate("document.querySelector('#gravityUsageCliBanner').hidden"), false, "macOS usage page shows missing CLI banner");
+    assert.equal(await page.textContent("#gravitySessionPercent"), "剩余 90%");
+    await click("#codexTab");
+    await click("#accountsTab");
     await page.goto("https://ui.test/widget.html");
     await page.setViewportSize({width: 320, height: 560});
     await settle();
     assert.equal(await evaluate("document.body.classList.contains('mac-tray-panel')"), true);
+    assert.equal(await evaluate("document.body.classList.contains('dual-widget')"), false, "macOS menu bar panel keeps Liquid Glass styling");
+    assert.equal(await evaluate("document.querySelector('#widgetProviders').hidden"), false, "macOS menu bar panel shows provider switcher");
     assert.equal(await evaluate("document.querySelectorAll('.account-row').length"), 4);
     assert.equal(await evaluate("document.querySelector('#sessionPercent').textContent"), "剩余 80%");
     assert.equal(await evaluate("document.querySelector('#weeklyPercent').textContent"), "剩余 60%");
@@ -1035,6 +1111,30 @@ async function run() {
     await evaluate("panelFixture.snapshot.accounts = panelFixture.allAccounts.slice(0,3); panelFixture.notify({scope:'accounts'})"); await settle();
     await page.setViewportSize({width: 320, height: await evaluate("panelFixture.panelHeight")}); await settle();
     await capture('mac-menu-bar');
+    await evaluate("panelFixture.calls.length = 0");
+    await click("#gravityQuick");
+    assert.equal(await page.getAttribute("#gravityQuick", "aria-pressed"), "true");
+    assert.equal(await page.isVisible("#gravityQuickList"), true, "macOS menu bar panel switches to Antigravity quick list");
+    assert.equal(await evaluate("document.querySelector('#gravityWidgetCliBanner').hidden"), false, "macOS menu bar panel shows CLI install banner when agy is missing");
+    await click("#gravityWidgetCliInstallBtn");
+    assert.deepEqual(await evaluate("panelFixture.calls.at(-1)"), ["open-link", "antigravity-cli"], "macOS menu bar panel opens CLI install docs");
+    await page.setViewportSize({width: 320, height: await evaluate("panelFixture.panelHeight")}); await settle();
+    assert.equal(await evaluate("document.documentElement.scrollWidth > innerWidth"), false, "macOS Antigravity menu bar panel with CLI banner does not overflow");
+    await capture("mac-menu-bar-antigravity-cli-missing");
+    await evaluate("panelFixture.installCliOnRefresh = true");
+    await click("#gravityWidgetCliRefreshBtn");
+    assert.equal(await evaluate("document.querySelector('#gravityWidgetCliBanner').hidden"), true, "macOS menu bar panel hides CLI banner after re-detecting agy");
+    assert.equal(await page.textContent("#currentIdentity"), "personal@example.com");
+    assert.equal(await page.textContent("#sessionPercent"), "剩余 90%");
+    assert.equal(await page.textContent("#weeklyPercent"), "剩余 97%");
+    assert.equal(await page.textContent("#restartBtn"), "打开 Antigravity");
+    await page.setViewportSize({width: 320, height: await evaluate("panelFixture.panelHeight")}); await settle();
+    assert.equal(await evaluate("document.documentElement.scrollWidth > innerWidth"), false, "macOS Antigravity menu bar panel does not overflow");
+    await capture("mac-menu-bar-antigravity");
+    await click("#mainBtn");
+    assert.deepEqual(await evaluate("panelFixture.calls.at(-1)"), ["main", "gravity"], "macOS menu bar panel passes gravity provider to main window");
+    await click("#codexQuick");
+    assert.equal(await page.isVisible("#accountList"), true, "macOS menu bar panel returns cleanly to Codex");
     await evaluate("document.body.classList.add('panel-closing')");
     await evaluate("Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => {})))");
     assert.equal(await evaluate("getComputedStyle(document.body).opacity"), "0");

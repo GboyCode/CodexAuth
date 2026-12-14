@@ -172,6 +172,13 @@ export function createGravityShared() {
     lastLoginFlowId = flowId;
   }
 
+  function syncAddDialogCli() {
+    const cliInstalled = Boolean(snapshot?.cli?.installed);
+    el("DialogSaveCurrentBtn").hidden = !Boolean(snapshot?.current?.signedIn);
+    el("DialogStartLoginBtn").disabled = !cliInstalled;
+    el("AuthAddCliBox").hidden = cliInstalled;
+  }
+
   function paint() {
     if (!snapshot) return;
     const { cli, desktop, current, accounts, login, usageBusy } = snapshot;
@@ -226,6 +233,7 @@ export function createGravityShared() {
     quotaView.paint(snapshot);
     updateCards(accounts);
     el("SharedEmpty").hidden = accounts.length > 0;
+    if (el("AuthAddDialog")?.open) syncAddDialogCli();
   }
 
   async function refresh(forceCli = false, announceCli = false) {
@@ -299,13 +307,12 @@ export function createGravityShared() {
 
     el("AuthAddBtn").onclick = () => {
       el("AuthLabelInput").value = "";
-      const hasCurrent = Boolean(snapshot?.current?.signedIn);
-      el("DialogSaveCurrentBtn").hidden = !hasCurrent;
-      el("DialogStartLoginBtn").disabled = !snapshot?.cli?.installed;
-      el("AuthAddCliNote").hidden = Boolean(snapshot?.cli?.installed);
+      syncAddDialogCli();
       el("AuthAddDialog").showModal();
       el("AuthLabelInput").focus();
     };
+    el("DialogCliInstallBtn").onclick = () => api.openAppLink("antigravity-cli").catch(e => showToast(e.message));
+    el("DialogCliRefreshBtn").onclick = () => withAction(el("DialogCliRefreshBtn"), t("检测中"), () => refresh(true, true));
 
     el("DialogSaveCurrentBtn").onclick = () => withAction(el("DialogSaveCurrentBtn"), t("保存中"), async () => {
       const label = el("AuthLabelInput").value.trim() || null;

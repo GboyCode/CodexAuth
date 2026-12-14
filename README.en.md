@@ -1,26 +1,36 @@
+<img src="site/assets/codex.svg" width="84" alt="CapySwitch" />
+
 # CapySwitch
 
-This branch installs independently of CodexAuth Switch on Windows. Choose the installation folder on first use. Setup detects existing CapySwitch installations. CapySwitch was previously named Coding Auth. Keep the detected folder to upgrade in place and retain accounts and settings. The account store is `%APPDATA%\coding-auth`. Setup leaves CodexAuth Switch and its `.codexauth` file associations in place. Both tools manage the same Codex client, so switching Codex accounts in either changes its active login. The original release links and migration instructions below apply only to CodexAuth Switch.
+[中文](README.md) · [Downloads](https://github.com/GboyCode/CodexAuth/releases) · [0.3.0 upgrade guide](docs/releases/0.3.0.md)
 
-![CodexAuth Switch poster](docs/assets/readme-poster.png)
+**CodexAuth is now CapySwitch.** Look for the new capybara icon. Manage Codex and Antigravity accounts and quotas in the panel and widget on Windows and macOS.
 
-English README | [中文说明](README.md)
+![CapySwitch upgrade with example accounts](site/assets/panel-settings.png)
 
-**Windows 0.2.17** Select Codex or Antigravity at the top of the main window or the widget. Accounts and Quota follow the selected provider. Antigravity uses the shared login from 0.2.9. Its quota view shows only Gemini’s five-hour and weekly limits. Only the current account can be queried. The overview shows saved snapshots. This build reads and writes local Google credentials. Review the [service terms](https://antigravity.google/terms/) before use.
+## Upgrade from CodexAuth
 
-Independent windows and cross-window handoff have been removed. Existing profiles under `%LOCALAPPDATA%\Coding Auth\Antigravity` remain on disk. [CoGravity](https://github.com/keithligh/CoGravity) is still used for process detection ([license](src/ui/CoGravity-LICENSE.txt)).
+1. Quit CodexAuth from the tray or menu bar. Install CapySwitch separately. Existing Coding Auth installations can reuse their folder and account store.
+2. With the same computer and OS user, choose Import on first launch or later under More. Allow Keychain access on Mac when prompted.
+3. Check your saved accounts, names and active login. Valid credentials carry over. The original library and current Codex login stay in place. Retry failed entries and sign in again for expired credentials. For a different machine use password-protected Codex exports.
+4. Disable the old login item and enable CapySwitch at login if desired. Avoid running both apps together.
 
-> Version 0.2.7 on this branch uses Tauri 2 and Rust with the existing `src/ui` interface. Rust handles accounts, quotas, sign-in, switching and task recovery. The system WebView renders the UI. The installed build runs without Electron or Node.js. See the [migration guide](docs/tauri.md).
+## Antigravity support
 
-CodexAuth Switch is a local Windows and macOS desktop utility for quickly switching between multiple Codex App login accounts.
+![Antigravity sample accounts](site/assets/panel-accounts.png)
 
-It is designed for people who use more than one OpenAI / Codex App account. Start official sign-in from the panel or save the current login, then switch accounts. Credentials are encrypted locally. Windows active-account quota comes through Codex; standby quota and token renewal use direct requests to fixed OpenAI endpoints. Credentials and conversation history are never uploaded to the project author or third parties.
+Install the [official agy CLI](https://antigravity.google/docs/install/) to add Google accounts and check five-hour and weekly Gemini quotas. You can also save an existing local login. Optional switching verifies a standby account and shows a cancellable countdown. Resume Antigravity tasks manually. Codex recovery applies to eligible interruptions.
 
-One-line positioning: **CodexAuth Switch is a local-first Codex App multi-account switcher with `auth.json` snapshot management, Windows DPAPI / macOS Keychain encryption, quota snapshots, and an all-account overview.**
+## Safety Boundary
 
-> This is an unofficial project and is not affiliated with OpenAI.
+Saved accounts are encrypted locally. Switching changes the actual client login. Save your work before enabling client restarts. Sign-in and quota checks connect to the provider. Use your own accounts and review the [terms](https://antigravity.google/terms/). This independent project is unaffiliated with OpenAI and Google.
 
-[Published versions](https://github.com/GboyCode/CodexAuth/releases) · [Release workflow](docs/releases/channels.md) · [Report an issue](https://github.com/GboyCode/CodexAuth/issues)
+## Development
+
+Use Node.js, Rust and Tauri 2. Run `npm ci`, `npm run verify`, install Playwright Chromium and run `npm run test:ui`. Build with `npm run pack:mac` or `npm run pack:win` on the target platform. See [release channels](docs/releases/channels.md). Process detection uses work from [CoGravity](https://github.com/keithligh/CoGravity) ([license](src/ui/CoGravity-LICENSE.txt)).
+
+<details>
+<summary>Archived CodexAuth Switch guide · previous features, paths and installation steps</summary>
 
 ## Who It Is For
 
@@ -468,5 +478,7 @@ Valid credentials may avoid signing in again, but cannot bypass verification. Ex
 - Earned reset counts are shown only from structured local Codex records. Missing data is Unknown, not zero. Stale or expired records are labeled; there are no online queries or reset-redemption actions.
 - Local diagnostics show the running app version, credential sync and log availability. A corrupted account index is recovered from decryptable snapshots after preserving the damaged index and encrypted blobs in a recovery directory.
 - Run `npm run local-data:validate` for the fixture-based parser, recovery and integration checks.
+
+</details>
 
 </details>

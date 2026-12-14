@@ -38,4 +38,4 @@ export function showToast(message) {
   toastTimer = window.setTimeout(() => els.toast.classList.remove("show"), 2200);
 }
 
-export const widgetState = { snapshot: null, gravity: false, gravityDesktop: null, restartAfterSwitch: true };
+export const widgetState = { snapshot: null, gravity: false, gravityDesktop: null };

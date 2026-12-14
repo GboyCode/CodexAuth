@@ -9,3 +9,4 @@ const asset = path.join("release", "CapySwitch-Setup-" + version + ".exe");
 fs.mkdirSync("release", { recursive: true });
 fs.copyFileSync(source, asset);
 console.log("Created", asset);
+require("node:child_process").execFileSync(process.execPath, [path.join(__dirname, "compat-installer.js"), asset], { stdio: "inherit" });

@@ -64,6 +64,10 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define MUI_LANGDLL_WINDOWTITLE "${PRODUCTNAME}"
 !define MUI_LANGDLL_INFO "选择语言并安装 / Choose language and install"
 !define MUI_PAGE_CUSTOMFUNCTION_PRE DirectoryPre
+!define MUI_WELCOMEPAGE_TITLE "$(UpgradeTitle)"
+!define MUI_WELCOMEPAGE_TEXT "$(UpgradeText)"
+!insertmacro MUI_PAGE_WELCOME
+!define MUI_PAGE_CUSTOMFUNCTION_PRE DirectoryPre
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE DirectoryLeave
 !define MUI_DIRECTORYPAGE_TEXT_TOP "$(ChooseLocation)"
 !insertmacro MUI_PAGE_DIRECTORY
@@ -223,6 +227,9 @@ Function .onInit
   ${AndIf} $PassiveMode != 1
   ${AndIf} $UpdateMode != 1
     StrCpy $LaunchApp 1
+    ${If} $INSTDIR == ""
+      StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${PRODUCTNAME}"
+    ${EndIf}
     ${If} $SelectedLanguage == ""
       !insertmacro MUI_LANGDLL_DISPLAY
       ${If} $LANGUAGE = ${LANG_SIMPCHINESE}
@@ -249,6 +256,10 @@ FunctionEnd
 {{#each language_files}}
 !include "{{this}}"
 {{/each}}
+LangString UpgradeTitle ${LANG_ENGLISH} "CodexAuth is now CapySwitch"
+LangString UpgradeTitle ${LANG_SIMPCHINESE} "CodexAuth 全面升级为 CapySwitch"
+LangString UpgradeText ${LANG_ENGLISH} "Manage Codex and Antigravity accounts and quotas in one place.$\r$\n$\r$\nUpgrading from CodexAuth? Quit it from the system tray first. Install CapySwitch in a separate folder and import your saved accounts on first launch. Your original account data stays intact."
+LangString UpgradeText ${LANG_SIMPCHINESE} "全新水豚图标，新增 Antigravity 支持。在一个面板里管理 Codex 和 Antigravity 账号与额度。$\r$\n$\r$\n从 CodexAuth 升级？请先从系统托盘退出旧版。选择独立目录安装 CapySwitch，首次启动时一键导入账号。原有账号数据保留，有效凭证无需重新登录。"
 LangString ChooseLocation ${LANG_ENGLISH} "Choose a folder for CapySwitch. If an installation is detected, its location appears below. Click Install to confirm."
 LangString ChooseLocation ${LANG_SIMPCHINESE} "请选择 CapySwitch 的安装目录。检测到已有版本时会自动填入原位置。确认目录后点击「安装」。"
 LangString SeparateFolder ${LANG_ENGLISH} "Choose a separate folder for CapySwitch."
