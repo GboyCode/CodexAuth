@@ -7,6 +7,14 @@ html {
   --compact-button-height: 28px;
   --button-radius: 8px;
   --compact-button-radius: 7px;
+  --action-gap: 8px;
+  --action-secondary-w: 68px;
+  --action-primary-w: 92px;
+}
+
+html[lang="en"] {
+  --action-secondary-w: 76px;
+  --action-primary-w: 112px;
 }
 
 body {
@@ -138,43 +146,58 @@ h3 {
     box-shadow 150ms var(--ease-out);
 }
 
+.custom-titlebar .shell { margin-top: 12px; }
 .custom-titlebar .topbar {
   display: grid;
   grid-template-columns: 1fr;
-  gap: 10px;
+  row-gap: 16px;
   padding: 0;
   border: none;
   background: none;
   box-shadow: none;
 }
+@media (max-height: 660px) {
+  .custom-titlebar .topbar { row-gap: 12px; }
+}
 .custom-titlebar .topbar h1 { display: none; }
-.custom-titlebar .top-actions { align-items: center; gap: 8px; }
+.custom-titlebar .top-actions { align-items: center; gap: var(--action-gap); }
 .custom-titlebar .top-actions .page-tabs { margin-right: auto; background: #e9e9ed; border-color: #e4e4e7; }
-.custom-titlebar .top-actions .page-tab { min-width: 74px; }
-.custom-titlebar .top-actions :is(.ghost-btn, .icon-btn) { background: var(--surface); border-color: var(--line); }
-.custom-titlebar .top-actions :is(.ghost-btn, .icon-btn):hover { background: var(--soft); }
+.custom-titlebar .top-actions .page-tab { min-width: 72px; }
+.custom-titlebar .top-actions .ghost-btn { font-size: 13px; background: var(--surface); border-color: var(--line); }
+.custom-titlebar .top-actions .ghost-btn:hover { background: var(--soft); border-color: #d0d0d6; }
+#widgetBtn,
+.toolbar-actions > .ghost-btn[popovertarget="transferMenu"] { min-width: var(--action-secondary-w); }
+#settingsBtn,
+#addAccountBtn,
+#gravityAuthAddBtn { min-width: var(--action-primary-w); }
 .provider-tabs {
   display: grid;
+  justify-self: center;
+  width: min(100%, 308px);
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px;
-  padding: 4px;
+  gap: 3px;
+  padding: 3px;
   border: 1px solid var(--line-soft);
-  border-radius: 14px;
+  border-radius: 11px;
   background: var(--surface);
   box-shadow: var(--shadow);
 }
 .provider-button {
-  height: 36px;
-  border-radius: 10px;
-  font: 600 15px var(--font-display);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  border-radius: 8px;
+  font: 600 14px var(--font-display);
   background: transparent;
   color: var(--muted);
   transition: background-color 150ms var(--ease-out), color 150ms var(--ease-out);
 }
+.provider-button img { width: 20px; height: 20px; pointer-events: none; }
+#codexTab img { width: 18px; height: 18px; }
 .provider-button:hover { background: var(--soft); color: var(--ink); }
 .provider-button[aria-pressed="true"] { color: white; background: var(--accent-gradient); box-shadow: var(--shadow-button); }
-#gravityUsagePage .section-head-actions { display: flex; align-items: center; gap: 12px; }
-#gravityUsagePage .page-tab { flex: auto; white-space: nowrap; }
 #gravityUsagePage .quota-title strong, #gravityUsagePage .all-account-head .plan-badge {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
@@ -183,11 +206,15 @@ h3 {
 #gravityUsagePage .overview-refresh-status { white-space: normal; }
 #gravityUsagePage .quota-card .muted { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .custom-titlebar .dashboard-panel { margin-top: 10px; }
-.custom-titlebar .current-account-bar { margin: 12px 0 16px; }
-#gravityWorkspaceList .account-card { grid-template-columns: minmax(0, 1fr) auto; }
-#gravityWorkspaceList .account-actions { grid-column: 2; grid-row: 1; }
+.custom-titlebar .current-account-bar { margin: 12px 0 16px; min-height: 76px; }
+.custom-titlebar :is(#autoRecoverySummary, #gravityPrimaryOpen) { min-width: 148px; }
+.custom-titlebar .action-hint { min-height: 1.5em; }
+.custom-titlebar .quota-card { min-height: 120px; }
+.custom-titlebar .account-name-line { min-height: 22px; }
+.custom-titlebar .account-meta { min-height: 34px; align-content: start; }
+.custom-titlebar .account-actions .primary { min-width: 74px; }
+.custom-titlebar[lang="en"] .account-actions .primary { min-width: 84px; }
 #gravityPage .account-meta span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#gravityPage .action-hint { min-height: 1.5em; }
 .page-tab.active {
   color: #fff;
   background: var(--accent-gradient);
@@ -201,6 +228,7 @@ h3 {
 .page.active {
   animation: page-in 240ms var(--ease-out) both;
 }
+.custom-titlebar .page.active { animation: none; }
 
 .page.active,
 .dashboard-panel,
@@ -275,9 +303,9 @@ h3 {
 }
 
 .ghost-btn {
-  border: 1px solid var(--line-soft);
+  border: 1px solid var(--line);
   color: var(--ink);
-  background: var(--soft);
+  background: var(--surface);
   line-height: 1;
 }
 
@@ -432,7 +460,7 @@ button:not(:disabled):active { transform: scale(0.975); }
 
 .account-card {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 248px 184px;
+  grid-template-columns: minmax(0, 1fr) 244px 198px;
   gap: 16px;
   align-items: center;
   padding: 12px 14px;
@@ -494,7 +522,7 @@ button:not(:disabled):active { transform: scale(0.975); }
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 48px;
+  min-width: 54px;
   min-height: var(--compact-button-height);
   border-radius: var(--compact-button-radius);
   padding: 0 10px;
@@ -504,9 +532,9 @@ button:not(:disabled):active { transform: scale(0.975); }
 }
 
 .account-expand-cue {
-  border: 1px solid var(--line-soft);
+  border: 1px solid var(--line);
   color: var(--ink);
-  background: var(--soft);
+  background: var(--surface);
 }
 
 .account-expand-cue:hover {
@@ -530,8 +558,8 @@ button:not(:disabled):active { transform: scale(0.975); }
 }
 
 .account-action {
-  border: 1px solid var(--line-soft);
-  background: var(--soft);
+  border: 1px solid var(--line);
+  background: var(--surface);
   color: var(--ink);
 }
 
@@ -838,7 +866,7 @@ code {
   flex: 0 0 auto;
   gap: 6px;
   min-height: var(--compact-button-height);
-  min-width: 72px;
+  min-width: var(--action-primary-w);
   padding: 0 10px;
   border-radius: var(--compact-button-radius);
   font-size: 12px;
@@ -1028,10 +1056,10 @@ code {
 }
 
 .section-head-actions {
-  --scope-control-height: 38px;
+  --scope-control-height: var(--button-height);
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--action-gap);
 }
 
 .scope-tabs {
@@ -1158,8 +1186,8 @@ code {
 .current-account-bar h2 { margin: 5px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 18px; }
 .status-link { flex-shrink: 0; min-height: var(--button-height); border: 1px solid #ffffff40; border-radius: var(--button-radius); padding: 0 12px; background: #ffffff14; color: #fff; font-size: 12px; font-weight: 500; }
 .status-link:not(:disabled):hover { background: #ffffff24; border-color: #ffffff66; }
-.account-toolbar, .toolbar-actions { display: flex; align-items: center; gap: 10px; }
-.account-toolbar { justify-content: space-between; }
+.account-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.toolbar-actions { display: flex; align-items: center; gap: var(--action-gap); }
 .account-toolbar h2 { margin: 0; font-size: 16px; }
 .count-label { margin-left: 5px; color: var(--muted); font-size: 13px; font-weight: 400; }
 .toolbar-actions :is(.primary-btn, .ghost-btn) { font-size: 13px; }
@@ -1237,11 +1265,11 @@ html[lang="en"] .account-card { grid-template-columns: minmax(0, 1fr) 240px 240p
 .about-actions a { color: var(--ink); font-size: 12px; text-underline-offset: 3px; }
 .about-actions .ghost-btn { margin: 0 0 0 auto; }
 .inline-notice { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: var(--soft); font-size: 12px; overflow-wrap: anywhere; }
-#recoveryNotice { margin-top: 0; }
+#recoveryNotice { margin-bottom: 0; }
 :is(button, a, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .current-account-bar button:focus-visible { outline-color: #fff; }
 @media (max-width: 900px) {
-  .account-card { grid-template-columns: minmax(0, 1fr) 224px 176px; gap: 10px; }
+  .account-card { grid-template-columns: minmax(0, 1fr) 210px 198px; gap: 10px; }
   .account-quota-preview { gap: 12px; }
 }
 @media (max-width: 640px) {
@@ -1257,21 +1285,12 @@ html.mac-platform [data-windows-only] { display: none !important; }
 #diagnosticsInfo { white-space: pre-line; }
 #diagnosticText { width: 100%; margin-top: 8px; color: var(--text); background: var(--soft); }
 
-#gravityWorkspaceSearch {
-  width: 100%;
-  height: var(--button-height);
-  padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--button-radius);
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
-  font-size: 13px;
-}
+.gravity-identity-label { display: flex; align-items: center; gap: 10px; }
+.gravity-identity-label .label { flex: none; }
 .gravity-hero-meta {
-  margin: 4px 0 0;
+  margin: 0;
   color: #d4d4d8;
-  font-size: 12px;
+  font-size: 11px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1287,7 +1306,7 @@ html.mac-platform [data-windows-only] { display: none !important; }
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  margin: 0 0 14px;
+  margin: 12px 0 0;
   padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -1344,9 +1363,6 @@ html.mac-platform [data-windows-only] { display: none !important; }
 }
 .text-link-btn:hover { opacity: 0.78; transform: none; }
 .gravity-warn-copy { color: var(--danger); }
-#gravitySharedList .account-quota-preview strong { font-size: 13px; }
-#gravitySharedList .account-quota-preview { gap: 8px; }
-#gravitySharedList .account-quota-grid + .account-quota-summary { margin-top: 12px; }
 @media (max-width: 720px) {
   .gravity-cli-banner { flex-direction: column; align-items: stretch; }
   .gravity-cli-actions { justify-content: flex-end; }

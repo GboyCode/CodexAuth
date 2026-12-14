@@ -15,8 +15,8 @@ if [[ -n "${TAURI_TARGET:-}" ]]; then
   target+=(--target "$TAURI_TARGET")
   out="$out/$TAURI_TARGET"
 fi
-app="$out/release/bundle/macos/Coding Auth.app"
-image="release/CodingAuth-$version-$arch.dmg"
+app="$out/release/bundle/macos/CapySwitch.app"
+image="release/CapySwitch-$version-$arch.dmg"
 if [[ "${1:-}" != --bundle-only ]]; then
   npm run build:tauri -- "${target[@]}" -- --locked
 fi
@@ -36,9 +36,9 @@ if [[ "$arch" == "$(node -p 'process.arch')" ]]; then
 fi
 mkdir -p release
 stage=$(mktemp -d)
-trap 'rm -f "$stage/Applications"; rm -r "$stage/Coding Auth.app"; rmdir "$stage"' EXIT
-ditto "$app" "$stage/Coding Auth.app"
+trap 'rm -f "$stage/Applications"; rm -r "$stage/CapySwitch.app"; rmdir "$stage"' EXIT
+ditto "$app" "$stage/CapySwitch.app"
 ln -s /Applications "$stage/Applications"
-hdiutil create -ov -volname "Coding Auth" -srcfolder "$stage" -format UDZO "$image"
+hdiutil create -ov -volname "CapySwitch" -srcfolder "$stage" -format UDZO "$image"
 hdiutil verify "$image" >/dev/null
 echo "Verified $image"

@@ -1,46 +1,17 @@
 import { api, createAccountList, node, setText, t } from "../shared/ui.mjs";
-import { createMeter, renderQuotaWindows } from "../shared/meters.mjs";
+import { createMeter, geminiQuota, renderQuotaWindows } from "../shared/meters.mjs";
 import { state } from "./context.mjs";
 import { flashRefreshState, formatDate, showToast, withAction } from "./feedback.mjs";
 import { toggleOverviewPrivacy } from "./overview.mjs";
 
-export function groupBuckets(usage, group) {
-  const matched = (usage?.buckets || []).filter(bucket => group === "gemini"
-    ? /^gemini/i.test(bucket.id) || /gemini/i.test(bucket.group)
-    : /^3p/i.test(bucket.id) || /claude|gpt/i.test(bucket.group));
-  const find = kind => matched.find(b => b.window === kind || b.id?.endsWith("-" + kind));
-  return { fiveHour: find("5h"), weekly: find("weekly"), matched };
-}
-
-// Antigravity reports reset times in milliseconds. Shared meters expect seconds.
-function quotaWindows(usage, group) {
-  const { fiveHour, weekly } = groupBuckets(usage, group);
-  function convert(bucket, windowMinutes) {
-    if (!bucket || !Number.isFinite(bucket.remainingPercent)) return { windowMinutes };
-    return { windowMinutes, usedPercent: 100 - bucket.remainingPercent,
-      resetsAt: bucket.resetsAt ? bucket.resetsAt / 1000 : null };
+export function renderGeminiDetails(details, quota) {
+  const grid = node("div", "account-quota-grid");
+  for (const kind of ["session", "weekly"]) {
+    const meter = createMeter(kind);
+    meter.update(quota[kind]);
+    grid.append(meter.element);
   }
-  return { session: convert(fiveHour, 300), weekly: convert(weekly, 10080) };
-}
-
-export function renderGroupDetails(details, usage) {
-  details.replaceChildren();
-  if (!usage?.buckets?.length) {
-    setText(details, t("暂无额度数据，切换至此账号后可刷新"));
-    return;
-  }
-  for (const [group, label] of [["gemini", "Gemini"], ["3p", "Claude / GPT"]]) {
-    const title = node("div", "account-quota-summary");
-    setText(title, label);
-    const grid = node("div", "account-quota-grid");
-    const quota = quotaWindows(usage, group);
-    for (const kind of ["session", "weekly"]) {
-      const meter = createMeter(kind);
-      meter.update(quota[kind]);
-      grid.append(meter.element);
-    }
-    details.append(title, grid);
-  }
+  details.replaceChildren(grid);
 }
 
 function freshness(usage) {
@@ -63,23 +34,11 @@ export function createGravityUsage(refresh) {
   view.resetCreditsInfo.remove();
   view.statsRefreshBtn.disabled = true;
   view.overviewRefreshStatus.hidden = false;
-  const selector = node("div", "page-tabs");
-  selector.setAttribute("role", "group");
-  view.statsRefreshBtn.before(selector);
   original.after(page);
 
   let snapshot;
-  let group = "gemini";
   let temporary;
   let refreshing = false;
-  for (const [id, label] of [["gemini", "Gemini"], ["3p", "Claude / GPT"]]) {
-    const button = node("button", "page-tab");
-    button.type = "button";
-    button.dataset.group = id;
-    button.textContent = label;
-    button.onclick = () => { group = id; paint(snapshot); };
-    selector.append(button);
-  }
 
   function card() {
     const element = node("article", "all-account-card");
@@ -97,7 +56,7 @@ export function createGravityUsage(refresh) {
       setText(plan, account.tier || "--");
       plan.title = plan.textContent;
       setText(note, [account.isActive && t("当前账号"), freshness(account.usage)].filter(Boolean).join(" · "));
-      const quota = quotaWindows(account.usage, group);
+      const quota = geminiQuota(account.usage);
       session.update(quota.session);
       weekly.update(quota.weekly);
     }};
@@ -117,18 +76,12 @@ export function createGravityUsage(refresh) {
       ["starting", "waiting", "verifying"].includes(login?.state);
     view.statsRefreshBtn.title = t("刷新当前账号额度");
     view.overviewRefreshBtn.title = t("刷新已保存的额度记录");
-    selector.setAttribute("aria-label", t("模型组"));
-    for (const button of selector.children) {
-      const selected = button.dataset.group === group;
-      button.classList.toggle("active", selected);
-      button.setAttribute("aria-pressed", String(selected));
-    }
-    renderQuotaWindows(view, quotaWindows(usage, group));
+    renderQuotaWindows(view, geminiQuota(usage));
     setText(view.planType, active?.tier || current?.tier || "--");
     view.planType.title = view.planType.textContent;
     setText(view.quotaSource, next ? freshness(usage) : t("读取中"));
     setText(view.creditsInfo, !next ? "" : !current?.signedIn ? t("请在账号页登录 Antigravity")
-      : !canQuery ? t("请在账号页检查 agy CLI") : group === "gemini" ? "Gemini" : "Claude / GPT");
+      : !canQuery ? t("请在账号页检查 agy CLI") : "Gemini");
     setText(view.overviewRefreshStatus, t("其他账号显示上次查询结果"));
     const privacy = state.overviewEmailsHidden ? t("显示邮箱") : t("隐藏邮箱");
     view.overviewPrivacyBtn.title = privacy;

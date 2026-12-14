@@ -7,7 +7,7 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
     />
-    <title>Coding Auth</title>
+    <title>CapySwitch</title>
     <link rel="icon" href="./assets/codex-color.ico" sizes="any" />
     <link rel="apple-touch-icon" href="./assets/codex-color.png" />
     <link rel="stylesheet" href="./theme.css" />
@@ -17,7 +17,7 @@
   <body>
     <header class="window-titlebar" aria-label="应用标题栏" data-i18n-aria-label="应用标题栏">
       <img src="./assets/codex-monochrome.svg" alt="" />
-      <span>Coding Auth</span>
+      <span>CapySwitch</span>
     </header>
     <div class="window-controls">
       <button id="windowMinimize" aria-label="最小化" data-i18n-aria-label="最小化" title="最小化" data-i18n-title="最小化">
@@ -35,10 +35,10 @@
     </div>
     <main class="shell">
       <section class="topbar">
-        <h1>Coding Auth</h1>
+        <h1>CapySwitch</h1>
         <div class="provider-tabs" role="group" data-windows-only aria-label="平台" data-i18n-aria-label="平台">
-          <button type="button" id="codexTab" class="provider-button" aria-pressed="true">Codex</button>
-          <button type="button" id="gravityTab" class="provider-button" aria-pressed="false">Antigravity</button>
+          <button type="button" id="codexTab" class="provider-button" aria-pressed="true"><img src="./assets/provider-codex.png" alt="" draggable="false" />Codex</button>
+          <button type="button" id="gravityTab" class="provider-button" aria-pressed="false"><img src="./assets/provider-antigravity.svg" alt="" draggable="false" />Antigravity</button>
         </div>
         <div class="top-actions">
           <div class="page-tabs" role="tablist" aria-label="页面" data-i18n-aria-label="页面">
@@ -49,7 +49,6 @@
               额度
             </button>
           </div>
-          <button id="refreshBtn" class="icon-btn" title="刷新" data-i18n-title="刷新" aria-label="刷新" data-i18n-aria-label="刷新">↻</button>
           <button data-windows-only id="widgetBtn" class="ghost-btn" data-i18n="浮窗">浮窗</button>
           <button id="settingsBtn" class="ghost-btn" aria-haspopup="dialog" data-i18n="设置">设置</button>
         </div>
@@ -63,14 +62,14 @@
           </div>
           <button id="autoRecoverySummary" class="status-link" aria-haspopup="dialog" data-i18n="自动切换：关闭">自动切换：关闭</button>
         </section>
-        <p id="recoveryNotice" class="inline-notice" role="status" hidden></p>
         <section class="account-toolbar">
           <h2><span id="savedAccountsTitle" data-i18n="已保存账号">已保存账号</span> <span id="accountCount" class="count-label">0</span></h2>
           <div class="toolbar-actions">
-            <button id="addAccountBtn" class="primary-btn" aria-haspopup="dialog" data-i18n="添加账号">添加账号</button>
             <button class="ghost-btn" popovertarget="transferMenu" data-i18n="更多">更多</button>
+            <button id="addAccountBtn" class="primary-btn" aria-haspopup="dialog" data-i18n="添加账号">添加账号</button>
           </div>
         </section>
+        <p id="recoveryNotice" class="inline-notice" role="status" hidden></p>
         <section id="accountLoginPanel" class="account-login-status" aria-live="polite" hidden>
           <span id="accountLoginStatus"></span>
           <button id="openAccountLoginBtn" class="ghost-btn" type="button" hidden data-i18n="重新打开登录页">重新打开登录页</button>
@@ -83,38 +82,16 @@
       <section id="gravityPage" class="page" data-windows-only>
         <section class="current-account-bar">
           <div class="current-account-identity">
-            <p class="label" data-i18n="当前 Antigravity 登录">当前 Antigravity 登录</p>
+            <div class="gravity-identity-label">
+              <p class="label" data-i18n="当前登录">当前登录</p>
+              <p id="gravityCurrentMeta" class="gravity-hero-meta"></p>
+            </div>
             <h2 id="gravityCurrentIdentity">Antigravity</h2>
-            <p id="gravityCurrentMeta" class="gravity-hero-meta"></p>
           </div>
           <div class="gravity-hero-actions">
             <button id="gravityUsageBtn" class="status-link" type="button" hidden data-i18n="刷新额度">刷新额度</button>
             <button id="gravityPrimaryOpen" class="status-link" type="button" data-i18n="打开 Antigravity">打开 Antigravity</button>
           </div>
-        </section>
-
-        <section id="gravityCliBanner" class="gravity-cli-banner" hidden>
-          <div class="gravity-cli-copy">
-            <strong id="gravityCliTitle" data-i18n="未检测到官方 Antigravity CLI (agy)">未检测到官方 Antigravity CLI (agy)</strong>
-            <p id="gravityCliDesc" class="small-copy" data-i18n="粘贴授权码绑定多账号与读取剩余额度均依赖官方 agy CLI。安装完成后点击右侧刷新即可启用。">粘贴授权码绑定多账号与读取剩余额度均依赖官方 agy CLI。安装完成后点击右侧刷新即可启用。</p>
-          </div>
-          <div class="gravity-cli-actions">
-            <button id="gravityCliInstallBtn" class="primary-btn" type="button" data-i18n="前往官方下载安装 ↗">前往官方下载安装 ↗</button>
-            <button id="gravityCliRefreshBtn" class="ghost-btn" type="button" data-i18n="刷新安装状态">刷新安装状态</button>
-          </div>
-        </section>
-
-        <section id="gravityWorkspace" class="gravity-pane" hidden>
-          <section class="account-toolbar">
-            <h2><span data-i18n="共享工作区">共享工作区</span> <span class="count-label" id="gravityWorkspaceCount">0</span></h2>
-            <div class="toolbar-actions">
-              <input id="gravityWorkspaceSearch" class="name-input" type="search" autocomplete="off" data-i18n-placeholder="按标题或项目路径筛选" data-i18n-aria-label="按标题或项目路径筛选" />
-              <button id="gravityWorkspaceRefresh" class="ghost-btn" type="button" data-i18n="刷新">刷新</button>
-            </div>
-          </section>
-          <p class="action-hint" data-i18n="在官方客户端切换账号后，搜索原对话标题即可继续。请先等运行中的任务结束。">在官方客户端切换账号后，搜索原对话标题即可继续。请先等运行中的任务结束。</p>
-          <div class="account-list scrolling-cards" id="gravityWorkspaceList" role="region" data-i18n-aria-label="共享工作区" tabindex="0"></div>
-          <p id="gravityWorkspaceEmpty" role="status" class="action-hint" hidden></p>
         </section>
 
         <section id="gravitySharedPane" class="gravity-pane">
@@ -150,6 +127,16 @@
           </div>
         </section>
 
+        <section id="gravityCliBanner" class="gravity-cli-banner" hidden>
+          <div class="gravity-cli-copy">
+            <strong id="gravityCliTitle" data-i18n="未检测到官方 Antigravity CLI (agy)">未检测到官方 Antigravity CLI (agy)</strong>
+            <p id="gravityCliDesc" class="small-copy" data-i18n="粘贴授权码绑定多账号与读取剩余额度均依赖官方 agy CLI。安装完成后点击右侧刷新即可启用。">粘贴授权码绑定多账号与读取剩余额度均依赖官方 agy CLI。安装完成后点击右侧刷新即可启用。</p>
+          </div>
+          <div class="gravity-cli-actions">
+            <button id="gravityCliInstallBtn" class="primary-btn" type="button" data-i18n="前往官方下载安装 ↗">前往官方下载安装 ↗</button>
+            <button id="gravityCliRefreshBtn" class="ghost-btn" type="button" data-i18n="刷新安装状态">刷新安装状态</button>
+          </div>
+        </section>
       </section>
       <section id="usagePage" class="page">
         <section class="dashboard-panel">
@@ -355,7 +342,7 @@
 
         </details>
         <section class="app-about settings-section" aria-label="关于" data-i18n-aria-label="关于">
-          <div class="about-heading"><h3 data-i18n="关于 Coding Auth">关于 Coding Auth</h3><span id="appVersion" class="about-version" data-i18n="版本…">版本…</span></div>
+          <div class="about-heading"><h3 data-i18n="关于 CapySwitch">关于 CapySwitch</h3><span id="appVersion" class="about-version" data-i18n="版本…">版本…</span></div>
           <div class="about-actions">
             <a href="https://codexauth.toagi.cc" data-app-link="website" target="_blank" rel="noopener noreferrer" data-i18n="官网 ↗">官网 ↗</a>
             <a href="https://github.com/GboyCode/CodexAuth" data-app-link="github" target="_blank" rel="noopener noreferrer">GitHub ↗</a>

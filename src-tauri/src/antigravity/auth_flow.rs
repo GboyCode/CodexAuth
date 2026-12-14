@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     auth::ms,
-    engine::{Event, Sender},
+    engine::{Answer, Event, Sender},
     Result,
 };
 use cogravity_core as co;
@@ -59,12 +59,16 @@ pub enum GravityEvent {
     },
     LoginCompleted {
         flow_id: u64,
-        result: std::result::Result<CompletedLogin, String>,
+        result: std::result::Result<Box<CompletedLogin>, String>,
     },
     UsageUpdated {
         account_id: Option<String>,
         digest: Option<String>,
         usage: Option<UsageSnapshot>,
+    },
+    ManualUsageCompleted {
+        result: Result<UsageSnapshot>,
+        reply: Option<Answer>,
     },
 }
 
@@ -82,6 +86,7 @@ impl ActiveChild {
         }
         if let Ok(mut guard) = self.child.lock() {
             if let Some(child) = guard.as_mut() {
+                cli::kill_process_tree(child.id());
                 let _ = child.kill();
             }
         }
@@ -259,6 +264,9 @@ impl AuthFlow {
                 }
                 thread::sleep(Duration::from_millis(80));
             };
+            if handle.cancelled.load(Ordering::SeqCst) {
+                return;
+            }
             let _ = out_t.join();
             let _ = err_t.join();
 
@@ -267,7 +275,9 @@ impl AuthFlow {
             }
 
             let outcome = match status {
-                Ok(s) if s.success() => finish_login_background(&home, &cli_info, restore_before),
+                Ok(s) if s.success() => {
+                    finish_login_background(&home, &cli_info, restore_before, &handle.cancelled)
+                }
                 Ok(_) => {
                     let text = tail
                         .lock()
@@ -290,9 +300,13 @@ impl AuthFlow {
                 Err(_) => Err("等待登录进程结束失败，请重试。".to_owned()),
             };
 
+            if handle.cancelled.load(Ordering::SeqCst) {
+                return;
+            }
+
             let _ = tx.send(Event::Gravity(Box::new(GravityEvent::LoginCompleted {
                 flow_id,
-                result: outcome,
+                result: outcome.map(Box::new),
             })));
         });
 
@@ -396,7 +410,11 @@ fn finish_login_background(
     home: &Path,
     cli_info: &CliInfo,
     restore_before: Option<Zeroizing<String>>,
+    cancelled: &AtomicBool,
 ) -> std::result::Result<CompletedLogin, String> {
+    if cancelled.load(Ordering::SeqCst) {
+        return Err("已取消登录。".to_owned());
+    }
     let (raw, _) = cred::read_native_raw(home)
         .map_err(|e| e.message)?
         .ok_or_else(|| "未检测到新的 Antigravity 登录凭证，请重试。".to_owned())?;
@@ -408,25 +426,22 @@ fn finish_login_background(
         }
     }
 
+    if cancelled.load(Ordering::SeqCst) {
+        return Err("已取消登录。".to_owned());
+    }
+
     let usage = cli::fetch_usage(cli_info).ok();
 
     let mut restored_previous = false;
     if let Some(prev_raw) = restore_before {
         let same_account = cred::parse_native_credential(&prev_raw)
             .ok()
-            .is_some_and(|prev| {
-                (prev.subject().is_some() && prev.subject() == parsed.subject())
-                    || (prev.best_email().is_some()
-                        && parsed.best_email().is_some()
-                        && prev
-                            .best_email()
-                            .unwrap()
-                            .eq_ignore_ascii_case(parsed.best_email().unwrap()))
-                    || prev.digest == parsed.digest
-            });
+            .is_some_and(|prev| cred::same_account(&prev, &parsed));
         if !same_account && prev_raw.as_str() != raw.as_str() {
-            let _ = cred::compare_and_write_native(home, &prev_raw, Some(&raw));
-            restored_previous = true;
+            if cancelled.load(Ordering::SeqCst) {
+                return Err("已取消登录。".to_owned());
+            }
+            restored_previous = cred::compare_and_write_native(home, &prev_raw, Some(&raw)).is_ok();
         }
     }
 
@@ -524,4 +539,29 @@ pub fn stop_primary_antigravity(root: &Path, spaces: &[Space], exe: &Path) -> Re
             .map_err(|_| "无法关闭 Antigravity 主窗口，请手动退出后重试。")?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auth_flow_ignores_stale_flow_ids_and_tracks_restore_state() {
+        let mut flow = AuthFlow {
+            flow_id: 2,
+            state: "starting".to_owned(),
+            ..Default::default()
+        };
+        assert!(!flow.on_url(1, "https://accounts.google.com/o/oauth2/v2/auth".into()));
+        assert_eq!(flow.state, "starting");
+        assert!(flow.on_url(2, "https://accounts.google.com/o/oauth2/v2/auth".into()));
+        assert_eq!(flow.state, "waiting");
+        assert!(!flow.finish(1, Some("stale@example.com".into()), true));
+        assert!(!flow.fail(1, "stale error".into()));
+        assert_eq!(flow.state, "waiting");
+        assert!(flow.finish(2, Some("new@example.com".into()), false));
+        assert_eq!(flow.state, "done");
+        assert!(!flow.kept_current);
+        assert_eq!(flow.saved_email.as_deref(), Some("new@example.com"));
+    }
 }

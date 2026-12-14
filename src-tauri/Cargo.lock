@@ -584,8 +584,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "coding-auth"
-version = "0.2.13"
+name = "capyswitch"
+version = "0.2.17"
 dependencies = [
  "aes",
  "aes-gcm",

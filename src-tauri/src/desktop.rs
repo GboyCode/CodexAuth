@@ -37,6 +37,7 @@ pub struct Shell {
     exiting: AtomicBool,
     pub smoke: bool,
     pub preferences: std::sync::OnceLock<V>,
+    pub pending_provider: Mutex<Option<String>>,
     home: std::path::PathBuf,
     root: std::path::PathBuf,
 }
@@ -52,7 +53,7 @@ impl Shell {
     }
 }
 pub fn alert(app: &AppHandle, text: &str) {
-    app.dialog().message(text).title("Coding Auth").show(|_| {});
+    app.dialog().message(text).title("CapySwitch").show(|_| {});
 }
 fn confirm(app: &AppHandle, options: &V) -> Result<V> {
     let label = format!("message-{}", uuid::Uuid::new_v4());
@@ -85,7 +86,7 @@ pub fn background(app: &AppHandle, op: &str, a: &V, home: &Path, root: &Path) ->
             let dialog = if kind == "directory" {
                 dialog
             } else {
-                dialog.add_filter("Coding Auth", &["codingauth", "codexauth"])
+                dialog.add_filter("CapySwitch", &["codingauth", "codexauth"])
             };
             if kind == "save" {
                 let file = dialog
@@ -266,8 +267,6 @@ fn permitted(label: &str, op: &str) -> bool {
         | "gravity:auth-login-open"
         | "gravity:auth-rename"
         | "gravity:auth-delete" => cfg!(windows) && label == "main",
-        "gravity:threads" => cfg!(all(windows, feature = "workspace-only")) && label == "main",
-        "gravity:list" => cfg!(all(windows, feature = "workspace-only")),
         "gravity:open" => cfg!(windows),
         "app:version"
         | "state:get"
@@ -287,7 +286,6 @@ fn permitted(label: &str, op: &str) -> bool {
         | "window:hide-main" => cfg!(windows) && label == "main",
         "window:get-widget-topmost"
         | "window:set-widget-topmost"
-        | "window:resize-widget"
         | "window:fit-mac-panel"
         | "window:resize-widget-start"
         | "window:resize-widget-update"
@@ -332,8 +330,7 @@ fn valid(op: &str, a: &V) -> bool {
         "gravity:auth-switch" => a[0].is_string() && (a[1].is_null() || a[1].is_boolean()),
         "gravity:auth-rename" => a[0].is_string() && a[1].is_string(),
         "gravity:auth-delete" => a[0].is_string() && a[1].is_null(),
-        "gravity:threads" | "gravity:open" => a[0] == "primary" && a[1].is_null(),
-        "gravity:list" => a[0].is_null() || a[0].is_boolean(),
+        "gravity:open" => a[0] == "primary" && a[1].is_null(),
         "settings:update" => a[0].as_object().is_some_and(|p| {
             p.iter().all(|(k, v)| match k.as_str() {
                 "language" => v == "zh-CN" || v == "en",
@@ -459,7 +456,27 @@ async fn handle(w: &WebviewWindow, op: &str, a: V) -> Result<V> {
             }
         }
         "window:show-main" => {
+            let provider = (label == "widget")
+                .then(|| a[0].as_str())
+                .flatten()
+                .filter(|p| matches!(*p, "codex" | "gravity"))
+                .map(str::to_owned);
+            let existed = app.get_webview_window("main").is_some();
+            if let Some(ref p) = provider {
+                *shell.pending_provider.lock().unwrap() = Some(p.clone());
+            }
             windows::show(app, "main")?;
+            if existed {
+                if let Some(p) = shell.pending_provider.lock().unwrap().take() {
+                    if let Some(main) = app.get_webview_window("main") {
+                        windows::emit(
+                            &main,
+                            "state:changed",
+                            &json!({"scope":"provider", "provider":p}),
+                        )?;
+                    }
+                }
+            }
         }
         "window:show-widget" => {
             windows::show(app, "widget")?;
@@ -550,7 +567,7 @@ fn startup_error(app: &AppHandle, msg: &str) {
     let handle = app.clone();
     app.dialog()
         .message(msg)
-        .title("Coding Auth")
+        .title("CapySwitch")
         .show(move |_| exit(&handle, 1));
 }
 pub fn launch() {
@@ -562,7 +579,7 @@ pub fn launch() {
     let isolated = smoke || cfg!(debug_assertions);
     let temp = isolated.then(|| tempfile::tempdir().expect("isolated profile"));
     let profile = profile(temp.as_ref().map(|t| t.path()), false);
-    let quiet = has("--coding-auth-startup");
+    let quiet = has("--capyswitch-startup") || has("--coding-auth-startup");
     let widget = has("--widget");
     let mut builder = tauri::Builder::default();
     if !isolated {
@@ -575,7 +592,7 @@ pub fn launch() {
     #[cfg(windows)]
     let builder = builder.plugin(
         tauri_plugin_autostart::Builder::new()
-            .arg("--coding-auth-startup")
+            .arg("--capyswitch-startup")
             .build(),
     );
     builder
@@ -686,10 +703,7 @@ mod tests {
     fn window_contract() {
         let channels: V = serde_json::from_str(include_str!("channels.json")).unwrap();
         for op in channels.as_object().unwrap().values().filter_map(V::as_str) {
-            if (op.starts_with("gravity:") && !cfg!(windows))
-                || (matches!(op, "gravity:list" | "gravity:threads")
-                    && !cfg!(feature = "workspace-only"))
-            {
+            if op.starts_with("gravity:") && !cfg!(windows) {
                 assert!(!permitted("main", op));
                 continue;
             }
@@ -719,6 +733,8 @@ mod tests {
             }
         }
         for op in [
+            "gravity:list",
+            "gravity:threads",
             "gravity:preview",
             "gravity:create",
             "gravity:rename",
@@ -731,7 +747,6 @@ mod tests {
         }
         assert!(valid("gravity:open", &json!(["primary"])));
         assert!(!valid("gravity:open", &json!(["legacy-profile"])));
-        assert!(!permitted("widget", "gravity:threads"));
         assert!(!permitted("widget", "gravity:auth-login-start"));
         assert!(!permitted("widget", "gravity:auth-login-submit"));
         assert!(!permitted("widget", "gravity:auth-delete"));

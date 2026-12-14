@@ -2,8 +2,13 @@
 // request again using the caller's native webview label.
 (() => {
   // Seed before panel/context.mjs reads the privacy setting on first render.
+  let pendingProvider = null;
   try {
     for (const [key, value] of Object.entries(__PREFERENCES__)) {
+      if (key === "__initialProvider") {
+        if (value === "codex" || value === "gravity") pendingProvider = value;
+        continue;
+      }
       // Native settings own the UI language. Electron display preferences only fill gaps.
       const saved = localStorage.getItem(key);
       if (saved === null || (key === "codexauth.language" && saved !== value)) localStorage.setItem(key, value);
@@ -18,16 +23,30 @@
     let set = listeners.get(event);
     if (!set) listeners.set(event, (set = new Set()));
     set.add(fn);
+    if (event === "state:changed" && pendingProvider) {
+      const provider = pendingProvider;
+      pendingProvider = null;
+      queueMicrotask(() => fn({ scope: "provider", provider }));
+    }
     return () => set.delete(fn);
   };
   Object.defineProperty(window, "__codexEvent", {
     value: (event, data) => {
-      for (const fn of listeners.get(event) ?? []) fn(data);
+      const set = listeners.get(event);
+      if (
+        (!set || !set.size) &&
+        event === "state:changed" &&
+        data?.scope === "provider" &&
+        (data.provider === "codex" || data.provider === "gravity")
+      ) {
+        pendingProvider = data.provider;
+        return;
+      }
+      for (const fn of set ?? []) fn(data);
     },
   });
   const api = {
     platform: "__PLATFORM__",
-    workspaceOnly: "__WORKSPACE_ONLY__" === "1",
     onStateChanged: listen("state:changed"),
     onMacPanelVisibility: listen("mac-panel:visibility"),
     onRecoveryCountdown: listen("recovery-countdown:changed"),
@@ -71,11 +90,14 @@
     },
   };
   document.addEventListener("pointerdown", (e) => {
-    if (e.button || e.target.closest("button,a,input,.account-row")) return;
+    if (e.button || e.detail > 1 || e.target.closest("button,a,input,.account-row")) return;
     if (
       e.target.closest("body:not(.mac-tray-panel):not(.pinned) .widget-head") ||
       (location.pathname.endsWith("recovery-countdown.html") && e.target.closest("main"))
     )
       invoke("window:drag");
+  });
+  document.addEventListener("dblclick", (e) => {
+    if (e.target.closest(".widget-head")) e.preventDefault();
   });
 })();

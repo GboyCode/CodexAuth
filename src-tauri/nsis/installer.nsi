@@ -39,6 +39,10 @@ AutoCloseWindow true
 !define INSTALLKEY "Software\${MANUFACTURER}\${PRODUCTNAME}"
 !define UNINSTALLROOT "Software\Microsoft\Windows\CurrentVersion\Uninstall"
 !define UNINSTKEY "${UNINSTALLROOT}\${PRODUCTNAME}"
+!define PREVIOUS "Coding Auth"
+!define PREVIOUSKEY "Software\${PREVIOUS}\${PREVIOUS}"
+!define PREVIOUSUNINST "${UNINSTALLROOT}\${PREVIOUS}"
+!define RUNKEY "Software\Microsoft\Windows\CurrentVersion\Run"
 !define SETUPKEY "Software\${BUNDLEID}\Setup"
 Name "${PRODUCTNAME}"
 OutFile "{{out_file}}"
@@ -78,6 +82,7 @@ Var SelectedLanguage
 Var LaunchApp
 Var NoShortcutMode
 Var ExistingVersionKind
+Var PreviousDir
 !include "console.nsh"
 !include "context.nsh"
 !include "process.nsh"
@@ -102,7 +107,31 @@ Function CheckTauriDirectory
   ${EndIf}
 FunctionEnd
 
+; Accept only a registered copy of the previous product. Never run a registry
+; command or point the upgrade at an unrelated installation.
+Function FindPrevious
+  StrCpy $PreviousDir ""
+  ReadRegStr $0 HKCU "${PREVIOUSUNINST}" "DisplayName"
+  ReadRegStr $1 HKCU "${PREVIOUSUNINST}" "MainBinaryName"
+  ${If} $0 != "${PREVIOUS}"
+  ${OrIf} $1 != "${PREVIOUS}.exe"
+    Return
+  ${EndIf}
+  ReadRegStr $0 HKCU "${PREVIOUSUNINST}" "InstallLocation"
+  Call UnquotePath
+  ReadRegStr $1 HKCU "${PREVIOUSUNINST}" "UninstallString"
+  ${If} $0 != ""
+  ${AndIf} $1 == '"$0\uninstall.exe"'
+  ${AndIf} ${FileExists} "$0\${PREVIOUS}.exe"
+  ${AndIf} ${FileExists} "$0\uninstall.exe"
+  ${AndIfNot} ${FileExists} "$0\codexauth-switch.exe"
+  ${AndIfNot} ${FileExists} "$0\CodexAuth Switch.exe"
+    StrCpy $PreviousDir "$0"
+  ${EndIf}
+FunctionEnd
+
 Function DetectInstallDir
+  Call FindPrevious
   ; NSIS applies an explicit /D= before .onInit. Keep that exact path.
   ${If} $INSTDIR != "${DEFAULT_DIR}"
     Return
@@ -128,7 +157,7 @@ Function DetectInstallDir
     Call CheckTauriDirectory
   ${EndIf}
   ${If} $INSTDIR == "${DEFAULT_DIR}"
-    StrCpy $INSTDIR ""
+    StrCpy $INSTDIR "$PreviousDir"
   ${EndIf}
 FunctionEnd
 
@@ -139,9 +168,13 @@ Function DirectoryPre
 FunctionEnd
 
 Function ValidateDirectory
+  Call FindPrevious
   ${If} $INSTDIR == ""
   ${OrIf} ${FileExists} "$INSTDIR\codexauth-switch.exe"
   ${OrIf} ${FileExists} "$INSTDIR\CodexAuth Switch.exe"
+    SetErrors
+  ${ElseIf} ${FileExists} "$INSTDIR\${PREVIOUS}.exe"
+  ${AndIf} $INSTDIR != $PreviousDir
     SetErrors
   ${Else}
     ClearErrors
@@ -216,12 +249,47 @@ FunctionEnd
 {{#each language_files}}
 !include "{{this}}"
 {{/each}}
-LangString ChooseLocation ${LANG_ENGLISH} "Choose a folder for Coding Auth. If an installation is detected, its location appears below. Click Install to confirm."
-LangString ChooseLocation ${LANG_SIMPCHINESE} "请选择 Coding Auth 的安装目录。检测到已有版本时会自动填入原位置。确认目录后点击「安装」。"
-LangString SeparateFolder ${LANG_ENGLISH} "Choose a separate folder for Coding Auth."
-LangString SeparateFolder ${LANG_SIMPCHINESE} "请为 Coding Auth 选择独立的安装目录。"
+LangString ChooseLocation ${LANG_ENGLISH} "Choose a folder for CapySwitch. If an installation is detected, its location appears below. Click Install to confirm."
+LangString ChooseLocation ${LANG_SIMPCHINESE} "请选择 CapySwitch 的安装目录。检测到已有版本时会自动填入原位置。确认目录后点击「安装」。"
+LangString SeparateFolder ${LANG_ENGLISH} "Choose a separate folder for CapySwitch."
+LangString SeparateFolder ${LANG_SIMPCHINESE} "请为 CapySwitch 选择独立的安装目录。"
 LangString OpenWith ${LANG_ENGLISH} "Open with ${PRODUCTNAME}"
 LangString OpenWith ${LANG_SIMPCHINESE} "使用 ${PRODUCTNAME} 打开"
+
+!macro MigrateShortcut folder
+  !insertmacro IsShortcutTarget "${folder}\${PREVIOUS}.lnk" "$INSTDIR\${PREVIOUS}.exe"
+  Pop $0
+  ${If} $0 = 1
+    ${If} $NoShortcutMode == 1
+      CreateShortcut "${folder}\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
+      !insertmacro SetLnkAppUserModelId "${folder}\${PRODUCTNAME}.lnk"
+    ${EndIf}
+    ${If} ${FileExists} "${folder}\${PRODUCTNAME}.lnk"
+      !insertmacro UnpinShortcut "${folder}\${PREVIOUS}.lnk"
+      Delete "${folder}\${PREVIOUS}.lnk"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+Function FinishRename
+  !insertmacro MigrateShortcut "$SMPROGRAMS"
+  !insertmacro MigrateShortcut "$DESKTOP"
+  ReadRegStr $0 HKCU "${RUNKEY}" "${PREVIOUS}"
+  ${If} $0 == '"$INSTDIR\${PREVIOUS}.exe" --coding-auth-startup'
+  ${OrIf} $0 == '$INSTDIR\${PREVIOUS}.exe --coding-auth-startup'
+    WriteRegStr HKCU "${RUNKEY}" "${PRODUCTNAME}" '"$INSTDIR\${MAINBINARYNAME}.exe" --capyswitch-startup'
+    DeleteRegValue HKCU "${RUNKEY}" "${PREVIOUS}"
+  ${EndIf}
+  Delete "$INSTDIR\${PREVIOUS}.exe"
+  DeleteRegKey HKCU "${PREVIOUSUNINST}"
+  ReadRegStr $0 HKCU "${PREVIOUSKEY}" ""
+  ${If} $0 == $INSTDIR
+    DeleteRegValue HKCU "${PREVIOUSKEY}" ""
+    DeleteRegValue HKCU "${PREVIOUSKEY}" "Installer Language"
+    DeleteRegKey /ifempty HKCU "${PREVIOUSKEY}"
+    DeleteRegKey /ifempty HKCU "Software\${PREVIOUS}"
+  ${EndIf}
+FunctionEnd
 
 Section Install
   ; Protect the original app even when given a custom /D path.
@@ -230,6 +298,9 @@ Section Install
     Abort "$(SeparateFolder)"
   ${EndIf}
   SetOutPath "$INSTDIR"
+  ${If} $INSTDIR == $PreviousDir
+    !insertmacro CheckIfAppIsRunning "$INSTDIR\${PREVIOUS}.exe" "${PREVIOUS}"
+  ${EndIf}
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   File "{{main_binary_path}}"
   {{#each resources_dirs}}
@@ -263,10 +334,15 @@ Section Install
   ${If} $0 != "{{or association.name ext}}"
     !insertmacro APP_ASSOCIATE "{{ext}}" "{{or association.name ext}}" "{{association-description association.description ext}}" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0" "$(OpenWith)" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
   ${Else}
+    WriteRegStr HKCU "Software\Classes\{{or association.name ext}}" "" "{{association-description association.description ext}}"
+    WriteRegStr HKCU "Software\Classes\{{or association.name ext}}\DefaultIcon" "" '"$INSTDIR\${MAINBINARYNAME}.exe",0'
     !insertmacro APP_ASSOCIATE_ADDVERB "{{or association.name ext}}" "open" "$(OpenWith)" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
   ${EndIf}
   {{/each}}
   {{/each}}
+  ${If} $INSTDIR == $PreviousDir
+    Call FinishRename
+  ${EndIf}
   !insertmacro UPDATEFILEASSOC
   ${If} $SelectedLanguage != ""
     WriteRegStr HKCU "${SETUPKEY}" "PendingLanguage" "$SelectedLanguage"
@@ -318,5 +394,5 @@ Section Uninstall
   !insertmacro UPDATEFILEASSOC
   DeleteRegKey HKCU "${UNINSTKEY}"
   DeleteRegKey HKCU "${SETUPKEY}"
-  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+  DeleteRegValue HKCU "${RUNKEY}" "${PRODUCTNAME}"
 SectionEnd

@@ -1,30 +1,9 @@
-import { api, createAccountList, node, q, setText, t } from "../shared/ui.mjs";
-import { createGravityUsage, groupBuckets, renderGroupDetails } from "./gravity-usage.mjs";
+import { api, createAccountList, node, setText, t } from "../shared/ui.mjs";
+import { createQuotaPreview, geminiQuota } from "../shared/meters.mjs";
+import { createGravityUsage, renderGeminiDetails } from "./gravity-usage.mjs";
 import { formatDate, showToast, withAction } from "./feedback.mjs";
 
 const el = suffix => document.getElementById("gravity" + suffix);
-
-function formatWindowPair(group) {
-  const parts = [];
-  if (group.fiveHour && typeof group.fiveHour.remainingPercent === "number") {
-    parts.push(t("5h {0}%", Math.round(group.fiveHour.remainingPercent)));
-  }
-  if (group.weekly && typeof group.weekly.remainingPercent === "number") {
-    parts.push(t("周 {0}%", Math.round(group.weekly.remainingPercent)));
-  }
-  return parts.length ? parts.join(" · ") : "--";
-}
-
-function formatGroupTooltip(label, group, checkedAt) {
-  const lines = [label];
-  for (const bucket of group.matched) {
-    const pct = typeof bucket.remainingPercent === "number" ? `${Math.round(bucket.remainingPercent)}%` : "--";
-    const reset = bucket.resetsAt ? ` · ${q.relativeReset(bucket.resetsAt / 1000)}` : "";
-    lines.push(`${bucket.name || bucket.id}: ${pct}${reset}`);
-  }
-  if (checkedAt) lines.push(t("最近查询 {0}", formatDate(checkedAt)));
-  return lines.join("\n");
-}
 
 function positionPopover(menu, trigger) {
   if (!menu || !trigger) return;
@@ -64,17 +43,7 @@ export function createGravityShared() {
     meta.append(email, checked);
     main.append(line, meta);
 
-    const quota = node("div", "account-quota-preview");
-    const geminiCol = node("div");
-    const geminiLabel = node("span");
-    const geminiVal = node("strong");
-    geminiCol.append(geminiLabel, geminiVal);
-    const thirdCol = node("div");
-    const thirdLabel = node("span");
-    const thirdVal = node("strong");
-    thirdCol.append(thirdLabel, thirdVal);
-    quota.append(geminiCol, thirdCol);
-
+    const preview = createQuotaPreview();
     const actions = node("div", "account-actions");
     const switchBtn = node("button", "account-action primary");
     const more = node("button", "account-action account-more");
@@ -92,8 +61,8 @@ export function createGravityShared() {
       expandedId = expandedId === id ? null : id;
       updateCards(snapshot.accounts);
     };
-    actions.append(toggle, switchBtn, more);
-    element.append(main, quota, actions, details);
+    actions.append(switchBtn, toggle, more);
+    element.append(main, preview.element, actions, details);
 
     return {
       element,
@@ -113,24 +82,15 @@ export function createGravityShared() {
         toggle.setAttribute("aria-expanded", String(expanded));
         toggle.setAttribute("aria-label", t("{0}：{1}详情", name.textContent, expanded ? t("收起") : t("查看")));
         details.hidden = !expanded;
-        if (expanded) renderGroupDetails(details, account.usage);
-
-        const gemini = groupBuckets(account.usage, "gemini");
-        const thirdParty = groupBuckets(account.usage, "3p");
-        setText(geminiLabel, "Gemini");
-        setText(geminiVal, formatWindowPair(gemini));
-        geminiCol.title = gemini.matched.length
-          ? formatGroupTooltip("Gemini", gemini, account.usage?.checkedAt)
-          : t("暂无额度数据，切换至此账号后可刷新");
-        setText(thirdLabel, "Claude / GPT");
-        setText(thirdVal, formatWindowPair(thirdParty));
-        thirdCol.title = thirdParty.matched.length
-          ? formatGroupTooltip("Claude / GPT", thirdParty, account.usage?.checkedAt)
-          : t("暂无额度数据，切换至此账号后可刷新");
+        const quota = geminiQuota(account.usage);
+        preview.update(quota);
+        if (expanded) renderGeminiDetails(details, quota);
 
         switchBtn.hidden = Boolean(account.isActive);
-        if (!switchBtn.disabled) setText(switchBtn, t("切换"));
-        switchBtn.disabled = busyLogin;
+        if (!switchBtn.hasAttribute("aria-busy")) {
+          setText(switchBtn, t("切换"));
+          switchBtn.disabled = busyLogin;
+        }
         switchBtn.onclick = () => switchAccount(account, switchBtn);
 
         setText(more, t("更多"));
@@ -233,14 +193,14 @@ export function createGravityShared() {
 
     const usageBtn = el("UsageBtn");
     usageBtn.hidden = !(cli?.installed && cli?.supportsUsage);
-    usageBtn.disabled = !current?.signedIn || Boolean(usageBusy) || busyLogin;
-    if (!usageBtn.dataset.previousText) {
+    if (!usageBtn.hasAttribute("aria-busy")) {
+      usageBtn.disabled = !current?.signedIn || Boolean(usageBusy) || busyLogin;
       setText(usageBtn, usageBusy ? t("刷新中") : t("刷新额度"));
     }
 
     const primaryBtn = el("PrimaryOpen");
-    primaryBtn.disabled = !desktop?.installed || busyLogin;
-    if (!primaryBtn.dataset.previousText) {
+    if (!primaryBtn.hasAttribute("aria-busy")) {
+      primaryBtn.disabled = !desktop?.installed || busyLogin;
       setText(primaryBtn, desktop?.running ? t("重启 Antigravity") : t("打开 Antigravity"));
     }
 
@@ -292,11 +252,11 @@ export function createGravityShared() {
     await withAction(button, t("切换中"), async () => {
       const next = await api.gravityAuthSwitch(account.id, true);
       snapshot = next;
-      paint();
       showToast(next.desktop?.installed
         ? t("已切换 Antigravity 账号并重启客户端")
         : t("已切换 Antigravity 账号"));
     });
+    paint();
   }
 
   async function startLogin(label, targetId) {
@@ -321,7 +281,10 @@ export function createGravityShared() {
     el("CliInstallBtn").onclick = () => api.openAppLink("antigravity-cli").catch(e => showToast(e.message));
     el("CliRefreshBtn").onclick = () => withAction(el("CliRefreshBtn"), t("检测中"), () => refresh(true, true));
 
-    el("UsageBtn").onclick = () => quotaView.refreshUsage(el("UsageBtn"));
+    el("UsageBtn").onclick = async () => {
+      await quotaView.refreshUsage(el("UsageBtn"));
+      paint();
+    };
 
     el("SaveCurrentBtn").onclick = () => withAction(el("SaveCurrentBtn"), t("保存中"), async () => {
       snapshot = await api.gravityAuthSaveCurrent(null);
@@ -365,27 +328,27 @@ export function createGravityShared() {
         el("LoginCancelBtn").click();
       }
     };
-    el("LoginForm").onsubmit = event => {
+    el("LoginForm").onsubmit = async event => {
       event.preventDefault();
       const pasted = el("LoginCodeInput").value.trim();
       if (!pasted || el("LoginSubmitBtn").disabled) return;
-      withAction(el("LoginSubmitBtn"), t("校验中"), async () => {
+      await withAction(el("LoginSubmitBtn"), t("校验中"), async () => {
         const flow = await api.gravityAuthLoginSubmit(pasted);
         if (flow?.state === "done") {
           await refresh(false);
         } else if (snapshot) {
           snapshot.login = flow;
-          paint();
         }
       });
+      paint();
     };
-    el("LoginCancelBtn").onclick = () => withAction(el("LoginCancelBtn"), t("取消中"), async () => {
-      const flow = await api.gravityAuthLoginCancel();
-      if (snapshot) {
-        snapshot.login = flow;
-        paint();
-      }
-    });
+    el("LoginCancelBtn").onclick = async () => {
+      await withAction(el("LoginCancelBtn"), t("取消中"), async () => {
+        const flow = await api.gravityAuthLoginCancel();
+        if (snapshot) snapshot.login = flow;
+      });
+      paint();
+    };
     el("LoginOpenBtn").onclick = () => api.gravityAuthLoginOpen().catch(e => showToast(e.message));
     el("LoginCopyUrlBtn").onclick = async () => {
       const url = snapshot?.login?.url;

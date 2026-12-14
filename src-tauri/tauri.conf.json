@@ -1,9 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Coding Auth",
-  "mainBinaryName": "Coding Auth",
+  "productName": "CapySwitch",
+  "mainBinaryName": "CapySwitch",
   "identifier": "local.codingauth.desktop",
-  "version": "0.2.13",
+  "version": "0.2.17",
   "build": { "frontendDist": "../src/ui" },
   "app": {
     "macOSPrivateApi": true,
@@ -14,10 +14,10 @@
   },
   "bundle": {
     "active": true,
-    "publisher": "Coding Auth",
+    "publisher": "CapySwitch",
     "category": "Utility",
     "fileAssociations": [
-      { "ext": ["codingauth"], "name": "CodingAuth.Credential", "description": "Coding Auth 加密凭证", "role": "Viewer" }
+      { "ext": ["codingauth"], "name": "CodingAuth.Credential", "description": "CapySwitch 加密凭证", "role": "Viewer" }
     ],
     "windows": {
       "nsis": {

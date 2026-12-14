@@ -55,7 +55,7 @@ jobs:
         with:
           name: windows-installer
           if-no-files-found: error
-          path: release/CodingAuth-Setup-*.exe
+          path: release/CapySwitch-Setup-*.exe
 
   build-macos:
     needs: release-config
@@ -90,7 +90,7 @@ jobs:
         with:
           name: macos-installers
           if-no-files-found: error
-          path: release/CodingAuth-*.dmg
+          path: release/CapySwitch-*.dmg
 
   publish-release:
     name: Publish GitHub Release
@@ -112,7 +112,7 @@ jobs:
         with:
           tag_name: macos-v${{ github.ref_name }}
           target_commitish: ${{ github.sha }}
-          name: Coding Auth · macOS · ${{ github.ref_name }}
+          name: CapySwitch · macOS · ${{ github.ref_name }}
           make_latest: false
           fail_on_unmatched_files: true
           body_path: docs/releases/${{ github.ref_name }}.md
@@ -121,7 +121,7 @@ jobs:
       - name: Publish Windows update
         uses: softprops/action-gh-release@v2
         with:
-          name: Coding Auth · Windows · ${{ github.ref_name }}
+          name: CapySwitch · Windows · ${{ github.ref_name }}
           make_latest: true
           fail_on_unmatched_files: true
           body_path: docs/releases/${{ github.ref_name }}.md

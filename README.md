@@ -1,18 +1,12 @@
-# Coding Auth
+# CapySwitch
 
-这个分支的 Windows 独立版可与 CodexAuth Switch 并存。首次安装需选择程序目录，重装时会自动识别已有的 Coding Auth 安装位置。账号库位于 `%APPDATA%\coding-auth`。安装不会升级原版或接管 `.codexauth` 文件。两个工具仍连接同一个 Codex 客户端，在任一工具里切换 Codex 账号会改变该客户端的登录。下方原项目的发布链接和旧版迁移步骤只适用于 CodexAuth Switch。
+这个分支的 Windows 独立版可与 CodexAuth Switch 并存。首次安装需选择程序目录，重装时会自动识别已有的 CapySwitch 安装位置。CapySwitch 是 Coding Auth 的新名称。选择旧版原目录安装即可原位升级，保留原账号和设置。账号库位于 `%APPDATA%\coding-auth`。安装不会升级原版或接管 `.codexauth` 文件。两个工具仍连接同一个 Codex 客户端，在任一工具里切换 Codex 账号会改变该客户端的登录。下方原项目的发布链接和旧版迁移步骤只适用于 CodexAuth Switch。
 
 ![CodexAuth Switch 横版海报](docs/assets/readme-poster.png)
 
 [English README](README.en.md) | 中文说明
 
-**Windows 共享工作区版（0.2.13）**　运行 `npm run pack:workspace:win` 生成 `release/CodingAuth-Workspace-Setup-0.2.13.exe`。此安装包会更新已有的 Coding Auth，保留旧版账号文件。它与常规包使用同一应用标识。常规的 `npm run pack:win` 不启用此限制。
-
-在 Antigravity 页按标题或路径查找原对话。等任务停止后点击「复制标题并打开」，在官方默认窗口确认账号，使用 Search Conversations 搜索标题，核对项目后继续。使用同一 Windows 用户和默认窗口的不同账号可能看到彼此的本地历史。请仅用于自己有权访问的项目和账号，切换前留意本机 CLI 和 IDE 也共用登录。
-
-共享工作区版只显示上次登录名和本机对话索引，不能确认当前凭据。它不操作 Google 登录凭据，不导出正文，不自动切号或重启，也不恢复运行中的进程。请在官方客户端完成账号切换。参见 [Google 登录说明](https://antigravity.google/docs/install/) 和 [Antigravity 附加条款](https://antigravity.google/terms/)。
-
-**Windows 常规版 Antigravity 多账号（0.2.13）**　顶部按钮选择 Codex 或 Antigravity，下方「账号」「额度」跟随平台切换。Antigravity 额度可按 Gemini 和 Claude / GPT 查看，只有当前账号可查询实时额度，其他账号显示上次查询结果。保留 0.2.9 的授权码添加、切换、额度查询和主窗口重启功能。常规版会读写 Google 登录凭据，使用前请核对服务条款。
+**Windows Antigravity 多账号（0.2.17）**　主窗口和浮窗均可在顶部选择 Codex 或 Antigravity，下方「账号」「额度」跟随平台切换。Antigravity 只展示 Gemini 的 5 小时和周额度，只有当前账号可查询实时额度，其他账号显示上次查询结果。保留 0.2.9 的授权码添加、切换、额度查询和主窗口重启功能。此功能会读写 Google 登录凭据，使用前请核对[登录说明](https://antigravity.google/docs/install/)和[服务条款](https://antigravity.google/terms/)。
 
 自 0.2.11 起移除独立多开及其跨窗口对话交接。旧版独立账号保存在 `%LOCALAPPDATA%\Coding Auth\Antigravity`，升级不会删除或合并这些数据。仍使用 [CoGravity](https://github.com/keithligh/CoGravity) 识别客户端进程，避免重启时误关旧窗口（见[许可证](src/ui/CoGravity-LICENSE.txt)）。
 

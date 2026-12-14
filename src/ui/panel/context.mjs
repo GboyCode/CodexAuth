@@ -44,7 +44,6 @@ export const els = {
   usageTab: document.querySelector("#usageTab"),
   accountsPage: document.querySelector("#accountsPage"),
   usagePage: document.querySelector("#usagePage"),
-  refreshBtn: document.querySelector("#refreshBtn"),
   widgetBtn: document.querySelector("#widgetBtn"),
   restartBtn: document.querySelector("#restartBtn"),
   platformLabel: document.querySelector("#platformLabel"),

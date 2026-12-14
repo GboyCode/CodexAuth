@@ -9,7 +9,7 @@ use tauri::AppHandle;
 use tokio::sync::oneshot;
 
 pub type Sender = mpsc::Sender<Event>;
-type Answer = oneshot::Sender<std::result::Result<V, String>>;
+pub type Answer = oneshot::Sender<std::result::Result<V, String>>;
 pub enum Event {
     Call(String, V, Option<Answer>),
     Deliver(V),
@@ -28,11 +28,11 @@ impl Engine {
         let revision = Arc::new(AtomicU64::new(0));
         let signal = revision.clone();
         thread::Builder::new()
-            .name("coding-auth-native".into())
+            .name("capyswitch-native".into())
             .stack_size(10 * 1024 * 1024)
             .spawn(move || {
                 if run(app, profile, owner, rx, signal).is_err() {
-                    eprintln!("Coding Auth native worker stopped");
+                    eprintln!("CapySwitch native worker stopped");
                 }
             })
             .expect("worker thread unavailable");
@@ -100,7 +100,7 @@ pub struct Core {
     #[cfg(windows)]
     pub gravity_cli: Option<crate::antigravity::cli::CliInfo>,
     #[cfg(windows)]
-    pub gravity_usage_busy: bool,
+    pub gravity_usage_jobs: u32,
     pub client_version: V,
     pub cache: Option<(String, i64, V)>,
     pub update_pending: bool,
@@ -137,7 +137,7 @@ impl Core {
             #[cfg(windows)]
             gravity_cli: None,
             #[cfg(windows)]
-            gravity_usage_busy: false,
+            gravity_usage_jobs: 0,
         }
     }
     pub fn tr<'a>(&self, zh: &'a str, en: &'a str) -> &'a str {
@@ -173,7 +173,7 @@ impl Core {
         )
     }
     pub fn confirm(&self, message: &str, detail: &str, action: &str) -> Result<bool> {
-        Ok(self.dialog("message",json!([{"language":self.store.setting("language"),"title":"Coding Auth","message":message,"detail":detail,"buttons":[self.tr("取消","Cancel"),action],"primaryId":1,"cancelId":0,"defaultId":0}]))?["response"]==1)
+        Ok(self.dialog("message",json!([{"language":self.store.setting("language"),"title":"CapySwitch","message":message,"detail":detail,"buttons":[self.tr("取消","Cancel"),action],"primaryId":1,"cancelId":0,"defaultId":0}]))?["response"]==1)
     }
     fn start(&mut self) -> Result<V> {
         self.store.open()?;
@@ -208,10 +208,6 @@ impl Core {
         if self.store.profile.verify {
             return Err("只读核验禁止其他操作。".into());
         }
-        #[cfg(all(windows, feature = "workspace-only"))]
-        if op.starts_with("gravity:") {
-            return self.workspace_only(op, id);
-        }
         match op {
             "shutdown" => {
                 self.flush()?;
@@ -234,7 +230,6 @@ impl Core {
             | "gravity:auth-switch"
             | "gravity:auth-rename"
             | "gravity:auth-delete"
-            | "gravity:auth-usage"
             | "gravity:restart" => return self.gravity_auth(op, &a),
             #[cfg(windows)]
             "gravity:open" => return self.open_gravity_primary(id),
@@ -371,7 +366,7 @@ impl Core {
         } else {
             json!([self.tr("知道了", "OK")])
         };
-        let response=self.dialog("message",json!([{"title":"Coding Auth","language":self.store.setting("language"),"message":msg,"detail":format!("v{}",crate::state::VERSION),"buttons":buttons,"cancelId":if newer{2}else{0},"defaultId":if auto{2}else{0},"primaryId":0}]))?;
+        let response=self.dialog("message",json!([{"title":"CapySwitch","language":self.store.setting("language"),"message":msg,"detail":format!("v{}",crate::state::VERSION),"buttons":buttons,"cancelId":if newer{2}else{0},"defaultId":if auto{2}else{0},"primaryId":0}]))?;
         if newer && matches!(response["response"].as_u64(), Some(0 | 1)) {
             self.dialog(
                 "open",
@@ -385,7 +380,7 @@ impl Core {
         Ok(data)
     }
 }
-fn answer(tx: Option<Answer>, result: Result<V>) {
+pub fn answer(tx: Option<Answer>, result: Result<V>) {
     if let Some(tx) = tx {
         let _ = tx.send(result.map_err(|e: Fail| e.message));
     }
@@ -406,6 +401,13 @@ fn run(
             Ok(Event::Call(op, a, reply)) => {
                 if op == "updates:check" && active {
                     core.update(false, reply)
+                } else if cfg!(windows)
+                    && op == "gravity:auth-usage"
+                    && active
+                    && !core.store.profile.verify
+                {
+                    #[cfg(windows)]
+                    core.gravity_usage_async(reply);
                 } else {
                     let result = if !active && op != "start" && op != "shutdown" {
                         Err("应用尚未就绪。".into())

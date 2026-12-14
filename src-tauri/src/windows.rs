@@ -23,6 +23,11 @@ pub fn build(app: &AppHandle, label: &str, page: &str) -> Result<Window> {
         if let Some(lang @ ("en" | "zh-CN")) = settings["language"].as_str() {
             preferences["codexauth.language"] = json!(lang);
         }
+        if label == "main" {
+            if let Some(provider) = shell.pending_provider.lock().unwrap().take() {
+                preferences["__initialProvider"] = json!(provider);
+            }
+        }
     }
     let init = include_str!("bridge.js")
         .replace(
@@ -30,18 +35,10 @@ pub fn build(app: &AppHandle, label: &str, page: &str) -> Result<Window> {
             if cfg!(windows) { "win32" } else { "darwin" },
         )
         .replace("__PREFERENCES__", &preferences.to_string())
-        .replace(
-            "__WORKSPACE_ONLY__",
-            if cfg!(feature = "workspace-only") {
-                "1"
-            } else {
-                "0"
-            },
-        )
         .replace("__CHANNELS__", include_str!("channels.json"));
     let expected = format!("/{page}");
     let mut b = Builder::new(app, label, WebviewUrl::App(page.into()))
-        .title("Coding Auth")
+        .title("CapySwitch")
         .visible(false)
         .initialization_script(init)
         .disable_drag_drop_handler()
@@ -64,6 +61,7 @@ pub fn build(app: &AppHandle, label: &str, page: &str) -> Result<Window> {
     } else {
         b = b
             .decorations(false)
+            .maximizable(false)
             .always_on_top(true)
             .transparent(true)
             .skip_taskbar(true)
@@ -71,8 +69,8 @@ pub fn build(app: &AppHandle, label: &str, page: &str) -> Result<Window> {
             .resizable(false);
         b = match label {
             "widget" if cfg!(windows) => b
-                .inner_size(340., 464.)
-                .min_inner_size(300., 464.)
+                .inner_size(288., 357.)
+                .min_inner_size(288., 357.)
                 .max_inner_size(620., 4096.)
                 .resizable(true)
                 .always_on_top(false),
@@ -104,6 +102,13 @@ pub fn build(app: &AppHandle, label: &str, page: &str) -> Result<Window> {
             }
             WindowEvent::Destroyed if view.label().starts_with("message-") => {
                 shell.finish(view.label(), None)
+            }
+            WindowEvent::Resized(_)
+                if cfg!(windows)
+                    && view.label() == "widget"
+                    && view.is_maximized().unwrap_or(false) =>
+            {
+                let _ = view.unmaximize();
             }
             WindowEvent::Moved(_) | WindowEvent::Resized(_)
                 if view.label() == "countdown" || view.label() == "widget" && cfg!(windows) =>
@@ -184,11 +189,11 @@ pub fn restore(w: &Window, key: &str) -> Result<()> {
     let (x, y, width, height) = work(w)?;
     let (mut wide, mut high) = (w.outer_size()?.width as i32, w.outer_size()?.height as i32);
     if key == "widgetBounds" {
-        wide = ((b["width"].as_f64().unwrap_or(340.) * s) as i32)
-            .clamp((300. * s) as i32, (620. * s) as i32)
+        wide = ((b["width"].as_f64().unwrap_or(288.) * s) as i32)
+            .clamp((288. * s) as i32, (620. * s) as i32)
             .min(width);
-        high = ((b["height"].as_f64().unwrap_or(464.) * s) as i32)
-            .max((464. * s) as i32)
+        high = ((b["height"].as_f64().unwrap_or(357.) * s) as i32)
+            .max((357. * s) as i32)
             .min(height);
         w.set_size(PhysicalSize::new(wide as u32, high as u32))?;
     }
@@ -245,7 +250,9 @@ fn edge(w: &Window) -> Result<Option<i32>> {
 }
 fn remember(w: &Window) -> Result<()> {
     let shell = w.state::<Shell>();
-    if shell.collapsed.lock().unwrap().is_some() && w.label() == "widget" {
+    if w.label() == "widget"
+        && (shell.collapsed.lock().unwrap().is_some() || w.is_maximized().unwrap_or(false))
+    {
         return Ok(());
     }
     let s = w.scale_factor()?;
@@ -288,12 +295,6 @@ pub fn widget(w: &Window, op: &str, a: &V) -> Result<V> {
             w.set_size(LogicalSize::new(320., h))?;
             anchor(w)?;
         }
-        "window:resize-widget" if cfg!(windows) => {
-            let n = a[0].as_f64().unwrap_or(2.).max(2.);
-            let h = (415. + (n - 1.) * 49.).min(work(w)?.3 as f64 / w.scale_factor()? - 16.);
-            let size = w.outer_size()?.to_logical::<f64>(w.scale_factor()?);
-            w.set_size(LogicalSize::new(size.width, h.max(464.)))?;
-        }
         "window:resize-widget-start" if !pinned => {
             let c = w.cursor_position()?;
             let p = w.outer_position()?;
@@ -320,7 +321,7 @@ pub fn widget(w: &Window, op: &str, a: &V) -> Result<V> {
                     } else {
                         0
                     })
-                .clamp((300. * s) as i32, (620. * s) as i32);
+                .clamp((288. * s) as i32, (620. * s) as i32);
                 let height = (high
                     + if dir.contains('n') {
                         -dy
@@ -329,7 +330,7 @@ pub fn widget(w: &Window, op: &str, a: &V) -> Result<V> {
                     } else {
                         0
                     })
-                .max((464. * s) as i32)
+                .max((357. * s) as i32)
                 .min(work(w)?.3);
                 let x = p.x + if dir.contains('w') { wide - width } else { 0 };
                 let y = p.y + if dir.contains('n') { high - height } else { 0 };

@@ -1,5 +1,19 @@
 import { node, q, setText, t } from "./ui.mjs";
 
+// Only Gemini windows belong in the Antigravity panel. The CLI timestamps
+// are milliseconds, while the Codex meters expect Unix seconds.
+export function geminiQuota(usage) {
+  const buckets = Array.isArray(usage?.buckets) ? usage.buckets : [];
+  function read(kind, windowMinutes) {
+    const bucket = buckets.find(b => b.id === "gemini-" + kind)
+      ?? buckets.find(b => /^gemini\b/i.test(b.group) && b.window === kind && !/^3p-/.test(b.id));
+    if (!Number.isFinite(bucket?.remainingPercent)) return { windowMinutes };
+    return { windowMinutes, usedPercent: 100 - bucket.remainingPercent,
+      resetsAt: bucket.resetsAt ? bucket.resetsAt / 1000 : null };
+  }
+  return { session: read("5h", 300), weekly: read("weekly", 10080) };
+}
+
 function updateWindow(parts, kind, quotaWindow, compact, round = false) {
   const { title, value, meter, fill, foot } = parts;
   if (title) setText(title, q.quotaWindowLabel(kind, quotaWindow));
@@ -24,6 +38,24 @@ export function renderQuotaWindows(els, quota, compact = false) {
       : q.isEstimatedWindow(quota?.[kind]);
     card?.classList.toggle("estimated", estimated);
   }
+}
+
+export function createQuotaPreview() {
+  const element = node("div", "account-quota-preview");
+  const metrics = ["session", "weekly"].map(kind => {
+    const metric = node("div");
+    const label = node("span");
+    const value = node("strong");
+    metric.append(label, value);
+    element.append(metric);
+    return quota => {
+      const data = quota?.[kind];
+      setText(label, q.windowTitle(kind, data));
+      setText(value, q.formatRemainingText(data));
+      metric.title = q.formatUsedFootnote(data);
+    };
+  });
+  return { element, update: quota => metrics.forEach(update => update(quota)) };
 }
 
 export function createMeter(kind, { compact = false, overview = false } = {}) {

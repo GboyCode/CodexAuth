@@ -4,12 +4,12 @@ if (!$IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -
     throw 'Requires a disposable GitHub-hosted Windows runner.'
 }
 $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-$installer = (Resolve-Path "release\CodingAuth-Setup-$version.exe").Path
+$installer = (Resolve-Path "release\CapySwitch-Setup-$version.exe").Path
 $store = "$env:APPDATA\coding-auth"
 $setup = 'HKCU:\Software\local.codingauth.desktop\Setup'
-$registration = 'HKCU:\Software\Coding Auth\Coding Auth'
-$destination = "$env:RUNNER_TEMP\Custom Path\Coding Auth"
-$exe = "$destination\Coding Auth.exe"
+$registration = 'HKCU:\Software\CapySwitch\CapySwitch'
+$destination = "$env:RUNNER_TEMP\Custom Path\CapySwitch"
+$exe = "$destination\CapySwitch.exe"
 $env:CODEX_HOME = "$env:RUNNER_TEMP\coding-auth-home"
 foreach ($path in @($store, $setup, $registration, $destination, $env:CODEX_HOME)) {
     if (Test-Path $path) { throw 'A clean Windows profile is required.' }
@@ -27,8 +27,8 @@ $originalExe = Join-Path $originalDir 'codexauth-switch.exe'
 Set-Content -LiteralPath $originalExe -Value 'original installation' -NoNewline
 $blocked = Start-Process -FilePath $installer -ArgumentList "/S /D=$originalDir" -WindowStyle Hidden -Wait -PassThru
 if ($blocked.ExitCode -eq 0 -or (Get-Content -Raw -LiteralPath $originalExe) -ne 'original installation' -or
-    (Test-Path "$originalDir\Coding Auth.exe") -or (Test-Path $registration)) {
-    throw 'Coding Auth did not protect the existing CodexAuth folder.'
+    (Test-Path "$originalDir\CapySwitch.exe") -or (Test-Path $registration)) {
+    throw 'CapySwitch did not protect the existing CodexAuth folder.'
 }
 
 New-Item -ItemType Directory -Path "$store\accounts" -Force | Out-Null
@@ -74,3 +74,41 @@ if ((Get-Item $setup).GetValue('PendingLanguage')) { throw 'Silent update reset 
 Invoke-Setup "$destination\uninstall.exe" '/S'
 if (Test-Path $exe) { throw 'Uninstall left the executable behind' }
 if ((Get-FileHash $index).Hash -ne $before -or (Get-FileHash $blob).Hash -ne $original) { throw 'Lost account data' }
+
+# Exercise in-place rename from a registered Coding Auth installation.
+$legacyDir = "$env:RUNNER_TEMP\Legacy Coding Auth"
+$legacyExe = "$legacyDir\Coding Auth.exe"
+$legacyUninst = "$legacyDir\uninstall.exe"
+$legacyUninstKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Coding Auth'
+$legacyKey = 'HKCU:\Software\Coding Auth\Coding Auth'
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+New-Item -ItemType Directory -Path $legacyDir -Force | Out-Null
+Set-Content -LiteralPath $legacyExe -Value 'legacy binary' -NoNewline
+Set-Content -LiteralPath $legacyUninst -Value 'legacy uninstaller' -NoNewline
+New-Item -Path $legacyUninstKey -Force | Out-Null
+Set-ItemProperty -Path $legacyUninstKey -Name 'DisplayName' -Value 'Coding Auth'
+Set-ItemProperty -Path $legacyUninstKey -Name 'MainBinaryName' -Value 'Coding Auth.exe'
+Set-ItemProperty -Path $legacyUninstKey -Name 'InstallLocation' -Value "`"$legacyDir`""
+Set-ItemProperty -Path $legacyUninstKey -Name 'UninstallString' -Value "`"$legacyUninst`""
+New-Item -Path $legacyKey -Force | Out-Null
+Set-Item -LiteralPath $legacyKey -Value $legacyDir
+if (!(Test-Path $runKey)) { New-Item -Path $runKey -Force | Out-Null }
+Set-ItemProperty -Path $runKey -Name 'Coding Auth' -Value "$legacyExe --coding-auth-startup"
+$shell = New-Object -ComObject WScript.Shell
+$legacyDesktopLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Coding Auth.lnk'
+$shortcut = $shell.CreateShortcut($legacyDesktopLnk)
+$shortcut.TargetPath = $legacyExe
+$shortcut.Save()
+Invoke-Setup $installer '/S'
+if (!(Test-Path "$legacyDir\CapySwitch.exe") -or (Test-Path $legacyExe)) { throw 'Failed to replace Coding Auth binary in place' }
+if (Test-Path $legacyUninstKey) { throw 'Left Coding Auth uninstall registration behind' }
+if (Test-Path $legacyKey) { throw 'Left Coding Auth install key behind' }
+if (Test-Path $legacyDesktopLnk) { throw 'Left Coding Auth desktop shortcut behind' }
+$runValues = Get-ItemProperty -Path $runKey
+if ($null -ne $runValues.PSObject.Properties['Coding Auth'] -or
+    $runValues.CapySwitch -ne "`"$legacyDir\CapySwitch.exe`" --capyswitch-startup") {
+    throw 'Failed to migrate Coding Auth startup entry'
+}
+if ((Get-FileHash $index).Hash -ne $before -or (Get-FileHash $blob).Hash -ne $original) { throw 'Rename edited account data' }
+Invoke-Setup "$legacyDir\uninstall.exe" '/S'
+if (Test-Path "$legacyDir\CapySwitch.exe") { throw 'Uninstall after rename left the executable behind' }

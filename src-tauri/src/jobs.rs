@@ -1,7 +1,7 @@
-const CONTINUE_PROMPT:&str="刚才任务因 Codex 账号额度耗尽而中断，Coding Auth 已切换账号。请基于本任务已有上下文和当前文件状态，继续完成我上一条请求中尚未完成的工作。先确认已完成的步骤，避免重复执行；保留原有模型、权限与审批要求。";
-const GOAL_CONTINUE_PROMPT:&str="刚才本任务的目标因 Codex 账号额度耗尽而中断，Coding Auth 已切换账号并恢复原目标。请读取当前目标状态，基于已有上下文和文件进度继续原目标，遵守原预算、模型、权限与审批要求；避免重复已完成的步骤。";
-const AUTH_REVOKED_CONTINUE_PROMPT:&str="刚才任务因原 Codex 账号登录失效而中断，Coding Auth 已自动切换到可用账号。请基于本任务已有上下文和当前文件状态，继续完成我上一条请求中尚未完成的工作。先确认已完成的步骤，避免重复执行；保留原有模型、权限与审批要求。";
-const AUTH_REVOKED_GOAL_CONTINUE_PROMPT:&str="刚才本任务的目标因原 Codex 账号登录失效而中断，Coding Auth 已自动切换到可用账号并恢复原目标。请读取当前目标状态，基于已有上下文和文件进度继续原目标，遵守原预算、模型、权限与审批要求；避免重复已完成的步骤。";
+const CONTINUE_PROMPT:&str="刚才任务因 Codex 账号额度耗尽而中断，CapySwitch 已切换账号。请基于本任务已有上下文和当前文件状态，继续完成我上一条请求中尚未完成的工作。先确认已完成的步骤，避免重复执行；保留原有模型、权限与审批要求。";
+const GOAL_CONTINUE_PROMPT:&str="刚才本任务的目标因 Codex 账号额度耗尽而中断，CapySwitch 已切换账号并恢复原目标。请读取当前目标状态，基于已有上下文和文件进度继续原目标，遵守原预算、模型、权限与审批要求；避免重复已完成的步骤。";
+const AUTH_REVOKED_CONTINUE_PROMPT:&str="刚才任务因原 Codex 账号登录失效而中断，CapySwitch 已自动切换到可用账号。请基于本任务已有上下文和当前文件状态，继续完成我上一条请求中尚未完成的工作。先确认已完成的步骤，避免重复执行；保留原有模型、权限与审批要求。";
+const AUTH_REVOKED_GOAL_CONTINUE_PROMPT:&str="刚才本任务的目标因原 Codex 账号登录失效而中断，CapySwitch 已自动切换到可用账号并恢复原目标。请读取当前目标状态，基于已有上下文和文件进度继续原目标，遵守原预算、模型、权限与审批要求；避免重复已完成的步骤。";
 use crate::{auth::*, data, engine::Core, login, services, Result};
 use regex::Regex;
 use serde_json::{json, Value as V};

@@ -44,6 +44,7 @@ pub struct NativeCredential {
     pub expires_at: Option<i64>,
     pub tier: Option<String>,
     pub digest: String,
+    pub content_hash: String,
 }
 
 impl NativeCredential {
@@ -57,6 +58,17 @@ impl NativeCredential {
     pub fn subject(&self) -> Option<&str> {
         self.identity.as_ref().map(|id| id.subject.as_str())
     }
+}
+
+pub fn same_account(a: &NativeCredential, b: &NativeCredential) -> bool {
+    (a.subject().is_some() && a.subject() == b.subject())
+        || (a.best_email().is_some()
+            && b.best_email().is_some()
+            && a.best_email()
+                .unwrap()
+                .eq_ignore_ascii_case(b.best_email().unwrap())
+            && (a.subject().is_none() || b.subject().is_none()))
+        || a.digest == b.digest
 }
 
 fn wide(value: &str) -> Vec<u16> {
@@ -189,6 +201,7 @@ pub fn parse_native_credential(contents: &str) -> Result<NativeCredential> {
         .map(str::to_owned);
     let expires_at = value_field(token_obj, "expiry").and_then(read_expiry);
     let digest = digest_token(refresh.as_deref().map(String::as_str), &access);
+    let content_hash = format!("{:x}", Sha256::digest(contents.as_bytes()));
 
     Ok(NativeCredential {
         contents: Zeroizing::new(contents.to_owned()),
@@ -200,6 +213,7 @@ pub fn parse_native_credential(contents: &str) -> Result<NativeCredential> {
         expires_at,
         tier,
         digest,
+        content_hash,
     })
 }
 
@@ -208,7 +222,7 @@ pub fn fetch_google_identity(access_token: &str) -> Result<GoogleIdentity> {
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .https_only(true)
-        .timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(6))
         .build()
         .map_err(|_| "无法连接 Google 账号校验服务。")?;
     let res = client
@@ -455,5 +469,27 @@ mod tests {
         assert!(!is_display_email("bad email@example.com"));
         assert!(!is_display_email("no-at-sign"));
         assert!(is_display_email("valid@example.com"));
+
+        let jwt1 = fake_jwt(
+            r#"{"iss":"https://accounts.google.com","sub":"sub-a","email":"a@example.com","email_verified":true}"#,
+        );
+        let jwt2 = fake_jwt(
+            r#"{"iss":"https://accounts.google.com","sub":"sub-b","email":"b@example.com","email_verified":true}"#,
+        );
+        let a1 = parse_native_credential(
+            &serde_json::json!({"id_token": jwt1, "token": {"access_token": "at1", "refresh_token": "rt1"}}).to_string(),
+        )
+        .unwrap();
+        let a2 = parse_native_credential(
+            &serde_json::json!({"id_token": jwt1, "token": {"access_token": "at2", "refresh_token": "rt1"}}).to_string(),
+        )
+        .unwrap();
+        let b1 = parse_native_credential(
+            &serde_json::json!({"id_token": jwt2, "token": {"access_token": "at3", "refresh_token": "rt2"}}).to_string(),
+        )
+        .unwrap();
+        assert!(same_account(&a1, &a2));
+        assert_ne!(a1.content_hash, a2.content_hash);
+        assert!(!same_account(&a1, &b1));
     }
 }

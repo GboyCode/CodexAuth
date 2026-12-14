@@ -24,6 +24,8 @@ function installFixture() {
   };
   const fixture = window.widgetFixture;
   window.codexAuth = {
+    platform: "win32",
+    gravityAuthState: async () => { throw new Error("Unexpected Antigravity lookup in Codex mode"); },
     getState: async () => fixture.snapshot,
     getQuota: async options => { if (options?.online) fixture.onlineReads = (fixture.onlineReads || 0) + 1; return { quota: {} }; },
     getVersion: async () => "test",
@@ -56,7 +58,7 @@ function installFixture() {
 async function run() {
   const root = path.resolve(__dirname, "../output/playwright");
   await fs.mkdir(root, {recursive:true});
-  const {page, errors, close} = await fixture(304, 760, '(' + installFixture.toString() + ')();');
+  const {page, errors, close} = await fixture(288, 760, '(' + installFixture.toString() + ')();');
 
   const evaluate = (code) => page.evaluate(code);
   try {
@@ -114,12 +116,12 @@ async function run() {
       while (document.querySelector('#pinBtn').disabled) await new Promise(resolve => setTimeout(resolve, 0));
     })()`);
     assert.equal(await evaluate(`document.body.classList.contains('pinned')`), false, "failed pinning restores the unlocked UI");
-    const heightForAccounts = count => 415 + 49 * (Math.max(count, 2) - 1);
+    const heightForAccounts = count => 318 + 39 * (Math.max(count, 2) - 1);
 
     await evaluate(`widgetFixture.allAccounts = [...widgetFixture.snapshot.accounts]`);
     for (const count of [2, 7]) {
       const height = heightForAccounts(count);
-      await page.setViewportSize({width: 304, height: height});
+      await page.setViewportSize({width: 288, height: height});
       await evaluate(`widgetFixture.snapshot.accounts = widgetFixture.allAccounts.slice(0, ${count}); widgetFixture.notify({ scope: "accounts" })`);
       await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
       const layout = await evaluate(`(() => {

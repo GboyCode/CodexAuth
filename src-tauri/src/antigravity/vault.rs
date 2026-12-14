@@ -45,6 +45,8 @@ pub struct VaultAccount {
     #[serde(default)]
     pub tier: Option<String>,
     pub digest: String,
+    #[serde(default)]
+    pub content_hash: Option<String>,
     pub credentials_enc: String,
     pub created_at: i64,
     pub updated_at: i64,
@@ -168,6 +170,7 @@ pub fn upsert_account(
             account.tier = Some(tier.clone());
         }
         account.digest = cred.digest.clone();
+        account.content_hash = Some(cred.content_hash.clone());
         account.credentials_enc = encrypted;
         account.updated_at = now;
         if let Some(u) = usage {
@@ -189,6 +192,7 @@ pub fn upsert_account(
             auth_method: cred.auth_method.clone(),
             tier: cred.tier.clone(),
             digest: cred.digest.clone(),
+            content_hash: Some(cred.content_hash.clone()),
             credentials_enc: encrypted,
             created_at: now,
             updated_at: now,
@@ -201,6 +205,37 @@ pub fn upsert_account(
         vault.selected_account_id = Some(id.clone());
     }
     Ok((id, mismatch))
+}
+
+pub fn sync_credential(account: &mut VaultAccount, cred: &NativeCredential) -> bool {
+    if account.digest == cred.digest
+        && account.content_hash.as_deref() == Some(cred.content_hash.as_str())
+    {
+        return false;
+    }
+    let Ok(cipher) = Vault::open(false) else {
+        return false;
+    };
+    let Ok(enc) = cipher.protect(&cred.contents) else {
+        return false;
+    };
+    account.credentials_enc = enc;
+    account.digest = cred.digest.clone();
+    account.content_hash = Some(cred.content_hash.clone());
+    account.updated_at = ms();
+    if let Some(email) = cred.best_email() {
+        account.email = Some(email.to_owned());
+    }
+    if let Some(sub) = cred.subject() {
+        account.subject = Some(sub.to_owned());
+    }
+    if !cred.auth_method.is_empty() {
+        account.auth_method = cred.auth_method.clone();
+    }
+    if let Some(tier) = &cred.tier {
+        account.tier = Some(tier.clone());
+    }
+    true
 }
 
 pub fn decrypt_credentials(account: &VaultAccount) -> Result<NativeCredential> {
@@ -315,5 +350,26 @@ mod tests {
         delete_account(&mut edited, &id1).unwrap();
         assert_eq!(edited.accounts.len(), 1);
         assert_eq!(edited.selected_account_id, None);
+    }
+
+    #[test]
+    fn sync_credential_updates_refreshed_access_token_with_same_refresh_token() {
+        let mut vault = AccountVault::default();
+        let c1 = sample_cred("sub-1", "one@example.com", "rt-same");
+        upsert_account(&mut vault, &c1, Some("主号"), None, None, true).unwrap();
+        assert!(!sync_credential(&mut vault.accounts[0], &c1));
+
+        let refreshed_raw = c1
+            .contents
+            .replace("ya29.sub-1", "ya29.sub-1-fresh")
+            .replace("\"Pro\"", "\"Ultra\"");
+        let c1_fresh = parse_native_credential(&refreshed_raw).unwrap();
+        assert_eq!(c1.digest, c1_fresh.digest);
+        assert_ne!(c1.content_hash, c1_fresh.content_hash);
+        assert!(sync_credential(&mut vault.accounts[0], &c1_fresh));
+        assert_eq!(vault.accounts[0].tier.as_deref(), Some("Ultra"));
+        let decrypted = decrypt_credentials(&vault.accounts[0]).unwrap();
+        assert_eq!(decrypted.access_token.as_str(), "ya29.sub-1-fresh");
+        assert!(!sync_credential(&mut vault.accounts[0], &c1_fresh));
     }
 }

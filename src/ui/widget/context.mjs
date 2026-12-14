@@ -13,6 +13,7 @@ export const els = {
   quotaFreshness: document.querySelector("#quotaFreshness"),
   resetCreditsInfo: document.querySelector("#resetCreditsInfo"),
   accountList: document.querySelector("#accountList"),
+  gravityList: document.querySelector("#gravityQuickList"),
   refreshBtn: document.querySelector("#refreshBtn"),
   restartBtn: document.querySelector("#restartBtn"),
   mainBtn: document.querySelector("#mainBtn"),
@@ -37,4 +38,4 @@ export function showToast(message) {
   toastTimer = window.setTimeout(() => els.toast.classList.remove("show"), 2200);
 }
 
-export const widgetState = { snapshot: null };
+export const widgetState = { snapshot: null, gravity: false, gravityDesktop: null };

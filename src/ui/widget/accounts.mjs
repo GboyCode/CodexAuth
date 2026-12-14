@@ -1,5 +1,5 @@
 import { api, createAccountList, identityLabel, node, q, setText, t } from "../shared/ui.mjs";
-import { els, isMacPanel, showToast, widgetState } from "./context.mjs";
+import { els, showToast, widgetState } from "./context.mjs";
 import { queueAccountListOverflowUpdate } from "./layout.mjs";
 import { destroyAccountPopover, showAccountPopover, updateAccountPopover } from "./popover.mjs";
 import { suppressAccountClickUntil } from "./reorder.mjs";
@@ -27,6 +27,7 @@ function createRow(id) {
   row.append(handle, label, actions);
 
   function update(account) {
+    row.setAttribute("aria-current", String(Boolean(account.isActive)));
     row.title = t("点击查看额度");
     handle.title = t("拖动调整账号顺序");
     setText(name, account.displayName);
@@ -52,7 +53,7 @@ function createRow(id) {
 }
 
 const updateRows = createAccountList(els.accountList, createRow);
-let lastResizedAccountCount = null;
+
 
 export function patchWidgetAccount({ id, patch }) {
   if (updateRows.patch(id, patch)) updateAccountPopover(widgetState.snapshot, id);
@@ -62,21 +63,16 @@ export function renderAccounts(snapshot) {
   widgetState.snapshot = snapshot;
   updateRows(snapshot.accounts);
   els.accountList.querySelector(".empty")?.remove();
-  if (!isMacPanel && snapshot.accounts.length !== lastResizedAccountCount) {
-    lastResizedAccountCount = snapshot.accounts.length;
-    api.resizeWidget?.(snapshot.accounts.length).catch(() => {});
-  }
+  queueAccountListOverflowUpdate();
   if (!snapshot.accounts.length) {
     destroyAccountPopover();
     const empty = document.createElement("p");
     empty.className = "empty";
     empty.textContent = t("暂无已保存账号");
     els.accountList.append(empty);
-    queueAccountListOverflowUpdate();
     return;
   }
   updateAccountPopover(snapshot);
-  queueAccountListOverflowUpdate();
 }
 
 export function wireRows(refresh) {

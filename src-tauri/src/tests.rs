@@ -23,30 +23,6 @@ fn call(e: &Engine, op: &str, args: Value) -> Value {
         .unwrap()
         .unwrap_or_else(|s| panic!("{op}: {s}"))
 }
-#[cfg(all(windows, feature = "workspace-only"))]
-#[test]
-fn workspace_only_rejects_non_default_and_auth_commands() {
-    let (_root, engine) = fixture();
-    call(&engine, "start", json!([]));
-    for (op, id) in [
-        ("gravity:auth-state", ""),
-        ("gravity:auth-switch", "primary"),
-        ("gravity:auth-usage", ""),
-        ("gravity:restart", ""),
-        ("gravity:open", "other"),
-        ("gravity:threads", "other"),
-        ("gravity:preview", "primary"),
-        ("gravity:create", ""),
-    ] {
-        let error = engine
-            .request(op, json!([id]))
-            .blocking_recv()
-            .unwrap()
-            .unwrap_err();
-        assert!(error.contains("共享工作区版"), "{op}: {error}");
-    }
-    call(&engine, "shutdown", json!([]));
-}
 
 #[test]
 fn separate_installation_leaves_codexauth_and_client_settings_alone() {

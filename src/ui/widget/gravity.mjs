@@ -1,104 +1,131 @@
-import { api, node, t } from "../shared/ui.mjs";
-import { els, showToast } from "./context.mjs";
+import { api, createAccountList, node, q, setText, t } from "../shared/ui.mjs";
+import { geminiQuota, renderQuotaWindows } from "../shared/meters.mjs";
+import { els, showToast, widgetState } from "./context.mjs";
+import { resetRestartConfirm, syncRestartButton } from "./controls.mjs";
+import { queueAccountListOverflowUpdate } from "./layout.mjs";
 
-function formatShortUsage(usage) {
-  const buckets = Array.isArray(usage?.buckets) ? usage.buckets : [];
-  const g5 = buckets.find(b => b.id === "gemini-5h");
-  const gw = buckets.find(b => b.id === "gemini-weekly");
-  const parts = [];
-  if (g5 && typeof g5.remainingPercent === "number") parts.push(t("5h {0}%", Math.round(g5.remainingPercent)));
-  if (gw && typeof gw.remainingPercent === "number") parts.push(t("周 {0}%", Math.round(gw.remainingPercent)));
-  return parts.join(" · ");
+let revision = 0;
+let snapshot = null;
+let temporary;
+let switching = null;
+let usageRefreshing = false;
+
+function accountRow(id) {
+  const element = node("div", "account-row");
+  const label = node("div", "account-label");
+  const name = node("strong");
+  const sub = node("small");
+  const btn = node("button");
+  label.append(name, sub);
+  element.append(label, btn);
+  if (id === "primary") element.dataset.gravityId = id;
+  else element.dataset.gravityAuthId = id;
+  btn.onclick = async () => {
+    if (switching || !widgetState.gravity) return;
+    switching = id;
+    resetRestartConfirm();
+    render(snapshot);
+    try {
+      if (id === "primary") await api.gravityOpen("primary");
+      else {
+        await api.gravityAuthSwitch(id, true);
+        if (widgetState.gravity) showToast(t("已切换 Antigravity 账号并重启客户端"));
+      }
+    } catch (err) {
+      if (widgetState.gravity) showToast(err.message);
+    } finally {
+      switching = null;
+      await refreshGravityQuick();
+    }
+  };
+  return { element, update(account) {
+    const active = Boolean(account.isActive);
+    const { session, weekly } = geminiQuota(account.usage);
+    const parts = [];
+    if (session.usedPercent != null) parts.push(t("5h {0}%", Math.round(100 - session.usedPercent)));
+    if (weekly.usedPercent != null) parts.push(t("周 {0}%", Math.round(100 - weekly.usedPercent)));
+    setText(name, account.displayName || account.email || "Antigravity");
+    setText(sub, parts.join(" · ") || account.tier || t("暂无数据"));
+    element.setAttribute("aria-current", String(active));
+    btn.className = active ? "" : "primary";
+    btn.disabled = active || Boolean(switching) || usageRefreshing;
+    setText(btn, active ? t("当前") : id === "primary" ? t("打开") : switching === id ? t("切换中") : t("切换"));
+  }};
 }
 
-export function wireGravityQuick() {
-  if (api.platform !== "win32" || !api.gravityList) return;
-  const toggle = document.getElementById("gravityQuick");
-  const list = document.getElementById("gravityQuickList");
-  const title = toggle.previousElementSibling;
-  let active = false;
-  let request = 0;
-
-  async function refresh() {
-    if (!active || document.hidden) return;
-    const revision = ++request;
-    try {
-      const auth = api.workspaceOnly ? null : await api.gravityAuthState(false);
-      const desktop = api.workspaceOnly ? await api.gravityList(true) : auth?.desktop;
-      if (revision !== request) return;
-      const rows = [];
-
-      if (auth?.accounts?.length) {
-        for (const account of auth.accounts) {
-          const row = node("div", "account-row");
-          row.dataset.gravityAuthId = account.id;
-          const label = node("div", "account-label");
-          const name = node("strong");
-          name.textContent = account.displayName || account.email || "Antigravity";
-          const sub = node("small");
-          const usageText = formatShortUsage(account.usage);
-          sub.textContent = usageText || account.email || "Antigravity";
-          label.append(name, sub);
-          const btn = node("button", account.isActive ? "" : "primary");
-          btn.textContent = account.isActive ? t("当前") : t("切换");
-          btn.disabled = Boolean(account.isActive);
-          btn.onclick = async () => {
-            btn.disabled = true;
-            btn.textContent = t("切换中");
-            try {
-              await api.gravityAuthSwitch(account.id, true);
-              showToast(t("已切换 Antigravity 账号并重启客户端"));
-              await refresh();
-            } catch (err) {
-              showToast(err.message);
-              btn.disabled = false;
-              btn.textContent = t("切换");
-            }
-          };
-          row.append(label, btn);
-          rows.push(row);
-        }
-      }
-
-      if (!rows.length && desktop?.installed) {
-        const row = node("div", "account-row");
-        row.dataset.gravityId = "primary";
-        const label = node("div", "account-label");
-        const name = node("strong");
-        name.textContent = api.workspaceOnly ? t("共享工作区") : t("默认窗口");
-        label.append(name);
-        const open = node("button", "primary");
-        open.textContent = t("打开");
-        open.onclick = async () => {
-          open.disabled = true;
-          try { await api.gravityOpen("primary"); }
-          catch (err) { showToast(err.message); }
-          finally { open.disabled = false; }
-        };
-        row.append(label, open);
-        rows.push(row);
-      }
-
-      list.replaceChildren(...rows);
-      if (!rows.length) showToast(t("未找到 Antigravity 桌面版。"));
-    } catch (err) { showToast(err.message); }
+const rows = createAccountList(els.gravityList, accountRow);
+function render(auth) {
+  if (!widgetState.gravity) return;
+  snapshot = auth;
+  const { accounts = [], current, desktop } = auth || {};
+  const active = accounts.find(a => a.isActive);
+  if (!current?.signedIn || active || temporary?.subject !== current.subject) temporary = null;
+  const usage = current?.signedIn ? active?.usage || temporary?.usage : null;
+  els.currentIdentity.textContent = !auth ? t("读取中") : !current?.signedIn ? t("未检测到登录")
+    : active?.email || current.email || active?.displayName || t("已登录（未保存）");
+  renderQuotaWindows(els, geminiQuota(usage), true);
+  els.quotaFreshness.textContent = usage?.checkedAt ? q.formatSnapshotTime(usage.checkedAt) : t("暂无数据");
+  els.quotaFreshness.title = els.quotaFreshness.textContent;
+  els.resetCreditsInfo.textContent = "Gemini";
+  els.resetCreditsInfo.title = active?.tier || current?.tier || "Gemini";
+  els.refreshBtn.disabled = Boolean(switching) || usageRefreshing;
+  if (widgetState.gravityDesktop?.running !== desktop?.running) resetRestartConfirm();
+  widgetState.gravityDesktop = desktop;
+  syncRestartButton();
+  els.restartBtn.disabled ||= Boolean(switching);
+  els.gravityList.querySelector(".empty")?.remove();
+  const visible = !accounts.length && desktop?.installed
+    ? [{ id: "primary", displayName: t("默认窗口"), usage }] : accounts;
+  rows(visible);
+  if (!visible.length && auth && desktop) {
+    const empty = node("p", "empty");
+    empty.textContent = t("未找到 Antigravity 桌面版。");
+    els.gravityList.append(empty);
   }
+  queueAccountListOverflowUpdate();
+}
 
-  toggle.hidden = false;
-  toggle.onclick = () => {
-    active = !active;
-    toggle.textContent = active ? "Codex" : "Antigravity";
-    toggle.setAttribute("aria-pressed", String(active));
-    title.dataset.i18n = active ? "Antigravity" : "快速切换";
-    title.textContent = active ? "Antigravity" : t("快速切换");
-    els.accountList.hidden = active;
-    list.hidden = !active;
-    refresh();
-  };
-  api.onStateChanged(payload => { if (payload?.scope === "gravity") refresh(); });
-  document.addEventListener("visibilitychange", refresh);
-  document.addEventListener("languagechange", refresh);
-  els.refreshBtn.addEventListener("click", event => {
-    if (active) { event.stopImmediatePropagation(); refresh(); }
-  });
+export function clearGravityQuick() {
+  revision++;
+  snapshot = null;
+  widgetState.gravityDesktop = null;
+  els.gravityList.querySelector(".empty")?.remove();
+  rows([]);
+  els.refreshBtn.disabled = false;
+}
+
+export async function refreshGravityQuick(manual = false) {
+  if (!widgetState.gravity || document.hidden || switching) return;
+  if (manual && usageRefreshing) return;
+  const ticket = ++revision;
+  const current = () => widgetState.gravity && ticket === revision;
+  let startedManual = false;
+  try {
+    if (manual) {
+      startedManual = true;
+      usageRefreshing = true;
+      render(snapshot);
+    }
+    let auth = await api.gravityAuthState(false);
+    if (!current()) return;
+    if (manual && auth.current?.signedIn && auth.cli?.supportsUsage && !auth.usageBusy) {
+      const subject = auth.current.subject;
+      const result = await api.gravityAuthUsage();
+      if (!current()) return;
+      auth = await api.gravityAuthState(false);
+      if (!current()) return;
+      if (subject && subject === auth.current?.subject) temporary = { subject, usage: result.usage };
+      showToast(t("Antigravity 额度已刷新"));
+    } else if (manual) showToast(t("已刷新本地数据"));
+    snapshot = auth;
+  } catch (err) {
+    if (current()) {
+      showToast(err.message);
+      if (!snapshot) snapshot = {};
+    }
+  } finally {
+    if (startedManual) usageRefreshing = false;
+    if (current()) render(snapshot);
+    else if (startedManual && widgetState.gravity) refreshGravityQuick();
+  }
 }

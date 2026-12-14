@@ -47,7 +47,7 @@ impl Core {
             json!([
                 "save",
                 self.tr("导出当前账号凭证", "Export current credentials"),
-                format!("Coding Auth-account-{date}.codingauth")
+                format!("CapySwitch-account-{date}.codingauth")
             ])
         };
         let choice = self.dialog("pick", pick)?;
@@ -95,7 +95,7 @@ impl Core {
             return Err("暂无可导出的账号。".into());
         }
         let dir = tempfile::Builder::new()
-            .prefix(&format!("Coding Auth-accounts-{date}-"))
+            .prefix(&format!("CapySwitch-accounts-{date}-"))
             .tempdir_in(string(&choice["filePaths"][0])?)?;
         for (i, (label, s)) in files.iter().enumerate() {
             let safe = label

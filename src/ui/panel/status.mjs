@@ -21,7 +21,7 @@ export function renderStatus(snapshot) {
   if (d) {
     const report = d.report;
     els.diagnosticsInfo.textContent = [
-      `Coding Auth ${d.version} · Codex ${d.codexVersion ?? t("版本未知")}`,
+      `CapySwitch ${d.version} · Codex ${d.codexVersion ?? t("版本未知")}`,
       t("文件凭据：{0} · 账号同步：{1}", d.fileCredentials ? t("正常") : t("需检查"), d.authSynchronized ? t("一致") : t("待同步")),
       report?.lastKeepAliveCheck && t("上次保活检查 {0}", formatDate(report.lastKeepAliveCheck)),
       report?.lastQuotaAttempt && t("上次额度查询尝试 {0}", formatDate(report.lastQuotaAttempt)),

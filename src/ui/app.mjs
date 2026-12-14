@@ -63,13 +63,13 @@ wireAccountActions({ render, refresh });
 document.querySelectorAll("[data-close-dialog]").forEach((button) => {
   button.addEventListener("click", () => document.getElementById(button.dataset.closeDialog).close());
 });
-els.refreshBtn.addEventListener("click", () => {
-  if (state.activePage === "gravity" || state.activePage === "gravityUsage") return refreshGravity();
-  refresh(false).catch(report);
-});
 els.widgetBtn.addEventListener("click", () => api.showWidget().catch(report));
 
 api.onStateChanged(payload => {
+  if (payload?.scope === "provider" && api.platform === "win32") {
+    document.getElementById(payload.provider === "gravity" ? "gravityTab" : "codexTab").click();
+    return;
+  }
   if (payload?.scope === "gravity") return refreshGravity();
   if (document.hidden) {
     state.dirtyOnVisible = true;

@@ -471,8 +471,91 @@ body.pinned .resize-handle {
 }
 
 #gravityQuickList .account-row { grid-template-columns: minmax(0, 1fr) auto; cursor: default; }
-#gravityQuick { margin-inline-start: auto; }
-.widget:has(#gravityQuick[aria-pressed="true"]) #sessionWindowTitle::before { content: "Codex · "; }
+/* Keep both providers within the same native height budget. */
+.widget-providers {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  margin-top: 9px;
+  border: 1px solid var(--line-soft);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, var(--panel-alpha));
+}
+.widget-providers button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  border-radius: 8px;
+  color: var(--muted);
+  background: transparent;
+  font-size: 13px;
+  font-weight: 600;
+}
+.widget-providers .provider-icon { width: 14.5px; height: 13.5px; flex: none; color: var(--ink); pointer-events: none; }
+#codexQuick .provider-icon { width: 14.5px; height: 14.5px; }
+.widget-providers button:hover:not([aria-pressed="true"]) { background: rgba(24, 24, 27, 0.045); color: var(--ink); }
+.widget-providers button[aria-pressed="true"] {
+  color: #fff;
+  background: var(--accent-gradient);
+  box-shadow: var(--shadow-button);
+}
+.widget-providers button[aria-pressed="true"] .provider-icon { color: #fff; }
+.dual-widget .widget { padding: 8px 9px; border-radius: 14px; }
+.dual-widget .widget-head { gap: 6px; }
+.dual-widget .brand { flex: 1 1 auto; gap: 7px; }
+.dual-widget .mark { width: 25px; height: 25px; border-radius: 6.5px; }
+.dual-widget .brand p { margin: 0; font-size: 12.5px; font-weight: 620; line-height: 14px; letter-spacing: -0.015em; }
+.dual-widget .version-btn { font-size: 9.5px; color: #b0b0b8; }
+.dual-widget .brand strong { margin-top: 1px; max-width: 100%; font-size: 10.5px; font-weight: 400; line-height: 12px; color: #94949e; }
+.dual-widget .head-actions { gap: 2px; }
+.dual-widget .head-actions button { width: 25px; height: 25px; border-radius: 7px; border-color: transparent; background: transparent; box-shadow: none; color: #71717a; }
+.dual-widget .head-actions button:hover { color: var(--ink); border-color: transparent; background: rgba(24, 24, 27, 0.06); }
+.dual-widget .head-actions button.active { color: #fff; border-color: transparent; background: var(--accent-gradient); box-shadow: var(--shadow-button); }
+.dual-widget .head-actions button.active:hover { color: #fff; background: var(--accent-hover); }
+.dual-widget .head-actions svg { width: 13px; height: 13px; stroke-width: 1.85; }
+.dual-widget #settingsBtn svg { width: 12.5px; height: 12.5px; }
+.dual-widget .settings-panel { top: 38px; right: 9px; }
+.dual-widget .widget-providers { margin-top: 7px; padding: 2px; gap: 2px; border: 0; border-radius: 8px; background: rgba(24, 24, 27, 0.055); }
+.dual-widget .widget-providers button { height: 24px; gap: 5px; border-radius: 6px; font-size: 11.5px; font-weight: 600; color: #71717a; }
+.dual-widget .widget-providers button:hover:not([aria-pressed="true"]) { color: var(--ink); background: rgba(24, 24, 27, 0.045); }
+.dual-widget .widget-providers button[aria-pressed="true"] { color: #fff; }
+.dual-widget .quota-card { margin-top: 5px; padding: 4px 2px 6px; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+.dual-widget .quota-line { min-height: 16px; }
+.dual-widget .quota-line span { font-size: 11px; font-weight: 500; color: #71717a; }
+.dual-widget .quota-line strong { font-size: 12.5px; font-weight: 700; color: var(--ink); }
+.dual-widget .meter { height: 5px; margin-top: 4px; background: rgba(24, 24, 27, 0.075); }
+.dual-widget .quota-card p { margin-top: 3px; font-size: 10px; line-height: 13px; color: #94949e; }
+.dual-widget .weekly { margin-top: 7px; }
+.dual-widget .quota-footer { margin-top: 6px; padding-top: 5px; border-top-color: rgba(24, 24, 27, 0.06); font-size: 10px; line-height: 13px; color: #a1a1aa; }
+.dual-widget .quick-actions { margin-top: 6px; gap: 6px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.dual-widget .quick-actions button { min-height: 28px; padding: 0 6px; border-radius: 7px; font-size: 11.5px; font-weight: 560; }
+.dual-widget #restartBtn:not(.confirming) { color: #3f3f46; border: 1px solid rgba(24, 24, 27, 0.11); background: transparent; box-shadow: none; }
+.dual-widget #restartBtn:not(.confirming):hover { color: var(--ink); border-color: rgba(24, 24, 27, 0.18); background: rgba(24, 24, 27, 0.045); }
+.dual-widget .accounts { margin-top: 7px; padding: 6px 0 0; border: 0; border-top: 1px solid rgba(24, 24, 27, 0.07); border-radius: 0; background: transparent; box-shadow: none; }
+.dual-widget .section-title { min-height: 20px; padding: 0 2px; }
+.dual-widget .section-title span { font-size: 10.5px; font-weight: 500; color: #94949e; }
+.dual-widget .section-title button { min-height: 20px; padding: 0 7px; border-radius: 5.5px; font-size: 10.5px; color: #71717a; border: 1px solid rgba(24, 24, 27, 0.08); background: transparent; box-shadow: none; }
+.dual-widget .section-title button:hover { color: var(--ink); border-color: rgba(24, 24, 27, 0.15); background: rgba(24, 24, 27, 0.045); }
+.dual-widget .account-list { --account-row-height: 36px; --account-row-gap: 3px; min-height: 0; margin-top: 4px; }
+.dual-widget .account-row { padding: 3px 4px; gap: 4px; border-radius: 7.5px; }
+.dual-widget #gravityQuickList .account-row { padding-inline: 6px 4px; }
+.dual-widget .account-drag-handle { font-size: 12.5px; color: #c8c8d0; }
+.dual-widget .account-row strong { font-size: 12px; font-weight: 560; line-height: 15px; }
+.dual-widget .account-row small { font-size: 10px; line-height: 12.5px; color: #94949e; }
+.dual-widget .account-row-actions { grid-template-columns: repeat(2, minmax(40px, auto)); gap: 4px; }
+.dual-widget .account-row button { min-height: 23px; min-width: 40px; padding: 0 7px; border-radius: 5.5px; font-size: 11px; }
+.dual-widget .account-row button.primary { box-shadow: inset 0 1px 0 #ffffff24, 0 1px 2px rgba(0, 0, 0, 0.12); }
+.dual-widget .account-row button:not(.primary) { color: #52525b; border: 1px solid rgba(24, 24, 27, 0.09); background: transparent; box-shadow: none; }
+.dual-widget .account-row button:not(.primary):hover:not(:disabled) { color: var(--ink); border-color: rgba(24, 24, 27, 0.16); background: rgba(24, 24, 27, 0.045); }
+.dual-widget .account-row:hover,
+.dual-widget .account-row:focus-visible,
+.dual-widget .account-row.expanded { border-color: transparent; background: rgba(24, 24, 27, 0.045); box-shadow: none; }
+.dual-widget .account-row[aria-current="true"] { background: rgba(24, 24, 27, 0.036); }
+.dual-widget .account-row[aria-current="true"] button:disabled { color: #94949e; border-color: transparent; background: transparent; }
 
 .account-row {
   display: grid;

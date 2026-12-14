@@ -1,12 +1,12 @@
-# Coding Auth
+# CapySwitch
 
-This branch installs independently of CodexAuth Switch on Windows. Choose the installation folder on first use. Setup detects an existing Coding Auth installation on subsequent runs. The account store is `%APPDATA%\coding-auth`. Setup leaves CodexAuth Switch and its `.codexauth` file associations in place. Both tools manage the same Codex client, so switching Codex accounts in either changes its active login. The original release links and migration instructions below apply only to CodexAuth Switch.
+This branch installs independently of CodexAuth Switch on Windows. Choose the installation folder on first use. Setup detects existing CapySwitch installations. CapySwitch was previously named Coding Auth. Keep the detected folder to upgrade in place and retain accounts and settings. The account store is `%APPDATA%\coding-auth`. Setup leaves CodexAuth Switch and its `.codexauth` file associations in place. Both tools manage the same Codex client, so switching Codex accounts in either changes its active login. The original release links and migration instructions below apply only to CodexAuth Switch.
 
 ![CodexAuth Switch poster](docs/assets/readme-poster.png)
 
 English README | [中文说明](README.md)
 
-**Windows 0.2.13** Select Codex or Antigravity at the top. Accounts and Quota follow the selected provider. Antigravity uses the shared login from 0.2.9. Its quota view separates Gemini and Claude / GPT. Only the current account can be queried. The overview shows saved snapshots. This build reads and writes local Google credentials. Review the [service terms](https://antigravity.google/terms/) before use.
+**Windows 0.2.17** Select Codex or Antigravity at the top of the main window or the widget. Accounts and Quota follow the selected provider. Antigravity uses the shared login from 0.2.9. Its quota view shows only Gemini’s five-hour and weekly limits. Only the current account can be queried. The overview shows saved snapshots. This build reads and writes local Google credentials. Review the [service terms](https://antigravity.google/terms/) before use.
 
 Independent windows and cross-window handoff have been removed. Existing profiles under `%LOCALAPPDATA%\Coding Auth\Antigravity` remain on disk. [CoGravity](https://github.com/keithligh/CoGravity) is still used for process detection ([license](src/ui/CoGravity-LICENSE.txt)).
 

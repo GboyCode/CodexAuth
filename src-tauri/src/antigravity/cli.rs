@@ -6,6 +6,7 @@ use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as V;
 use std::{
+    collections::HashMap,
     env,
     io::Read,
     os::windows::process::CommandExt,
@@ -13,6 +14,22 @@ use std::{
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
+};
+use windows::{
+    core::Owned,
+    Win32::{
+        Foundation::{ERROR_NO_MORE_FILES, FILETIME},
+        System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+                TH32CS_SNAPPROCESS,
+            },
+            Threading::{
+                GetProcessTimes, OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+                PROCESS_TERMINATE,
+            },
+        },
+    },
 };
 use winreg::{
     enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE},
@@ -150,6 +167,79 @@ pub fn discover_agy() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
+fn process_creation_time(pid: u32) -> Option<u64> {
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let owned = Owned::new(handle);
+        let mut created = FILETIME::default();
+        let mut exit = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        GetProcessTimes(*owned, &mut created, &mut exit, &mut kernel, &mut user).ok()?;
+        Some(((created.dwHighDateTime as u64) << 32) | (created.dwLowDateTime as u64))
+    }
+}
+
+/// Terminates a spawned CLI process and any descendants (such as `.cmd` wrapper children).
+pub fn kill_process_tree(root_pid: u32) {
+    let Some(root_created) = process_creation_time(root_pid) else {
+        return;
+    };
+    let mut pairs = Vec::new();
+    unsafe {
+        let Ok(raw_snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return;
+        };
+        let snap = Owned::new(raw_snap);
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(*snap, &mut entry).is_ok() {
+            loop {
+                pairs.push((entry.th32ProcessID, entry.th32ParentProcessID));
+                match Process32NextW(*snap, &mut entry) {
+                    Ok(()) => {}
+                    Err(e) if e.code() == ERROR_NO_MORE_FILES.to_hresult() => break,
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+
+    let mut owned = HashMap::new();
+    owned.insert(root_pid, root_created);
+    let mut order = vec![root_pid];
+    loop {
+        let before = owned.len();
+        for &(pid, parent) in &pairs {
+            if owned.contains_key(&pid) {
+                continue;
+            }
+            if let Some(&parent_created) = owned.get(&parent) {
+                if let Some(child_created) = process_creation_time(pid) {
+                    if child_created >= parent_created {
+                        owned.insert(pid, child_created);
+                        order.push(pid);
+                    }
+                }
+            }
+        }
+        if owned.len() == before {
+            break;
+        }
+    }
+
+    for pid in order.into_iter().rev() {
+        unsafe {
+            if let Ok(handle) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+                let owned = Owned::new(handle);
+                let _ = TerminateProcess(*owned, 1);
+            }
+        }
+    }
+}
+
 fn run_capture(
     exe: &Path,
     args: &[&str],
@@ -191,15 +281,15 @@ fn run_capture(
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if Instant::now() >= deadline {
+                    kill_process_tree(child.id());
                     let _ = child.kill();
                     let _ = child.wait();
-                    let _ = out_handle.join();
-                    let _ = err_handle.join();
                     return Err("Antigravity CLI 执行超时，请稍后重试。".into());
                 }
                 thread::sleep(Duration::from_millis(50));
             }
             Err(_) => {
+                kill_process_tree(child.id());
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err("等待 Antigravity CLI 结束失败。".into());

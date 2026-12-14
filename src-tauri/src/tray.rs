@@ -132,7 +132,7 @@ pub fn update(app: &AppHandle, a: &V) -> Result<()> {
     if cfg!(target_os = "macos") {
         tray.set_icon_templated(Some(quota_icon(&a[1])?))?;
     }
-    let mut tooltip = format!("Coding Auth\n{}", a[2].as_str().unwrap_or(""));
+    let mut tooltip = format!("CapySwitch\n{}", a[2].as_str().unwrap_or(""));
     for (k, name) in [
         ("session", label("会话额度", "Session")),
         ("weekly", label("周额度", "Weekly")),
@@ -155,7 +155,7 @@ pub fn update(app: &AppHandle, a: &V) -> Result<()> {
     menu.append(&MenuItem::with_id(
         app,
         "app-name",
-        "Coding Auth",
+        "CapySwitch",
         false,
         None::<&str>,
     )?)?;

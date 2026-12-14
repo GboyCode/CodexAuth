@@ -12,7 +12,9 @@ fn release(r: &V) -> Option<V> {
     }
     let tag = text(&r["tag_name"]);
     let number = if cfg!(windows) {
-        tag.strip_prefix('v').unwrap_or(tag)
+        tag.strip_prefix("capyswitch-v")
+            .or_else(|| tag.strip_prefix('v'))
+            .unwrap_or(tag)
     } else {
         tag.strip_prefix("macos-v")?
     };
@@ -26,9 +28,9 @@ fn release(r: &V) -> Option<V> {
         "x64"
     };
     let file = if cfg!(windows) {
-        format!("CodingAuth-Setup-{version}.exe")
+        format!("CapySwitch-Setup-{version}.exe")
     } else {
-        format!("CodingAuth-{version}-{arch}.dmg")
+        format!("CapySwitch-{version}-{arch}.dmg")
     };
     let base = "https://github.com/GboyCode/CodexAuth/releases";
     let url = format!("{base}/download/{tag}/{file}");
@@ -45,21 +47,14 @@ fn release(r: &V) -> Option<V> {
 }
 pub fn check() -> Result<V> {
     for page in 1..=25 {
-        let url = if cfg!(windows) {
-            format!("{RELEASES}/latest")
-        } else {
-            format!("{RELEASES}?per_page=10&page={page}")
-        };
+        let url = format!("{RELEASES}?per_page=10&page={page}");
         let res = http(
-            &json!([url,"GET",{"User-Agent":"Coding-Auth","Accept":"application/vnd.github+json"}]),
+            &json!([url,"GET",{"User-Agent":"CapySwitch","Accept":"application/vnd.github+json"}]),
         )?;
         if res["status"] != 200 {
             return Err("GitHub 更新检查失败，请稍后重试。".into());
         }
         let data: V = serde_json::from_str(text(&res["text"]))?;
-        if cfg!(windows) {
-            return release(&data).ok_or_else(|| "暂无适用于本机的安装包。".into());
-        }
         let rows = data.as_array().ok_or("无效的更新信息。")?;
         if let Some(v) = rows.iter().find_map(release) {
             return Ok(v);
@@ -82,12 +77,16 @@ mod tests {
             "x64"
         };
         let (tag, file) = if cfg!(windows) {
-            ("v3.4.5", "CodingAuth-Setup-3.4.5.exe".to_owned())
+            ("v3.4.5", "CapySwitch-Setup-3.4.5.exe".to_owned())
         } else {
-            ("macos-v3.4.5", format!("CodingAuth-3.4.5-{arch}.dmg"))
+            ("macos-v3.4.5", format!("CapySwitch-3.4.5-{arch}.dmg"))
         };
         let mut r = json!({"draft":false,"prerelease":false,"tag_name":tag,"assets":[{"state":"uploaded","size":12,"name":file,"browser_download_url":format!("https://github.com/GboyCode/CodexAuth/releases/download/{tag}/{file}")}]});
         assert_eq!(release(&r).unwrap()["latestVersion"], "3.4.5");
+        if cfg!(windows) {
+            let scoped = json!({"draft":false,"prerelease":false,"tag_name":"capyswitch-v3.4.5","assets":[{"state":"uploaded","size":12,"name":file,"browser_download_url":format!("https://github.com/GboyCode/CodexAuth/releases/download/capyswitch-v3.4.5/{file}")}]});
+            assert_eq!(release(&scoped).unwrap()["latestVersion"], "3.4.5");
+        }
         r["prerelease"] = json!(true);
         assert!(release(&r).is_none());
         r["prerelease"] = json!(false);

@@ -1,5 +1,5 @@
 import { api, t } from "../shared/ui.mjs";
-import { els, isMacPanel, showToast } from "./context.mjs";
+import { els, isMacPanel, showToast, widgetState } from "./context.mjs";
 
 const OPACITY_KEY = "codex-auth-widget-opacity";
 let resizeDrag = null;
@@ -72,13 +72,21 @@ async function loadPinState() {
   }
 }
 
-function resetRestartConfirm() {
+let restarting = false;
+
+export function syncRestartButton() {
+  const { gravity, gravityDesktop } = widgetState;
+  els.restartBtn.disabled = restarting || (gravity && !gravityDesktop?.installed);
+  els.restartBtn.textContent = restartArmed ? t("确认重启") : !gravity ? t("重启 Codex")
+    : gravityDesktop?.running ? t("重启 Antigravity") : t("打开 Antigravity");
+}
+
+export function resetRestartConfirm() {
   restartArmed = false;
   window.clearTimeout(restartConfirmTimer);
   restartConfirmTimer = null;
-  els.restartBtn.textContent = t("重启 Codex");
   els.restartBtn.classList.remove("confirming");
-  els.restartBtn.disabled = false;
+  syncRestartButton();
 }
 
 function flushResize() {
@@ -126,7 +134,8 @@ function wireResizeHandles() {
   window.addEventListener("pointercancel", finishResize);
 }
 
-export function wireControls() {
+export function wireControls(refreshGravity) {
+  syncRestartButton();
   els.pinBtn.addEventListener("click", async (event) => {
     event.stopPropagation();
     if (els.pinBtn.disabled) return;
@@ -159,27 +168,35 @@ export function wireControls() {
     window.addEventListener("mouseleave", () => api.widgetPointerLeave?.().catch(() => {}));
   }
   els.restartBtn.addEventListener("click", async () => {
-    if (!restartArmed) {
+    const gravity = widgetState.gravity;
+    const open = gravity && !widgetState.gravityDesktop?.running;
+    if (!open && !restartArmed) {
       restartArmed = true;
       els.restartBtn.textContent = t("确认重启");
       els.restartBtn.classList.add("confirming");
       window.clearTimeout(restartConfirmTimer);
       restartConfirmTimer = window.setTimeout(resetRestartConfirm, 5000);
-      showToast(t("再次点击确认重启 Codex"));
+      showToast(gravity ? t("再次点击确认重启 Antigravity") : t("再次点击确认重启 Codex"));
       return;
     }
     window.clearTimeout(restartConfirmTimer);
-    els.restartBtn.disabled = true;
+    restarting = true;
+    resetRestartConfirm();
     try {
-      await api.restartCodex();
-      showToast(t("已发送重启命令"));
+      if (open) await api.gravityOpen("primary");
+      else if (gravity) await api.gravityRestart();
+      else await api.restartCodex();
+      if (gravity) window.setTimeout(refreshGravity, 1300);
+      if (!open && gravity === widgetState.gravity) showToast(t("已发送重启命令"));
     } catch (error) {
       showToast(error.message);
     } finally {
+      restarting = false;
       resetRestartConfirm();
     }
   });
-  els.mainBtn.addEventListener("click", () => api.showMainWindow());
+  els.mainBtn.addEventListener("click", () => isMacPanel ? api.showMainWindow()
+    : api.showMainWindow(widgetState.gravity ? "gravity" : "codex"));
   els.hideBtn.addEventListener("click", () => api.hideWidget());
   els.dockCollapseBtn?.addEventListener("click", async (event) => {
     event.stopPropagation();

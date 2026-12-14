@@ -63,11 +63,10 @@ export function wireDashboard(refreshGravity) {
 
   function select(nextGravity, nextUsage) {
     useGravity = nextGravity;
-    usage = nextUsage && !(useGravity && api.workspaceOnly);
+    usage = nextUsage;
     state.activePage = useGravity ? (usage ? "gravityUsage" : "gravity") : (usage ? "usage" : "accounts");
     codex.setAttribute("aria-pressed", String(!useGravity));
     gravity.setAttribute("aria-pressed", String(useGravity));
-    els.usageTab.hidden = useGravity && api.workspaceOnly;
     for (const [tab, active] of [[els.accountsTab, !usage], [els.usageTab, usage]]) {
       tab.classList.toggle("active", active);
       tab.setAttribute("aria-selected", String(active));

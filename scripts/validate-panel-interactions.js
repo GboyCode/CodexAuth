@@ -23,16 +23,6 @@ function installFixture(appVersion, platform = "win32") {
       settings: { language: localStorage.getItem("fixture.language") || "zh-CN", autoSwitchCountdownSeconds: Number(localStorage.getItem("fixture.countdown")) || 30,
         restartAfterSwitch: true, autoSwitchOnLimit: false, autoResetOnWeeklyLimit: false }, autoRecovery: { state: "disabled" } },
     quota, usage, calls: [], allTotalTokens: 9999,
-    gravity: [{ id: "primary", name: "主账号", email: "personal@example.com" },
-      { id: "space-1", name: "工作账号", email: "studio@example.com", running: true }],
-    gravityThreads: {
-      primary: [
-        { id: "11111111-1111-4111-8111-111111111111", title: "CapyAI 重构", folders: ["F:\\Work\\CapyAI"], updated: "2026-12-13T12:00:00Z", idle: true, steps: 6 },
-        { id: "22222222-2222-4222-8222-222222222222", title: "正在运行的构建任务", folders: ["F:\\Work\\Build"], updated: "2026-12-13T12:05:00Z", idle: false, steps: 3 },
-      ],
-      "space-1": [],
-      "space-2": [],
-    },
     gravityAuth: {
       cli: { installed: false, path: null, version: null, supportsUsage: false, supportsSilentUsage: false, installUrl: "https://antigravity.google/docs/getting-started?tab=cli" },
       desktop: { installed: true, running: false },
@@ -81,7 +71,6 @@ function installFixture(appVersion, platform = "win32") {
   window.clearInterval = id => { fixture.timers.delete(id); stop(id); };
   window.codexAuth = {
     platform,
-    gravityList: async () => ({ installed: true, accounts: copy(fixture.gravity) }),
     gravityAuthState: async force => {
       fixture.calls.push(["gravity-auth-state", Boolean(force)]);
       if (force && fixture.installCliOnRefresh) {
@@ -169,10 +158,6 @@ function installFixture(appVersion, platform = "win32") {
       fixture.calls.push(["gravity-restart"]);
       return { ok: true };
     },
-    gravityThreads: async id => {
-      fixture.calls.push(["gravity-threads", id]);
-      return copy(fixture.gravityThreads[id] || []);
-    },
     gravityOpen: async id => { fixture.calls.push(["gravity-open", id]); },
     getState: async () => copy(fixture.snapshot),
     getQuota: async (options) => { fixture.calls.push(["current-quota", options]); if (fixture.failQuota) throw new Error("quota unavailable"); return { quota: copy(fixture.quota), refreshError: options?.online && fixture.refreshError }; },
@@ -205,7 +190,8 @@ function installFixture(appVersion, platform = "win32") {
     restartCodex: async () => { fixture.calls.push(["restart"]); },
     showWidget: async () => {}, openPath: async () => {},
     openAppLink: async key => { fixture.calls.push(["open-link", key]); },
-    showMainWindow: async () => { fixture.calls.push(["main"]); },
+    showMainWindow: async provider => { fixture.calls.push(["main", provider]); },
+    resizeWidget: async rows => { fixture.calls.push(["resize-widget", rows]); },
     hideWidget: async () => { fixture.calls.push(["hide"]); },
   };
   window.confirm = (message) => { fixture.confirmMessage = message; return false; };
@@ -254,7 +240,7 @@ async function checkBridge(init, output) {
   const channels = require("../src-tauri/src/channels.json");
   const bridge = (await fs.readFile(path.join(__dirname, "../src-tauri/src/bridge.js"), "utf8"))
     .replace("__PLATFORM__", "win32")
-    .replace("__PREFERENCES__", JSON.stringify({ "codexauth.overview.hideEmails": "true", "codex-auth-widget-opacity": "67", "codexauth.language": "en" }))
+    .replace("__PREFERENCES__", JSON.stringify({ "codexauth.overview.hideEmails": "true", "codex-auth-widget-opacity": "67", "codexauth.language": "en", "__initialProvider": "gravity" }))
     .replace("__CHANNELS__", JSON.stringify(channels));
   const mock = `
     localStorage.setItem("codexauth.language", "zh-CN");
@@ -278,6 +264,8 @@ async function checkBridge(init, output) {
     page.setDefaultTimeout(5000);
     await page.goto("https://ui.test/index.html");
     await page.waitForSelector('#overviewPrivacyBtn[aria-pressed="true"]', { state: "attached" });
+    await page.waitForSelector('#gravityTab[aria-pressed="true"]');
+    assert.equal(await page.evaluate(() => localStorage.getItem("__initialProvider")), null, "initial provider must not persist to localStorage");
     assert.equal(await page.evaluate(() => window.initialLanguage), "en", "installer selection replaces stale language before render");
     assert.equal(await page.evaluate(() => document.documentElement.lang), "en");
     const bar = page.locator(".window-titlebar");
@@ -299,6 +287,11 @@ async function checkBridge(init, output) {
     assert.equal(await page.evaluate(() => localStorage.getItem("codexauth.overview.hideEmails")), "false");
     await page.goto("https://ui.test/widget.html");
     await page.waitForFunction(() => document.querySelector("#opacityRange")?.value === "67");
+    await page.evaluate(() => {
+      window.ops = [];
+      document.querySelector(".widget-head").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, detail: 2 }));
+    });
+    assert.deepEqual(await page.evaluate(() => window.ops), [], "double-clicking widget header must not trigger drag/maximize");
     await page.evaluate(() => localStorage.setItem("codex-auth-widget-opacity", "90"));
     await page.reload();
     await page.waitForFunction(() => document.querySelector("#opacityRange")?.value === "90");
@@ -309,40 +302,6 @@ async function checkBridge(init, output) {
   }
 }
 
-async function validateWorkspace(init, output) {
-  const { page, errors, close } = await fixture(920, 620, init + `
-    codexAuth.workspaceOnly = true;
-    panelFixture.gravity = panelFixture.gravity.slice(0, 1);
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText: async text => panelFixture.calls.push(["copy", text]) },
-    });
-  `);
-  try {
-    await page.goto("https://ui.test/index.html");
-    await page.click("#gravityTab");
-    const cards = page.locator("#gravityWorkspaceList .account-card");
-    await cards.first().waitFor({ timeout: 4000 });
-    assert.equal(await cards.count(), 2);
-    assert.equal(await page.isVisible("#gravitySharedPane"), false);
-    assert.equal(await page.isVisible("#gravityAuthAddBtn"), false);
-    assert.ok(await cards.last().locator("button").isDisabled());
-    await page.screenshot({ path: path.join(output, "antigravity-workspace.png"), animations: "disabled" });
-    await page.fill("#gravityWorkspaceSearch", "CapyAI");
-    assert.equal(await cards.count(), 1);
-    await cards.first().locator("button").click();
-    const calls = await page.evaluate(() => panelFixture.calls.filter(([op]) => /^(gravity-|copy)/.test(op)));
-    assert.deepEqual(calls, [["gravity-threads", "primary"], ["copy", "CapyAI 重构"], ["gravity-open", "primary"]]);
-    await page.goto("https://ui.test/widget.html");
-    await page.setViewportSize({ width: 304, height: 560 });
-    await page.click("#gravityQuick");
-    await page.click("#gravityQuickList [data-gravity-id=primary] button", { timeout: 4000 });
-    assert.deepEqual(await page.evaluate(() => panelFixture.calls.filter(([op]) => op.startsWith("gravity-"))),
-      [["gravity-open", "primary"]]);
-    assert.deepEqual(errors, []);
-    console.log("Shared workspace panel and widget passed using local fixtures.");
-  } finally { await close(); }
-}
-
 async function run() {
 
   const output = path.resolve(__dirname, "../output/playwright/panel");
@@ -351,8 +310,6 @@ async function run() {
   const init = '(' + installFixture.toString() + ')(' + JSON.stringify(version) + ');';
   const gravityOnly = process.argv.includes("--gravity-only");
   if (!gravityOnly) {
-    await validateWorkspace(init, output);
-    if (process.argv.includes("--workspace-only")) return;
     await checkBridge(init, output);
   }
   let {page, errors, close} = await fixture(1040, 720, init);
@@ -674,11 +631,32 @@ async function run() {
     if (page.url() !== "about:blank") await evaluate("localStorage.setItem('fixture.language', 'zh-CN')");
     await page.setViewportSize({ width: 920, height: 620 });
     await page.goto("https://ui.test/index.html");
-    assert.equal(await page.title(), "Coding Auth");
-    assert.equal(await page.textContent(".topbar h1"), "Coding Auth");
-    assert.equal(await page.textContent(".window-titlebar span"), "Coding Auth");
+    assert.equal(await page.title(), "CapySwitch");
+    assert.equal(await page.textContent(".topbar h1"), "CapySwitch");
+    assert.equal(await page.textContent(".window-titlebar span"), "CapySwitch");
     await settle();
-    await capture("coding-auth-codex");
+    const positions = selectors => page.evaluate(list => list.map(selector => {
+      const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect();
+      return [x, y, width, height].map(Math.round);
+    }), selectors);
+    const actionPositions = (page, list) => positions([
+      "#codexTab", "#gravityTab", "#accountsTab", "#usageTab", "#widgetBtn", "#settingsBtn",
+      page + " .account-toolbar .primary-btn",
+      list + " .account-card:first-child .account-expand-cue",
+      list + " .account-card:first-child .account-more",
+      list + " .account-card:nth-child(2) .account-action.primary",
+    ]);
+    const codexActions = await actionPositions("#accountsPage", "#accountList");
+    const [widgetBox, settingsBox, moreBox, addBox] = await positions([
+      "#widgetBtn", "#settingsBtn",
+      '#accountsPage .toolbar-actions [popovertarget="transferMenu"]', "#addAccountBtn",
+    ]);
+    assert.deepEqual([widgetBox[0], widgetBox[2]], [moreBox[0], moreBox[2]], "widget button aligns horizontally with More");
+    assert.deepEqual([settingsBox[0], settingsBox[2]], [addBox[0], addBox[2]], "settings button aligns horizontally with Add account");
+    await page.mouse.move(460, 147);
+    await settle();
+    assert.equal(await page.locator(".topbar.glass-tracked").count(), 0);
+    await capture("capyswitch-codex");
     await click("#gravityTab");
     assert.equal(await evaluate("document.querySelector('#gravityCliBanner').hidden"), false, "missing CLI prompts installation");
     await click("#gravityCliInstallBtn");
@@ -690,9 +668,11 @@ async function run() {
     await click("#gravityUsageBtn");
     assert.deepEqual(await evaluate("panelFixture.calls.find(c => c[0] === 'gravity-auth-usage')"), ["gravity-auth-usage"]);
     await evaluate("document.activeElement.blur()");
-    await capture("coding-auth-antigravity");
+    assert.deepEqual(await actionPositions("#gravityPage", "#gravitySharedList"), codexActions);
+    assert.deepEqual(await page.locator("#gravitySharedList .account-card:first-child .account-quota-preview strong").allTextContents(), ["剩余 90%", "剩余 97%"]);
+    await capture("capyswitch-antigravity");
     await click('#gravitySharedList .account-expand-cue');
-    assert.equal(await page.locator("#gravitySharedList .account-quota-details:visible .account-quota-metric").count(), 4);
+    assert.equal(await page.locator("#gravitySharedList .account-quota-details:visible .account-quota-metric").count(), 2);
     await click('#gravitySharedList .account-expand-cue');
     await click("#usageTab");
     assert.equal(await page.isVisible("#gravityUsagePage"), true);
@@ -703,9 +683,11 @@ async function run() {
     assert.equal(await page.locator("#gravityAllAccountsGrid .all-account-card").last().locator(".all-account-meter-head strong").first().textContent(), "--");
     if (await page.getAttribute("#gravityOverviewPrivacyBtn", "aria-pressed") === "true") await click("#gravityOverviewPrivacyBtn");
     await evaluate("document.activeElement.blur()");
-    await capture("coding-auth-antigravity-usage");
-    await click('#gravityUsagePage [data-group="3p"]');
-    assert.equal(await page.textContent("#gravitySessionPercent"), "剩余 100%");
+    await capture("capyswitch-antigravity-usage");
+    const gravityRefresh = await positions(["#gravityStatsRefreshBtn", "#gravityOverviewRefreshBtn"]);
+    assert.equal(await page.locator("#gravityUsagePage [data-group]").count(), 0);
+    assert.doesNotMatch(await page.textContent("#gravityUsagePage"), /Claude|GPT/);
+    assert.doesNotMatch(await page.textContent("#gravityPage"), /Claude|GPT/);
     await click("#gravityOverviewPrivacyBtn");
     assert.equal(await page.textContent("#gravityAllAccountsGrid .all-account-head strong"), "账号 1");
     await click("#gravityStatsRefreshBtn");
@@ -718,13 +700,14 @@ async function run() {
     assert.equal(await page.textContent("#allAccountsGrid .all-account-head strong"), "账号 1");
     await click("#overviewPrivacyBtn");
     await evaluate("document.activeElement.blur()");
-    await capture("coding-auth-codex-usage");
+    assert.deepEqual(await positions(["#statsRefreshBtn", "#overviewRefreshBtn"]), gravityRefresh);
+    await capture("capyswitch-codex-usage");
     await evaluate("window.beforeQuota = codexAuth.getQuota; codexAuth.getQuota = () => new Promise(resolve => window.finishQuota = resolve)");
     await click("#statsRefreshBtn");
     await click("#gravityTab");
     await evaluate("window.finishQuota({quota:panelFixture.quota}); codexAuth.getQuota = window.beforeQuota");
     await settle();
-    assert.equal(await page.textContent("#gravitySessionPercent"), "剩余 100%");
+    assert.equal(await page.textContent("#gravitySessionPercent"), "剩余 90%");
     assert.equal(await page.isVisible("#gravityUsagePage"), true);
     assert.equal(await page.textContent("#gravityAllAccountsGrid .all-account-head strong"), "主号");
     await click("#accountsTab");
@@ -736,9 +719,50 @@ async function run() {
     await click("#gravityLoginOpenBtn");
     assert.deepEqual(await evaluate("panelFixture.calls.at(-1)"), ["gravity-auth-login-open"]);
     await page.fill("#gravityLoginCodeInput", "4/0AeanS0MockAuthCode");
+    await evaluate(`(() => {
+      window.origGravitySubmit = codexAuth.gravityAuthLoginSubmit;
+      codexAuth.gravityAuthLoginSubmit = async pasted => {
+        panelFixture.calls.push(["gravity-auth-login-submit", pasted]);
+        panelFixture.gravityAuth.login = {
+          flowId: 1,
+          state: "verifying",
+          url: null,
+          message: "正在校验授权码并读取账号信息…",
+          error: null,
+          canCancel: true,
+          canOpen: false,
+        };
+        return structuredClone(panelFixture.gravityAuth.login);
+      };
+    })()`);
     await click("#gravityLoginSubmitBtn");
+    assert.equal(await evaluate("document.querySelector('#gravityLoginSubmitBtn').disabled"), true, "verifying state keeps submit button disabled after withAction");
+    assert.equal(await page.textContent("#gravityLoginSubmitBtn"), "校验中");
+    await evaluate(`(() => {
+      codexAuth.gravityAuthLoginSubmit = window.origGravitySubmit;
+      panelFixture.gravityAuth.accounts.push({
+        id: "ag-3",
+        displayName: "粘贴码新号",
+        email: "new@example.com",
+        tier: "Pro",
+        isActive: false,
+        usage: null,
+      });
+      panelFixture.gravityAuth.login = {
+        flowId: 1,
+        state: "done",
+        url: null,
+        message: "已保存新账号；当前 Antigravity 登录未改变，可在列表中一键切换。",
+        error: null,
+        canCancel: false,
+        canOpen: false,
+      };
+      return panelFixture.notify({ scope: "gravity" });
+    })()`);
+    await settle();
     assert.equal(await evaluate("document.querySelector('#gravityLoginPanel').hidden"), true, "completed login closes paste panel");
     assert.equal(await page.locator("#gravitySharedList .account-card").count(), 3);
+    await evaluate("panelFixture.gravityAuth.accounts[1].usage = {buckets: panelFixture.gravityAuth.accounts[0].usage.buckets.slice(2)}");
     await click('[data-gravity-auth-id="ag-2"] .account-action.primary');
     assert.deepEqual(await evaluate("panelFixture.calls.find(c => c[0] === 'gravity-auth-switch')"), ["gravity-auth-switch", "ag-2", true]);
     assert.equal(await page.textContent("#gravityPrimaryOpen"), "重启 Antigravity");
@@ -755,20 +779,74 @@ async function run() {
     assert.equal(await page.isVisible("#accountsPage"), true);
     assert.equal(await page.locator("#accountList .account-card").count(), 4);
     await page.goto("https://ui.test/widget.html");
-    await page.setViewportSize({width: 304, height: 560});
-    assert.equal(await page.title(), "Coding Auth");
-    assert.match(await page.textContent(".brand-version"), /^Coding Auth /);
+    await page.setViewportSize({width: 304, height: 400});
+    assert.equal(await page.title(), "CapySwitch");
+    assert.match(await page.textContent(".brand-version"), /^CapySwitch /);
+    await settle();
+    assert.equal(await evaluate("panelFixture.calls.some(c => c[0] === 'resize-widget')"), false);
+    assert.equal(await evaluate("accountList.scrollHeight > accountList.clientHeight"), true);
+    await evaluate("panelFixture.gravityAuth.cli.supportsUsage = true; panelFixture.gravityAuth.desktop.running = true; panelFixture.calls.length = 0");
+    await click("#restartBtn");
+    assert.equal(await page.textContent("#restartBtn"), "确认重启");
     await click("#gravityQuick");
+    assert.equal(await page.getAttribute("#gravityQuick", "aria-pressed"), "true");
+    assert.equal(await page.isVisible("#accountList"), false);
+    assert.equal(await page.textContent("#currentIdentity"), "personal@example.com");
+    assert.equal(await page.textContent("#sessionPercent"), "剩余 90%");
+    assert.equal(await page.textContent("#weeklyPercent"), "剩余 97%");
+    assert.equal(await page.textContent("#resetCreditsInfo"), "Gemini");
+    assert.equal(await page.textContent("#restartBtn"), "重启 Antigravity");
+    assert.equal(await evaluate("panelFixture.calls.some(c => ['gravity-auth-switch','switch','restart','gravity-restart','gravity-auth-usage'].includes(c[0]))"), false);
+    await click("#mainBtn");
+    assert.deepEqual(await evaluate("panelFixture.calls.at(-1)"), ["main", "gravity"]);
+    await click("#refreshBtn");
+    assert.equal(await evaluate("panelFixture.calls.filter(c => c[0] === 'gravity-auth-usage').length"), 1);
+    assert.equal(await evaluate("panelFixture.calls.some(c => c[0] === 'current-quota')"), false);
+    await click("#restartBtn");
+    assert.equal(await page.textContent("#restartBtn"), "确认重启");
+    await click("#restartBtn");
+    assert.equal(await evaluate("panelFixture.calls.filter(c => c[0] === 'gravity-restart').length"), 1);
+    assert.equal(await evaluate("panelFixture.calls.some(c => c[0] === 'restart')"), false);
     await click('#gravityQuickList [data-gravity-auth-id="ag-2"] button');
     assert.deepEqual(await evaluate("panelFixture.calls.filter(c => c[0] === 'gravity-auth-switch').at(-1)"), ["gravity-auth-switch", "ag-2", true]);
     assert.equal(await page.textContent('#gravityQuickList [data-gravity-auth-id="ag-2"] button'), "当前");
     await evaluate("document.activeElement.blur()");
     assert.equal(await page.locator("#gravityQuickList [data-gravity-id]").count(), 0);
+    assert.equal(await page.textContent("#currentIdentity"), "studio@example.com");
+    assert.equal(await page.textContent("#sessionPercent"), "--");
     await capture("antigravity-widget");
+    await evaluate(`(() => {
+      window.origGravityUsage = codexAuth.gravityAuthUsage;
+      codexAuth.gravityAuthUsage = () => new Promise(resolve => { window.finishGravityUsage = resolve; });
+    })()`);
+    await click("#refreshBtn");
+    await click("#codexQuick");
     await click("#gravityQuick");
+    assert.equal(await page.textContent("#currentIdentity"), "studio@example.com", "switching back during in-flight usage refresh renders immediately");
+    assert.equal(await evaluate("document.querySelector('#refreshBtn').disabled"), true, "in-flight usage refresh keeps refresh button disabled");
+    await evaluate("window.finishGravityUsage({ usage: panelFixture.gravityAuth.accounts[0].usage }); codexAuth.gravityAuthUsage = window.origGravityUsage");
+    await settle();
+    await evaluate("window.dispatchEvent(new StorageEvent('storage', { key: 'codexauth.language', newValue: 'en' }))");
+    await settle();
+    assert.equal(await page.getAttribute("#pinBtn", "title"), "Pin on top and lock position");
+    await evaluate("window.dispatchEvent(new StorageEvent('storage', { key: 'codexauth.language', newValue: 'zh-CN' }))");
+    await settle();
+    assert.equal(await page.getAttribute("#pinBtn", "title"), "钉住：置顶并锁定位置");
+    await evaluate("window.savedAuth = codexAuth.gravityAuthState; codexAuth.gravityAuthState = () => new Promise(done => window.lateAuth = done); panelFixture.notify({scope:'gravity'})");
+    await click("#codexQuick");
+    await evaluate("lateAuth(panelFixture.gravityAuth); codexAuth.gravityAuthState = window.savedAuth");
+    await settle();
+    assert.equal(await page.textContent("#currentIdentity"), "work@example.com");
+    assert.equal(await page.textContent("#sessionPercent"), "剩余 80%");
+    assert.equal(await page.textContent("#restartBtn"), "重启 Codex");
     assert.equal(await page.isVisible("#accountList"), true);
+    assert.equal(await evaluate("panelFixture.calls.some(c => c[0] === 'resize-widget')"), false, "provider switches must preserve the user's window size");
+    await evaluate("panelFixture.gravityAuth.accounts = []; panelFixture.gravityAuth.desktop.installed = false");
+    await click("#gravityQuick");
+    assert.equal(await page.textContent("#gravityQuickList .empty"), "未找到 Antigravity 桌面版。");
+    await evaluate("panelFixture.gravityAuth.desktop.installed = true");
+    await click("#codexQuick");
     if (gravityOnly) {
-      await evaluate("panelFixture.gravityAuth.accounts = []");
       await click("#gravityQuick");
       assert.deepEqual(await page.locator("#gravityQuickList [data-gravity-id]").evaluateAll(rows => rows.map(row => row.dataset.gravityId)), ["primary"]);
       assert.deepEqual(errors, []);

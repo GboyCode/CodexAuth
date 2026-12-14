@@ -1,4 +1,5 @@
 import { createAccountList, identityLabel, node, q, setText, t } from "../shared/ui.mjs";
+import { createQuotaPreview } from "../shared/meters.mjs";
 import { els, state } from "./context.mjs";
 import { createAccountQuotaDetails } from "./details.mjs";
 
@@ -27,26 +28,14 @@ function createCard(id) {
   const switched = node("span");
   meta.append(identity, switched);
   main.append(line, meta);
-  const preview = node("div", "account-quota-preview");
-  const metrics = ["session", "weekly"].map(kind => {
-    const metric = node("div");
-    const label = node("span");
-    const value = node("strong");
-    metric.append(label, value);
-    preview.append(metric);
-    return quota => {
-      setText(label, q.windowTitle(kind, quota));
-      setText(value, q.formatRemainingText(quota));
-      metric.title = q.formatUsedFootnote(quota);
-    };
-  });
+  const preview = createQuotaPreview();
   const actions = node("div", "account-actions");
   const toggle = actionButton("details", "account-expand-cue");
   const primary = actionButton("primary", "account-action primary");
   const more = actionButton("more", "account-action account-more");
   more.setAttribute("popovertarget", "accountMenu");
   actions.append(toggle, more);
-  element.append(main, preview, actions);
+  element.append(main, preview.element, actions);
   let details;
 
   function update(account) {
@@ -65,8 +54,7 @@ function createCard(id) {
       : account.onlineQuotaStatus?.error ? quota ? t("更新失败 · 显示缓存") : t("更新失败")
         : q.quotaFreshnessLabel(quota, { compact: true, inline: true }));
     switched.title = account.reauthReason || q.quotaFailureDetail(account.onlineQuotaStatus) || q.quotaFreshnessLabel(quota);
-    metrics[0](quota?.session);
-    metrics[1](quota?.weekly);
+    preview.update(quota);
     setText(toggle, expanded ? t("收起") : t("详情"));
     toggle.setAttribute("aria-label", t("{0}：{1}详情", account.displayName, expanded ? t("收起") : t("查看")));
     toggle.setAttribute("aria-expanded", String(expanded));
@@ -74,7 +62,7 @@ function createCard(id) {
     else toggle.removeAttribute("aria-controls");
     if (account.needsReauth || !account.isActive) {
       if (!primary.hasAttribute("aria-busy")) setText(primary, account.needsReauth ? t("重新登录") : t("切换"));
-      if (!primary.parentNode) actions.insertBefore(primary, more);
+      if (!primary.parentNode) actions.prepend(primary);
     } else primary.remove();
     setText(more, t("更多"));
     more.setAttribute("aria-label", t("{0}：更多操作", account.displayName));

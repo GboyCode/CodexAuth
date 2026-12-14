@@ -1,12 +1,42 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128" fill="white">
-  <title>Coding Auth</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>CapySwitch</title>
   <defs>
-    <linearGradient id="graphite" x1="0" y1="0" x2="0.85" y2="1">
-      <stop stop-color="#383840"/>
-      <stop offset="1" stop-color="#0e0e15"/>
+    <linearGradient id="darkBg" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0%" stop-color="#222226"/>
+      <stop offset="52%" stop-color="#111114"/>
+      <stop offset="100%" stop-color="#070709"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx="0.32" cy="0.18" r="0.68">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="42%" stop-color="#ffffff" stop-opacity="0.07"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.02"/>
+    </linearGradient>
+    <linearGradient id="capyFill" gradientUnits="userSpaceOnUse" x1="190" y1="190" x2="780" y2="820">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.075"/>
+      <stop offset="55%" stop-color="#ffffff" stop-opacity="0.025"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="capyGrad" gradientUnits="userSpaceOnUse" x1="165" y1="175" x2="855" y2="845">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="36%" stop-color="#e8e8ec"/>
+      <stop offset="72%" stop-color="#a8a8ae"/>
+      <stop offset="100%" stop-color="#6a6a70"/>
     </linearGradient>
   </defs>
-  <rect x="1" y="1" width="126" height="126" rx="24" fill="url(#graphite)"/>
-  <path fill-rule="evenodd" d="M104.0238 36.3741 A47 47 0 1 0 104.0238 91.6259 L91.8885 82.8091 A32 32 0 1 1 91.8885 45.1909 Z"/>
-  <path d="M60 64.66 A10 10 0 1 1 70 64.66 L74.8 80.7 Q75.2 82 73.8 82 H56.2 Q54.8 82 55.2 80.7 Z"/>
+  <rect x="8" y="8" width="1008" height="1008" rx="224" fill="url(#darkBg)"/>
+  <rect x="8" y="8" width="1008" height="1008" rx="224" fill="url(#topGlow)"/>
+  <rect x="14" y="14" width="996" height="996" rx="218" fill="none" stroke="url(#rim)" stroke-width="11"/>
+  <g transform="translate(58 22) scale(0.94)" fill="none" stroke="url(#capyGrad)" stroke-linecap="round" stroke-linejoin="round">
+    <path fill="url(#capyFill)" stroke-width="40" d="M134 616C170 574 198 524 222 468L254 392C206 368 178 332 188 290C198 250 240 238 282 260C298 268 314 280 326 290C348 272 372 258 394 249C388 212 404 176 442 174C476 172 498 198 506 234C590 217 704 214 778 252C834 280 870 334 880 402C890 474 868 532 812 568C774 592 730 616 700 648C666 686 676 740 668 776C662 804 640 822 602 836C438 896 226 854 124 740C86 698 94 656 134 616Z"/>
+    <path stroke-width="20" opacity="0.88" d="M232 308Q256 306 270 328"/>
+    <path stroke-width="30" d="M442 354C468 320 508 312 540 334"/>
+    <path stroke-width="30" d="M646 534C706 568 770 573 822 544"/>
+    <path stroke-width="23" d="M772 426C786 448 788 472 780 496"/>
+    <ellipse cx="696" cy="364" rx="16.5" ry="23" transform="rotate(-26 696 364)" fill="url(#capyGrad)" stroke="none"/>
+    <ellipse cx="788" cy="350" rx="13.5" ry="21" transform="rotate(-12 788 350)" fill="url(#capyGrad)" stroke="none"/>
+  </g>
 </svg>

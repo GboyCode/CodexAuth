@@ -28,20 +28,23 @@ function validateIco(filename) {
       assert.ok(Math.max(...channels) - Math.min(...channels) <= 12,
         `${path.basename(filename)} ${size}px: colored pixels in monochrome icon`);
     }
-    // Check the open C and the keyhole separately. Only the C is symmetric.
-    const white = (x, y) => dib[40 + ((size - 1 - y) * size + x) * 4 + 1] > 150;
-    const sample = (x, y) => white(Math.floor(size * x), Math.floor(size * y));
-    assert.deepEqual([.20, .35, .51, .69, .80].map(x => sample(x, .44)),
-      [true, false, true, false, false], `${size}px: lost C or keyhole head`);
-    assert.ok(sample(.51, .59) && !sample(.51, .7), `${size}px: lost keyhole stem or gap`);
-    let asymmetric = 0;
-    for (let y = 0; y < size / 2; y++) {
-      for (let x = 0; x < size; x++) {
-        if (Math.hypot(x + .5 - size * 66 / 128, y + .5 - size / 2) < size * .2) continue;
-        if (white(x, y) !== white(x, size - 1 - y)) asymmetric++;
+    // Check the obsidian background, dark interior and silver-white line-art strokes.
+    const sample = (x, y) => dib[40 + ((size - 1 - Math.floor(size * y)) * size + Math.floor(size * x)) * 4 + 1];
+    const peak = (x0, y0, x1, y1) => {
+      let max = 0;
+      for (let y = Math.floor(size * y0); y <= Math.min(size - 1, Math.floor(size * y1)); y++) {
+        for (let x = Math.floor(size * x0); x <= Math.min(size - 1, Math.floor(size * x1)); x++) {
+          max = Math.max(max, dib[40 + ((size - 1 - y) * size + x) * 4 + 1]);
+        }
       }
-    }
-    assert.ok(asymmetric <= size * size * 0.004, `${size}px: tilted C`);
+      return max;
+    };
+    assert.ok(sample(.14, .22) < 70 && sample(.46, .56) < 70, `${size}px: missing dark obsidian background`);
+    const strokeFloor = size < 32 ? 100 : 150;
+    assert.ok(peak(.50, .18, .72, .27) > strokeFloor && peak(.34, .80, .54, .88) > strokeFloor,
+      `${size}px: missing silver gradient capybara outline`);
+    assert.ok(peak(.43, .29, .58, .38) > strokeFloor && peak(.64, .50, .84, .59) > strokeFloor,
+      `${size}px: lost eye or smile stroke`);
   }
   assert.deepEqual(dimensions.sort((left, right) => left - right), [16, 24, 32, 48, 64, 128, 256]);
 }
@@ -57,5 +60,5 @@ function validateAssets(directory) {
 module.exports = { validateIco, validateAssets };
 if (require.main === module) {
   validateAssets(path.resolve(__dirname, "../src/ui/assets"));
-  console.log("Icon assets passed: 1024px PNG, all 7 ICO sizes, monochrome palette, complete frames and level C and keyhole silhouette.");
+  console.log("Icon assets passed: 1024px PNG, all 7 ICO sizes, monochrome palette, complete frames and capybara profile.");
 }

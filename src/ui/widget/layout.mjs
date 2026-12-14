@@ -1,13 +1,11 @@
 import { api } from "../shared/ui.mjs";
-import { els, isMacPanel } from "./context.mjs";
+import { els, isMacPanel, widgetState } from "./context.mjs";
 
 let accountListOverflowFrame = null;
 function updateAccountListOverflow() {
   accountListOverflowFrame = null;
-  els.accountList.classList.toggle(
-    "scrollable",
-    els.accountList.scrollHeight > els.accountList.clientHeight + 1
-  );
+  const list = widgetState.gravity ? els.gravityList : els.accountList;
+  list.classList.toggle("scrollable", list.scrollHeight > list.clientHeight + 1);
   fitMacPanelToContent();
 }
 

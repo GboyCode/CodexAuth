@@ -1,14 +1,17 @@
 //! Windows Antigravity manager:
 //! - Orca-inspired shared login switching (`agy acp --login` paste-code, Windows Credential Manager
 //!   `gemini:antigravity` swap, DPAPI vault, and silent `agy usage` quota reading).
+//!
 //! Legacy profiles are read only to exclude their windows from main-app restarts.
 pub mod auth_flow;
 pub mod cli;
 pub mod cred;
 pub mod vault;
-#[cfg(feature = "workspace-only")]
-mod workspace;
-use crate::{auth::text, engine::Core, store, Result};
+use crate::{
+    auth::text,
+    engine::{answer, Answer, Core},
+    store, Result,
+};
 pub use auth_flow::{AuthFlow, GravityEvent};
 use cogravity_core as co;
 use serde::Deserialize;
@@ -116,10 +119,10 @@ impl Core {
         account_id: Option<String>,
         digest: Option<String>,
     ) {
-        if self.gravity_usage_busy || !cli_info.installed || !cli_info.supports_usage {
+        if self.gravity_usage_jobs > 0 || !cli_info.installed || !cli_info.supports_usage {
             return;
         }
-        self.gravity_usage_busy = true;
+        self.gravity_usage_jobs += 1;
         let tx = self.tx.clone();
         thread::spawn(move || {
             let result = cli::fetch_usage(&cli_info);
@@ -133,16 +136,38 @@ impl Core {
         });
     }
 
+    pub fn gravity_usage_async(&mut self, reply: Option<Answer>) {
+        if let Err(e) = self.gravity_root().and_then(|_| self.gravity_home()) {
+            answer(reply, Err(e));
+            return;
+        }
+        let cli_info = self.ensure_cli(false);
+        if !cli_info.installed {
+            answer(
+                reply,
+                Err("尚未安装官方 Antigravity CLI (agy)，请先安装。".into()),
+            );
+            return;
+        }
+        if !cli_info.supports_usage {
+            answer(
+                reply,
+                Err("当前 Antigravity CLI 版本过旧，请更新到 1.1.11 及以上。".into()),
+            );
+            return;
+        }
+        self.gravity_usage_jobs += 1;
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let result = cli::fetch_usage(&cli_info);
+            let _ = tx.send(crate::engine::Event::Gravity(Box::new(
+                GravityEvent::ManualUsageCompleted { result, reply },
+            )));
+        });
+    }
+
     pub fn gravity_menu(&self) -> Result<V> {
         let root = self.gravity_root()?;
-        if cfg!(feature = "workspace-only") {
-            return Ok(if Self::resolve_gravity_exe().is_some() {
-                json!([{"kind":"open", "id":"primary", "isActive":false,
-                    "name":self.tr("共享工作区", "Shared workspace")}])
-            } else {
-                json!([])
-            });
-        }
         let home = self.gravity_home()?;
         let mut items = Vec::new();
 
@@ -198,25 +223,9 @@ impl Core {
         if let Some(ref current) = current_cred {
             if let Some(idx) = vault::find_matching(&vault, current) {
                 let id = vault.accounts[idx].id.clone();
-                active_account_id = Some(id.clone());
-                if vault.accounts[idx].digest != current.digest {
-                    if let Ok(cipher) = crate::crypto::Vault::open(false) {
-                        if let Ok(enc) = cipher.protect(&current.contents) {
-                            vault.accounts[idx].credentials_enc = enc;
-                            vault.accounts[idx].digest = current.digest.clone();
-                            vault.accounts[idx].updated_at = crate::auth::ms();
-                            if let Some(email) = current.best_email() {
-                                vault.accounts[idx].email = Some(email.to_owned());
-                            }
-                            if let Some(sub) = current.subject() {
-                                vault.accounts[idx].subject = Some(sub.to_owned());
-                            }
-                            if let Some(tier) = &current.tier {
-                                vault.accounts[idx].tier = Some(tier.clone());
-                            }
-                            vault_dirty = true;
-                        }
-                    }
+                active_account_id = Some(id);
+                if vault::sync_credential(&mut vault.accounts[idx], current) {
+                    vault_dirty = true;
                 }
             }
         }
@@ -274,7 +283,7 @@ impl Core {
             "activeAccountId": active_account_id,
             "selectedAccountId": vault.selected_account_id,
             "login": self.gravity_flow.view(),
-            "usageBusy": self.gravity_usage_busy,
+            "usageBusy": self.gravity_usage_jobs > 0,
         }))
     }
 
@@ -390,19 +399,15 @@ impl Core {
                 let target_digest = target_cred.digest.clone();
 
                 let prev_raw = cred::read_native_raw(&home)?.map(|(raw, _)| raw);
-                if let Some(ref raw) = prev_raw {
-                    if let Ok(prev_cred) = cred::parse_native_credential(raw) {
-                        if let Some(prev_idx) = vault::find_matching(&vault, &prev_cred) {
-                            if vault.accounts[prev_idx].digest != prev_cred.digest {
-                                if let Ok(cipher) = crate::crypto::Vault::open(false) {
-                                    if let Ok(enc) = cipher.protect(&prev_cred.contents) {
-                                        vault.accounts[prev_idx].credentials_enc = enc;
-                                        vault.accounts[prev_idx].digest = prev_cred.digest;
-                                        vault.accounts[prev_idx].updated_at = crate::auth::ms();
-                                    }
-                                }
-                            }
-                        }
+                let prev_cred = prev_raw
+                    .as_deref()
+                    .and_then(|raw| cred::parse_native_credential(raw).ok());
+                if let Some(ref prev) = prev_cred {
+                    if let Some(prev_idx) = vault::find_matching(&vault, prev) {
+                        vault::sync_credential(&mut vault.accounts[prev_idx], prev);
+                    } else {
+                        // Preserve an unsaved live Antigravity login in the vault before overwriting it.
+                        let _ = vault::upsert_account(&mut vault, prev, None, None, None, false);
                     }
                 }
 
@@ -414,10 +419,31 @@ impl Core {
                     }
                 }
 
+                // Re-read after stopping desktop so a same-account token refresh during shutdown
+                // is preserved instead of causing a spurious conflict, while external account
+                // changes still abort safely.
+                let live_raw = cred::read_native_raw(&home)?.map(|(raw, _)| raw);
+                let expected_raw = if live_raw.as_deref() == prev_raw.as_deref() {
+                    prev_raw
+                } else {
+                    let live_cred = live_raw
+                        .as_deref()
+                        .and_then(|raw| cred::parse_native_credential(raw).ok());
+                    match (&prev_cred, &live_cred) {
+                        (Some(before), Some(after)) if cred::same_account(before, after) => {
+                            if let Some(prev_idx) = vault::find_matching(&vault, after) {
+                                vault::sync_credential(&mut vault.accounts[prev_idx], after);
+                            }
+                            live_raw
+                        }
+                        _ => return Err(cred::CREDENTIAL_CONFLICT.into()),
+                    }
+                };
+
                 cred::compare_and_write_native(
                     &home,
                     &target_cred.contents,
-                    prev_raw.as_deref().map(String::as_str),
+                    expected_raw.as_deref().map(String::as_str),
                 )?;
 
                 vault.selected_account_id = Some(id.to_owned());
@@ -452,25 +478,6 @@ impl Core {
                 self.emit_gravity_changed();
                 self.build_gravity_auth_state(false)
             }
-            "gravity:auth-usage" => {
-                let cli_info = self.ensure_cli(false);
-                if !cli_info.installed {
-                    return Err("尚未安装官方 Antigravity CLI (agy)，请先安装。".into());
-                }
-                if !cli_info.supports_usage {
-                    return Err("当前 Antigravity CLI 版本过旧，请更新到 1.1.11 及以上。".into());
-                }
-                let usage = cli::fetch_usage(&cli_info)?;
-                let mut vault = vault::load(&root)?;
-                if let Ok(Some(current)) = cred::read_native_credential(&home) {
-                    if let Some(idx) = vault::find_matching(&vault, &current) {
-                        vault.accounts[idx].usage = Some(usage.clone());
-                        vault::save(&root, &vault)?;
-                    }
-                }
-                self.emit_gravity_changed();
-                Ok(json!({"usage": usage}))
-            }
             "gravity:restart" => {
                 let exe = Self::resolve_gravity_exe().ok_or("未找到 Antigravity 桌面版。")?;
                 let spaces = load(&root)?;
@@ -490,58 +497,63 @@ impl Core {
                     self.emit_gravity_changed();
                 }
             }
-            GravityEvent::LoginCompleted { flow_id, result } => match result {
-                Ok(done) => {
-                    let email = done.credential.best_email().map(str::to_owned);
-                    let label = self.gravity_flow.label.clone();
-                    let target_id = self.gravity_flow.target_id.clone();
-                    if let Ok(root) = self.gravity_root() {
-                        if let Ok(mut vault) = vault::load(&root) {
-                            match vault::upsert_account(
-                                &mut vault,
-                                &done.credential,
-                                label.as_deref(),
-                                target_id.as_deref(),
-                                done.usage,
-                                !done.restored_previous,
-                            ) {
-                                Ok(_) => {
-                                    if let Err(e) = vault::save(&root, &vault) {
+            GravityEvent::LoginCompleted { flow_id, result } => {
+                if self.gravity_flow.flow_id != flow_id || !self.gravity_flow.busy() {
+                    return;
+                }
+                match result {
+                    Ok(done) => {
+                        let email = done.credential.best_email().map(str::to_owned);
+                        let label = self.gravity_flow.label.clone();
+                        let target_id = self.gravity_flow.target_id.clone();
+                        if let Ok(root) = self.gravity_root() {
+                            if let Ok(mut vault) = vault::load(&root) {
+                                match vault::upsert_account(
+                                    &mut vault,
+                                    &done.credential,
+                                    label.as_deref(),
+                                    target_id.as_deref(),
+                                    done.usage,
+                                    !done.restored_previous,
+                                ) {
+                                    Ok(_) => {
+                                        if let Err(e) = vault::save(&root, &vault) {
+                                            self.gravity_flow.fail(flow_id, e.message);
+                                        } else {
+                                            self.gravity_flow.finish(
+                                                flow_id,
+                                                email,
+                                                done.restored_previous,
+                                            );
+                                        }
+                                    }
+                                    Err(e) => {
                                         self.gravity_flow.fail(flow_id, e.message);
-                                    } else {
-                                        self.gravity_flow.finish(
-                                            flow_id,
-                                            email,
-                                            done.restored_previous,
-                                        );
                                     }
                                 }
-                                Err(e) => {
-                                    self.gravity_flow.fail(flow_id, e.message);
-                                }
+                            } else {
+                                self.gravity_flow
+                                    .fail(flow_id, "无法读取 Antigravity 账号库。".to_owned());
                             }
                         } else {
                             self.gravity_flow
-                                .fail(flow_id, "无法读取 Antigravity 账号库。".to_owned());
+                                .fail(flow_id, "找不到本地应用目录。".to_owned());
                         }
-                    } else {
-                        self.gravity_flow
-                            .fail(flow_id, "找不到本地应用目录。".to_owned());
-                    }
-                    self.emit_gravity_changed();
-                }
-                Err(msg) => {
-                    if self.gravity_flow.fail(flow_id, msg) {
                         self.emit_gravity_changed();
                     }
+                    Err(msg) => {
+                        if self.gravity_flow.fail(flow_id, msg) {
+                            self.emit_gravity_changed();
+                        }
+                    }
                 }
-            },
+            }
             GravityEvent::UsageUpdated {
                 account_id,
                 digest,
                 usage,
             } => {
-                self.gravity_usage_busy = false;
+                self.gravity_usage_jobs = self.gravity_usage_jobs.saturating_sub(1);
                 if let Some(usage) = usage {
                     if let Ok(root) = self.gravity_root() {
                         if let Ok(mut vault) = vault::load(&root) {
@@ -561,6 +573,29 @@ impl Core {
                     }
                 }
                 self.emit_gravity_changed();
+            }
+            GravityEvent::ManualUsageCompleted { result, reply } => {
+                self.gravity_usage_jobs = self.gravity_usage_jobs.saturating_sub(1);
+                match result {
+                    Ok(usage) => {
+                        if let (Ok(root), Ok(home)) = (self.gravity_root(), self.gravity_home()) {
+                            if let (Ok(mut vault), Ok(Some(current))) =
+                                (vault::load(&root), cred::read_native_credential(&home))
+                            {
+                                if let Some(idx) = vault::find_matching(&vault, &current) {
+                                    vault.accounts[idx].usage = Some(usage.clone());
+                                    let _ = vault::save(&root, &vault);
+                                }
+                            }
+                        }
+                        self.emit_gravity_changed();
+                        answer(reply, Ok(json!({"usage": usage})));
+                    }
+                    Err(e) => {
+                        self.emit_gravity_changed();
+                        answer(reply, Err(e));
+                    }
+                }
             }
         }
     }

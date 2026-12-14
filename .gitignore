@@ -17,9 +17,11 @@ auth.json
 *.dpapi
 *.keychain
 *.codexauth
+*.codingauth
 accounts.json
 auth.json.*
 config.toml.codexauth-backup-*
+config.toml.coding-auth-backup-*
 *.sqlite
 *.sqlite-*
 src-tauri/target/
