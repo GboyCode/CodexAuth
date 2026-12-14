@@ -3,7 +3,10 @@
 use super::vault::{UsageBucket, UsageSnapshot, VaultAccount};
 use crate::auth::ms;
 use serde_json::Value as V;
-use std::time::Instant;
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 
 const MAX_DISMISSED: usize = 100;
 const BASE_INTERVAL_MS: i64 = 1_800_000; // 30 min
@@ -29,6 +32,13 @@ const NORMAL_DEBOUNCE_MS: i64 = 10_000;
 const FAILURE_BACKOFF_BASE_MS: i64 = 120_000; // 2m -> 4m -> 8m -> 16m -> 30m cap
 const FAILURE_BACKOFF_MAX_MS: i64 = 1_800_000;
 const MAX_FAIL_STREAK: u32 = 5;
+const BACKUP_INTERVAL_MS: i64 = 3_600_000; // 1h
+const BACKUP_JITTER_MS: i64 = 3_600_000; // +0..1h => 1..2h staggered
+const BACKUP_INITIAL_DELAY_MS: i64 = 180_000; // 3 min
+const BACKUP_INITIAL_JITTER_MS: i64 = 60_000;
+const BACKUP_SPACING_MS: i64 = 300_000; // >= 5 min between different backups
+const BACKUP_FAILURE_RETRY_MS: i64 = 3_600_000; // 1h retry on backup failure
+pub const BACKUP_SCAN_INTERVAL_MS: i64 = 30_000;
 
 pub struct GravityWarning {
     pub source_id: String,
@@ -50,6 +60,9 @@ pub struct GravityAuto {
     pub watch_root_started: bool,
     pub watch_conv_started: bool,
     pub next_watch_probe: i64,
+    pub probes_cleaned: bool,
+    pub backup_due: HashMap<String, i64>,
+    pub next_backup_scan: i64,
     pub cached_usage: Option<UsageSnapshot>,
     pub dismissed: Vec<String>,
     pub warning: Option<GravityWarning>,
@@ -69,6 +82,9 @@ impl GravityAuto {
             watch_root_started: false,
             watch_conv_started: false,
             next_watch_probe: 0,
+            probes_cleaned: false,
+            backup_due: HashMap::new(),
+            next_backup_scan: t + BACKUP_SCAN_INTERVAL_MS,
             cached_usage: None,
             dismissed: Vec::new(),
             warning: None,
@@ -135,6 +151,93 @@ impl GravityAuto {
             .min(FAILURE_BACKOFF_MAX_MS);
         self.backoff_until = now_ms.saturating_add(delay);
         self.clear_activity();
+    }
+
+    /// Schedules the next background quota check for a non-active saved account
+    /// (1-2h staggered with >= 5m spacing between accounts, or 30-90s after a
+    /// pending reset timestamp if sooner).
+    pub fn schedule_backup(
+        &mut self,
+        account: &VaultAccount,
+        now_ms: i64,
+        initial: bool,
+        jitter_fn: impl Fn(i64) -> i64,
+    ) {
+        let mut next = now_ms + BACKUP_INTERVAL_MS + jitter_fn(BACKUP_JITTER_MS);
+        let stale = account
+            .usage
+            .as_ref()
+            .is_none_or(|u| now_ms.saturating_sub(u.checked_at) >= BACKUP_INTERVAL_MS);
+        if initial && stale {
+            next = now_ms + BACKUP_INITIAL_DELAY_MS + jitter_fn(BACKUP_INITIAL_JITTER_MS);
+        }
+        if let Some(ref snapshot) = account.usage {
+            let (session, weekly) = gemini_buckets(snapshot);
+            for bucket in [session, weekly].into_iter().flatten() {
+                if let Some(reset_at) = bucket.resets_at {
+                    if reset_at > now_ms && bucket.used_percent > 0.0 {
+                        next = next.min(
+                            reset_at + RESET_RECHECK_BASE_MS + jitter_fn(RESET_RECHECK_JITTER_MS),
+                        );
+                    }
+                }
+            }
+        }
+        let mut existing: Vec<i64> = self
+            .backup_due
+            .iter()
+            .filter(|(k, _)| k.as_str() != account.id.as_str())
+            .map(|(_, &due)| due)
+            .collect();
+        existing.sort_unstable();
+        for at in existing {
+            if (at - next).abs() < BACKUP_SPACING_MS {
+                next = at + BACKUP_SPACING_MS + jitter_fn(5_000);
+            }
+        }
+        self.backup_due.insert(account.id.clone(), next);
+    }
+
+    pub fn defer_backup_failure(&mut self, account_id: &str, now_ms: i64) {
+        self.backup_due
+            .insert(account_id.to_owned(), now_ms + BACKUP_FAILURE_RETRY_MS);
+    }
+
+    /// Reconciles `backup_due` against the current vault and returns the next non-active
+    /// account ID that is due for a staggered background refresh, if any.
+    pub fn next_due_backup(
+        &mut self,
+        accounts: &[VaultAccount],
+        active_id: Option<&str>,
+        now_ms: i64,
+        jitter_fn: impl Fn(i64) -> i64,
+    ) -> Option<String> {
+        let valid: HashSet<&str> = accounts
+            .iter()
+            .map(|a| a.id.as_str())
+            .filter(|id| Some(*id) != active_id)
+            .collect();
+        self.backup_due.retain(|id, _| valid.contains(id.as_str()));
+        for account in accounts {
+            if Some(account.id.as_str()) == active_id {
+                continue;
+            }
+            if !self.backup_due.contains_key(&account.id) {
+                self.schedule_backup(account, now_ms, true, &jitter_fn);
+            }
+        }
+        accounts
+            .iter()
+            .filter(|a| Some(a.id.as_str()) != active_id)
+            .filter_map(|a| {
+                self.backup_due
+                    .get(&a.id)
+                    .copied()
+                    .filter(|&due| due <= now_ms)
+                    .map(|due| (due, a.id.clone()))
+            })
+            .min_by_key(|(due, _)| *due)
+            .map(|(_, id)| id)
     }
 
     pub fn dismiss(&mut self, key: String) {
@@ -725,5 +828,50 @@ mod tests {
         auto.record_success(t0 + 4_100_000);
         assert_eq!(auto.fail_streak, 0);
         assert_eq!(auto.backoff_until, 0);
+    }
+
+    #[test]
+    fn backup_schedule_staggers_accounts_and_rechecks_on_reset() {
+        let mut auto = GravityAuto::new();
+        let now = 100_000_000;
+        let active = account("active", None);
+        let stale_backup = account("b1", None);
+        let reset_backup = account(
+            "b2",
+            Some(UsageSnapshot {
+                checked_at: now - 60_000,
+                buckets: vec![bucket("gemini-5h", "5h", 0.0, Some(now + 600_000))],
+                summary: None,
+            }),
+        );
+        let list = [active, stale_backup, reset_backup];
+
+        // First scan schedules both backups (skipping active) with >= 5m spacing.
+        assert_eq!(
+            auto.next_due_backup(&list, Some("active"), now, |_| 0),
+            None
+        );
+        assert!(!auto.backup_due.contains_key("active"));
+        let b1_due = auto.backup_due["b1"];
+        let b2_due = auto.backup_due["b2"];
+        assert_eq!(b1_due, now + BACKUP_INITIAL_DELAY_MS);
+        assert_eq!(b2_due, now + 600_000 + RESET_RECHECK_BASE_MS);
+        assert!((b2_due - b1_due).abs() >= BACKUP_SPACING_MS);
+
+        // At b1_due, b1 becomes ready first.
+        assert_eq!(
+            auto.next_due_backup(&list, Some("active"), b1_due, |_| 0)
+                .as_deref(),
+            Some("b1")
+        );
+
+        // Deferring b1 on failure pushes only b1 back 1h without affecting b2.
+        auto.defer_backup_failure("b1", b1_due);
+        assert_eq!(auto.backup_due["b1"], b1_due + BACKUP_FAILURE_RETRY_MS);
+        assert_eq!(
+            auto.next_due_backup(&list, Some("active"), b2_due, |_| 0)
+                .as_deref(),
+            Some("b2")
+        );
     }
 }

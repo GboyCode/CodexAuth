@@ -33,12 +33,22 @@ export function createGravityUsage(refresh) {
   view.allAccountsGrid.setAttribute("aria-labelledby", view.overviewTitle.id);
   view.resetCreditsInfo.remove();
   view.statsRefreshBtn.disabled = true;
-  view.overviewRefreshStatus.hidden = false;
+  view.overviewRefreshBtn.disabled = true;
+  view.overviewRefreshStatus.hidden = true;
   original.after(page);
 
   let snapshot;
   let temporary;
   let refreshing = false;
+  let batchRefreshing = false;
+  const failures = new Map();
+
+  function failureFor(account) {
+    const failed = failures.get(account.id);
+    if (!failed) return null;
+    const checkedAt = Number(account.usage?.checkedAt);
+    return (!Number.isFinite(checkedAt) || checkedAt <= failed.at) ? failed.reason : null;
+  }
 
   function card() {
     const element = node("article", "all-account-card");
@@ -55,7 +65,13 @@ export function createGravityUsage(refresh) {
       setText(name, state.overviewEmailsHidden ? t("账号 {0}", index + 1) : account.displayName || account.email || "Antigravity");
       setText(plan, account.tier || "--");
       plan.title = plan.textContent;
-      setText(note, [account.isActive && t("当前账号"), freshness(account.usage)].filter(Boolean).join(" · "));
+      const failure = failureFor(account);
+      setText(note, [
+        account.isActive && t("当前账号"),
+        failure && t("更新失败"),
+        freshness(account.usage),
+      ].filter(Boolean).join(" · "));
+      note.title = failure ? t(failure) : note.textContent;
       const quota = geminiQuota(account.usage);
       session.update(quota.session);
       weekly.update(quota.weekly);
@@ -71,18 +87,21 @@ export function createGravityUsage(refresh) {
     const active = accounts.find(a => a.isActive);
     if (!current?.signedIn || active || temporary?.subject !== current.subject) temporary = null;
     const usage = active?.usage || temporary?.usage;
-    const canQuery = cli?.installed && cli.supportsUsage && current?.signedIn;
-    view.statsRefreshBtn.disabled = refreshing || !canQuery || usageBusy ||
-      ["starting", "waiting", "verifying"].includes(login?.state);
+    const cliReady = Boolean(cli?.installed && cli.supportsUsage);
+    const canQuery = cliReady && Boolean(current?.signedIn);
+    const busyLogin = ["starting", "waiting", "verifying"].includes(login?.state);
+    view.statsRefreshBtn.disabled = refreshing || batchRefreshing || !canQuery || Boolean(usageBusy) || busyLogin;
     view.statsRefreshBtn.title = t("刷新当前账号额度");
-    view.overviewRefreshBtn.title = t("刷新已保存的额度记录");
+    if (!batchRefreshing) {
+      view.overviewRefreshBtn.disabled = refreshing || !cliReady || accounts.length === 0 || Boolean(usageBusy) || busyLogin;
+      view.overviewRefreshBtn.title = t("刷新全部账号额度");
+    }
     renderQuotaWindows(view, geminiQuota(usage));
     setText(view.planType, active?.tier || current?.tier || "--");
     view.planType.title = view.planType.textContent;
     setText(view.quotaSource, next ? freshness(usage) : t("读取中"));
     setText(view.creditsInfo, !next ? "" : !current?.signedIn ? t("请在账号页登录 Antigravity")
       : !canQuery ? t("请在账号页检查 agy CLI") : "Gemini");
-    setText(view.overviewRefreshStatus, t("其他账号显示上次查询结果"));
     const privacy = state.overviewEmailsHidden ? t("显示邮箱") : t("隐藏邮箱");
     view.overviewPrivacyBtn.title = privacy;
     view.overviewPrivacyBtn.setAttribute("aria-label", privacy);
@@ -93,28 +112,105 @@ export function createGravityUsage(refresh) {
   }
 
   view.overviewPrivacyBtn.onclick = () => { toggleOverviewPrivacy(); paint(snapshot); };
-  view.overviewRefreshBtn.onclick = async () => {
-    let ok = false;
-    await withAction(view.overviewRefreshBtn, t("刷新中"), async () => { ok = Boolean(await refresh()); });
-    flashRefreshState(view.overviewRefreshBtn, ok ? "done" : "error");
-  };
 
-  async function refreshUsage(button) {
-    if (refreshing) return;
+  async function refreshAllAccounts() {
+    if (batchRefreshing || refreshing) return;
+    batchRefreshing = true;
+    failures.clear();
+    flashRefreshState(view.overviewRefreshBtn, null);
+    view.overviewRefreshBtn.disabled = true;
+    view.overviewRefreshBtn.setAttribute("aria-busy", "true");
+    view.overviewRefreshBtn.textContent = t("读取账号…");
+    view.overviewRefreshStatus.hidden = false;
+    view.overviewRefreshStatus.textContent = t("正在读取账号列表…");
+    paint(snapshot);
+    let refreshOutcome = null;
+    try {
+      const latest = await refresh();
+      const list = Array.isArray(latest?.accounts) ? latest.accounts : (snapshot?.accounts || []);
+      const total = list.length;
+      let completed = 0;
+      let refreshed = 0;
+      for (const account of list) {
+        view.overviewRefreshBtn.textContent = t("刷新中 {0}/{1}", completed, total);
+        view.overviewRefreshStatus.textContent = t("正在刷新额度…");
+        try {
+          await api.gravityAuthUsage(account.id);
+          failures.delete(account.id);
+          refreshed++;
+        } catch (error) {
+          failures.set(account.id, {
+            at: Date.now(),
+            reason: (error instanceof Error ? error.message : String(error)) || t("在线查询失败，请稍后重试。"),
+          });
+        }
+        completed++;
+        view.overviewRefreshBtn.textContent = t("刷新中 {0}/{1}", completed, total);
+        await refresh();
+      }
+      view.overviewRefreshStatus.textContent = total
+        ? t("已刷新 {0}/{1} 个账号{2}", refreshed, total, refreshed < total ? t(" · {0} 个失败", total - refreshed) : "")
+        : t("暂无账号");
+      if (total > 0) {
+        refreshOutcome = refreshed === total ? "done" : refreshed > 0 ? "partial" : "error";
+      }
+    } catch (error) {
+      view.overviewRefreshStatus.textContent = (error instanceof Error ? error.message : String(error)) || t("批量刷新失败，请稍后重试。");
+      refreshOutcome = "error";
+    } finally {
+      batchRefreshing = false;
+      view.overviewRefreshBtn.removeAttribute("aria-busy");
+      view.overviewRefreshBtn.textContent = t("刷新");
+      paint(snapshot);
+      if (refreshOutcome) flashRefreshState(view.overviewRefreshBtn, refreshOutcome);
+    }
+  }
+  view.overviewRefreshBtn.onclick = () => refreshAllAccounts();
+
+  async function refreshAccountUsage(account, button) {
+    if (refreshing || batchRefreshing) return;
     refreshing = true;
+    paint(snapshot);
+    const targetId = account?.id || null;
     const subject = snapshot?.current?.subject;
     let ok = false;
     await withAction(button, t("刷新中"), async () => {
-      const result = await api.gravityAuthUsage();
-      if (subject && !snapshot?.activeAccountId) temporary = { subject, usage: result.usage };
-      ok = Boolean(await refresh());
-      if (ok) showToast(t("Antigravity 额度已刷新"));
+      try {
+        const result = targetId ? await api.gravityAuthUsage(targetId) : await api.gravityAuthUsage();
+        if (targetId) failures.delete(targetId);
+        else if (subject && !snapshot?.activeAccountId) temporary = { subject, usage: result.usage };
+        ok = Boolean(await refresh());
+        if (ok) {
+          const label = account?.displayName || account?.email;
+          showToast(targetId && !account?.isActive && label
+            ? t("已刷新 {0} 额度", label)
+            : t("Antigravity 额度已刷新"));
+        }
+      } catch (error) {
+        if (targetId) {
+          failures.set(targetId, {
+            at: Date.now(),
+            reason: (error instanceof Error ? error.message : String(error)) || t("在线查询失败，请稍后重试。"),
+          });
+        }
+        throw error;
+      }
     });
     refreshing = false;
     paint(snapshot);
     if (button === view.statsRefreshBtn) flashRefreshState(button, ok ? "done" : "error");
   }
+
+  async function refreshUsage(button) {
+    return refreshAccountUsage(null, button);
+  }
   view.statsRefreshBtn.onclick = () => refreshUsage(view.statsRefreshBtn);
   paint(null);
-  return { paint, refreshUsage, repaint: () => paint(snapshot) };
+  return {
+    paint,
+    refreshUsage,
+    refreshAccountUsage,
+    isBusy: () => refreshing || batchRefreshing,
+    repaint: () => paint(snapshot),
+  };
 }

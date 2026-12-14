@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as V;
 use std::{
     collections::HashMap,
-    env,
+    env, fs,
     io::Read,
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
@@ -35,6 +35,7 @@ use winreg::{
     enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE},
     RegKey,
 };
+use zeroize::Zeroizing;
 
 pub const INSTALL_DOCS_URL: &str = "https://antigravity.google/docs/getting-started?tab=cli";
 const OAUTH_CALLBACK_URL: &str = "https://antigravity.google/oauth-callback";
@@ -43,6 +44,55 @@ const MAX_USAGE_BYTES: usize = 512 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const MIN_USAGE_VERSION: (u64, u64, u64) = (1, 1, 11);
 const MIN_SILENT_USAGE_VERSION: (u64, u64, u64) = (1, 5, 22);
+const PROBE_DIR_PREFIX: &str = "usage-probe-";
+const MAX_TOKEN_FILE_BYTES: usize = 64 * 1024;
+
+pub struct IsolatedUsageResult {
+    pub usage: UsageSnapshot,
+    pub updated_raw: Option<Zeroizing<String>>,
+}
+
+struct TokenFileGuard {
+    path: PathBuf,
+}
+
+impl Drop for TokenFileGuard {
+    fn drop(&mut self) {
+        if let Ok(meta) = fs::symlink_metadata(&self.path) {
+            if meta.is_file() {
+                let len = (meta.len() as usize).min(MAX_TOKEN_FILE_BYTES);
+                if len > 0 {
+                    let _ = fs::write(&self.path, vec![0u8; len]);
+                }
+                let _ = fs::remove_file(&self.path);
+            }
+        }
+    }
+}
+
+/// Removes any leftover isolated usage probe directories from an interrupted prior run.
+pub fn cleanup_stale_probes(sandbox_parent: &Path) {
+    let Ok(entries) = fs::read_dir(sandbox_parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .is_some_and(|s| s.starts_with(PROBE_DIR_PREFIX))
+        {
+            let path = entry.path();
+            if path.is_dir() {
+                let token_path = path
+                    .join(".gemini")
+                    .join("antigravity-cli")
+                    .join("antigravity-oauth-token");
+                drop(TokenFileGuard { path: token_path });
+                let _ = fs::remove_dir_all(&path);
+            }
+        }
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -246,6 +296,17 @@ fn run_capture(
     timeout: Duration,
     max_bytes: usize,
 ) -> Result<(i32, String, String)> {
+    run_capture_with_env(exe, args, timeout, max_bytes, &[], None)
+}
+
+fn run_capture_with_env(
+    exe: &Path,
+    args: &[&str],
+    timeout: Duration,
+    max_bytes: usize,
+    extra_env: &[(&str, String)],
+    cwd: Option<&Path>,
+) -> Result<(i32, String, String)> {
     let mut cmd = Command::new(exe);
     cmd.args(args)
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
@@ -254,6 +315,12 @@ fn run_capture(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
 
     let mut child = cmd
         .spawn()
@@ -489,6 +556,41 @@ pub fn parse_usage_json(stdout: &str, checked_at: i64) -> Option<UsageSnapshot> 
     })
 }
 
+fn usage_cli_args(cli: &CliInfo) -> &'static [&'static str] {
+    if cli.supports_silent_usage {
+        &["usage", "--output-format", "json"]
+    } else {
+        &[
+            "-p",
+            "/usage",
+            "--output-format",
+            "json",
+            "--print-timeout",
+            "20s",
+        ]
+    }
+}
+
+fn classify_usage_error(code: i32, out: &str, err: &str, isolated: bool) -> crate::Fail {
+    let combined = format!("{out}\n{err}").to_ascii_lowercase();
+    if combined.contains("not signed in")
+        || combined.contains("sign in")
+        || combined.contains("oauth")
+        || combined.contains("unauthenticated")
+        || combined.contains("invalid_grant")
+    {
+        return if isolated {
+            "该账号登录凭证已失效，请重新登录。".into()
+        } else {
+            "当前 Antigravity 尚未登录或凭证已失效，请重新登录。".into()
+        };
+    }
+    if code != 0 {
+        return "暂时无法读取 Antigravity 额度，请稍后重试。".into();
+    }
+    "未返回可用的 Antigravity 额度数据。".into()
+}
+
 pub fn fetch_usage(cli: &CliInfo) -> Result<UsageSnapshot> {
     if !cli.installed {
         return Err("尚未安装官方 Antigravity CLI (agy)。".into());
@@ -501,34 +603,89 @@ pub fn fetch_usage(cli: &CliInfo) -> Result<UsageSnapshot> {
         .as_deref()
         .map(PathBuf::from)
         .ok_or("未找到 Antigravity CLI 路径。")?;
-    let args: &[&str] = if cli.supports_silent_usage {
-        &["usage", "--output-format", "json"]
-    } else {
-        &[
-            "-p",
-            "/usage",
-            "--output-format",
-            "json",
-            "--print-timeout",
-            "20s",
-        ]
-    };
-    let (code, out, err) = run_capture(&path, args, Duration::from_secs(25), MAX_USAGE_BYTES)?;
+    let (code, out, err) = run_capture(
+        &path,
+        usage_cli_args(cli),
+        Duration::from_secs(25),
+        MAX_USAGE_BYTES,
+    )?;
     if let Some(snapshot) = parse_usage_json(&out, ms()) {
         return Ok(snapshot);
     }
-    let combined = format!("{out}\n{err}").to_ascii_lowercase();
-    if combined.contains("not signed in")
-        || combined.contains("sign in")
-        || combined.contains("oauth")
-        || combined.contains("unauthenticated")
-    {
-        return Err("当前 Antigravity 尚未登录或凭证已失效，请重新登录。".into());
+    Err(classify_usage_error(code, &out, &err, false))
+}
+
+fn isolated_home_env(sandbox: &Path) -> Vec<(&'static str, String)> {
+    let home_str = sandbox.to_string_lossy().into_owned();
+    let mut vars = vec![
+        ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1".to_owned()),
+        ("USERPROFILE", home_str.clone()),
+        ("HOME", home_str.clone()),
+    ];
+    let bytes = home_str.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\' {
+        vars.push(("HOMEDRIVE", home_str[..2].to_owned()));
+        vars.push(("HOMEPATH", home_str[2..].to_owned()));
     }
-    if code != 0 {
-        return Err("暂时无法读取 Antigravity 额度，请稍后重试。".into());
+    vars
+}
+
+/// Queries live quota for a saved non-active Antigravity account by running official `agy usage`
+/// inside an isolated temporary HOME with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, never touching
+/// Windows Credential Manager or the active desktop session.
+pub fn fetch_usage_for_credential(
+    cli: &CliInfo,
+    sandbox_parent: &Path,
+    raw_credential: &str,
+) -> Result<IsolatedUsageResult> {
+    if !cli.installed {
+        return Err("尚未安装官方 Antigravity CLI (agy)。".into());
     }
-    Err("未返回可用的 Antigravity 额度数据。".into())
+    if !cli.supports_usage {
+        return Err("当前 Antigravity CLI 版本过旧，请更新到 1.1.11 及以上。".into());
+    }
+    let path = cli
+        .path
+        .as_deref()
+        .map(PathBuf::from)
+        .ok_or("未找到 Antigravity CLI 路径。")?;
+
+    fs::create_dir_all(sandbox_parent)?;
+    let sandbox = tempfile::Builder::new()
+        .prefix(PROBE_DIR_PREFIX)
+        .tempdir_in(sandbox_parent)?;
+    let cli_dir = sandbox.path().join(".gemini").join("antigravity-cli");
+    fs::create_dir_all(&cli_dir)?;
+    let token_path = cli_dir.join("antigravity-oauth-token");
+    let _guard = TokenFileGuard {
+        path: token_path.clone(),
+    };
+    fs::write(&token_path, raw_credential)?;
+
+    let extra_env = isolated_home_env(sandbox.path());
+    let (code, out, err) = run_capture_with_env(
+        &path,
+        usage_cli_args(cli),
+        Duration::from_secs(30),
+        MAX_USAGE_BYTES,
+        &extra_env,
+        Some(sandbox.path()),
+    )?;
+
+    let updated_raw = fs::symlink_metadata(&token_path)
+        .ok()
+        .filter(|m| m.is_file() && m.len() as usize <= MAX_TOKEN_FILE_BYTES)
+        .and_then(|_| fs::read_to_string(&token_path).ok())
+        .filter(|after| after != raw_credential)
+        .map(Zeroizing::new);
+
+    if let Some(snapshot) = parse_usage_json(&out, ms()) {
+        return Ok(IsolatedUsageResult {
+            usage: snapshot,
+            updated_raw,
+        });
+    }
+    Err(classify_usage_error(code, &out, &err, true))
 }
 
 #[cfg(test)]
@@ -576,5 +733,35 @@ mod tests {
         assert_eq!(parsed.buckets[3].remaining_percent, 75.0);
         assert_eq!(parse_semver("1.5.30"), Some((1, 5, 30)));
         assert_eq!(parse_semver("agy version 1.5.22-beta.1"), Some((1, 5, 22)));
+    }
+
+    #[test]
+    fn isolated_home_env_sets_file_storage_and_windows_drive() {
+        let envs = isolated_home_env(Path::new(r"C:\Users\demo\probe-1"));
+        assert!(envs
+            .iter()
+            .any(|(k, v)| *k == "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" && v == "1"));
+        assert!(envs
+            .iter()
+            .any(|(k, v)| *k == "USERPROFILE" && v == r"C:\Users\demo\probe-1"));
+        assert!(envs.iter().any(|(k, v)| *k == "HOMEDRIVE" && v == "C:"));
+        assert!(envs
+            .iter()
+            .any(|(k, v)| *k == "HOMEPATH" && v == r"\Users\demo\probe-1"));
+    }
+
+    #[test]
+    fn cleanup_stale_probes_removes_probe_dirs_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stale = tmp.path().join("usage-probe-abc");
+        let token_dir = stale.join(".gemini").join("antigravity-cli");
+        fs::create_dir_all(&token_dir).unwrap();
+        fs::write(token_dir.join("antigravity-oauth-token"), "secret").unwrap();
+        let keep = tmp.path().join("spaces");
+        fs::create_dir_all(&keep).unwrap();
+
+        cleanup_stale_probes(tmp.path());
+        assert!(!stale.exists());
+        assert!(keep.exists());
     }
 }

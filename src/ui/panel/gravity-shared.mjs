@@ -106,7 +106,7 @@ export function createGravityShared() {
     const account = snapshot?.accounts?.find(a => a.id === selectedId);
     const cli = snapshot?.cli;
     const busyLogin = ["starting", "waiting", "verifying"].includes(snapshot?.login?.state);
-    el("AuthMenuUsage").disabled = !account?.isActive || !cli?.installed || !cli?.supportsUsage || Boolean(snapshot?.usageBusy);
+    el("AuthMenuUsage").disabled = !account || !cli?.installed || !cli?.supportsUsage || Boolean(snapshot?.usageBusy) || quotaView.isBusy() || busyLogin;
     el("AuthMenuReauth").disabled = !cli?.installed || busyLogin;
     el("AuthMenuDelete").disabled = busyLogin;
   }
@@ -195,7 +195,7 @@ export function createGravityShared() {
     const usageBtn = el("UsageBtn");
     usageBtn.hidden = !(cli?.installed && cli?.supportsUsage);
     if (!usageBtn.hasAttribute("aria-busy")) {
-      usageBtn.disabled = !current?.signedIn || Boolean(usageBusy) || busyLogin;
+      usageBtn.disabled = !current?.signedIn || Boolean(usageBusy) || quotaView.isBusy() || busyLogin;
       setText(usageBtn, usageBusy ? t("刷新中") : t("刷新额度"));
     }
 
@@ -370,9 +370,17 @@ export function createGravityShared() {
       if (el("AuthMenu").matches(":popover-open")) el("AuthMenu").hidePopover();
     };
 
-    el("AuthMenuUsage").onclick = () => {
+    el("AuthMenuUsage").onclick = async () => {
       el("AuthMenu").hidePopover();
-      el("UsageBtn").click();
+      const account = snapshot?.accounts?.find(a => a.id === selectedId);
+      if (!account) return;
+      if (account.isActive) {
+        await quotaView.refreshUsage(el("UsageBtn"));
+      } else {
+        const trigger = el("SharedList")?.querySelector(`[data-gravity-auth-id="${CSS.escape(account.id)}"] .account-more`);
+        await quotaView.refreshAccountUsage(account, trigger);
+      }
+      paint();
     };
     el("AuthMenuRename").onclick = () => {
       el("AuthMenu").hidePopover();

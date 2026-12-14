@@ -441,7 +441,7 @@ fn run(
                     && !core.store.profile.verify
                 {
                     #[cfg(windows)]
-                    core.gravity_usage_async(reply);
+                    core.gravity_usage_async(&a, reply);
                 } else {
                     let result = if !active && op != "start" && op != "shutdown" {
                         Err("应用尚未就绪。".into())

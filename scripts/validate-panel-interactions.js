@@ -150,9 +150,19 @@ function installFixture(appVersion, platform = "win32") {
       fixture.gravityAuth.accounts = fixture.gravityAuth.accounts.filter(a => a.id !== id);
       return copy(fixture.gravityAuth);
     },
-    gravityAuthUsage: async () => {
-      fixture.calls.push(["gravity-auth-usage"]);
-      return { usage: copy(fixture.gravityAuth.accounts[0].usage) };
+    gravityAuthUsage: async id => {
+      fixture.calls.push(id ? ["gravity-auth-usage", id] : ["gravity-auth-usage"]);
+      const target = id ? fixture.gravityAuth.accounts.find(a => a.id === id) : fixture.gravityAuth.accounts[0];
+      if (target && !target.usage) {
+        target.usage = {
+          checkedAt: Date.now(),
+          buckets: [
+            { id: "gemini-5h", group: "Gemini Models", name: "Five Hour Limit Remaining", window: "5h", usedPercent: 20, remainingPercent: 80, resetsAt: Date.now() + 7_200_000 },
+            { id: "gemini-weekly", group: "Gemini Models", name: "Weekly Limit Remaining", window: "weekly", usedPercent: 10, remainingPercent: 90, resetsAt: Date.now() + 432_000_000 },
+          ],
+        };
+      }
+      return { usage: copy((target || fixture.gravityAuth.accounts[0]).usage), accountId: id || null };
     },
     gravityRestart: async () => {
       fixture.calls.push(["gravity-restart"]);
@@ -692,7 +702,12 @@ async function run() {
     assert.equal(await page.textContent("#gravityAllAccountsGrid .all-account-head strong"), "账号 1");
     await click("#gravityStatsRefreshBtn");
     await click("#gravityOverviewRefreshBtn");
-    assert.equal(await evaluate("panelFixture.calls.filter(c => c[0] === 'gravity-auth-usage').length"), 2);
+    assert.equal(await evaluate("panelFixture.calls.filter(c => c[0] === 'gravity-auth-usage').length"), 4);
+    assert.deepEqual(
+      await evaluate("panelFixture.calls.filter(c => c[0] === 'gravity-auth-usage').slice(-2)"),
+      [["gravity-auth-usage", "ag-1"], ["gravity-auth-usage", "ag-2"]]
+    );
+    assert.equal(await page.locator("#gravityAllAccountsGrid .all-account-card").last().locator(".all-account-meter-head strong").first().textContent(), "剩余 80%");
     assert.equal(await evaluate("panelFixture.calls.some(c => ['gravity-auth-switch', 'current-quota'].includes(c[0]))"), false);
     await click("#codexTab");
     assert.equal(await page.isVisible("#usagePage"), true);

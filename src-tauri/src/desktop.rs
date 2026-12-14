@@ -323,10 +323,10 @@ fn valid(op: &str, a: &V) -> bool {
             (a[0].is_null() || a[0].is_string()) && (a[1].is_null() || a[1].is_string())
         }
         "gravity:auth-login-submit" => a[0].is_string() && a[1].is_null(),
-        "gravity:auth-login-cancel"
-        | "gravity:auth-login-open"
-        | "gravity:auth-usage"
-        | "gravity:restart" => a[0].is_null() && a[1].is_null(),
+        "gravity:auth-login-cancel" | "gravity:auth-login-open" | "gravity:restart" => {
+            a[0].is_null() && a[1].is_null()
+        }
+        "gravity:auth-usage" => (a[0].is_null() || a[0].is_string()) && a[1].is_null(),
         "gravity:auth-switch" => a[0].is_string() && (a[1].is_null() || a[1].is_boolean()),
         "gravity:auth-rename" => a[0].is_string() && a[1].is_string(),
         "gravity:auth-delete" => a[0].is_string() && a[1].is_null(),

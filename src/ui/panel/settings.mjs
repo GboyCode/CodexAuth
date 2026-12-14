@@ -33,7 +33,7 @@ export function renderSettings(snapshot) {
     input.checked = input.value === language;
     input.closest(".language-option").classList.toggle("active", input.checked);
   });
-  els.quotaModeHint.textContent = t("后台额度刷新和定时保活可分别关闭；Antigravity 后台仅刷新当前登录账号额度。手动查询、自动切换、Windows 订阅检查与更新检查独立运行。");
+  els.quotaModeHint.textContent = t("后台额度刷新和定时保活可分别关闭；Antigravity 支持在不切换登录的情况下刷新全部已保存账号额度。手动查询、自动切换、Windows 订阅检查与更新检查独立运行。");
   if (els.restartAfterSwitch) {
     els.restartAfterSwitch.checked = snapshot?.settings?.restartAfterSwitch !== false;
   }

@@ -64,12 +64,15 @@ pub enum GravityEvent {
     UsageUpdated {
         account_id: Option<String>,
         digest: Option<String>,
+        is_active_probe: bool,
         usage: Option<UsageSnapshot>,
+        updated_raw: Option<Zeroizing<String>>,
     },
     ManualUsageCompleted {
         account_id: Option<String>,
         digest: Option<String>,
-        result: Result<UsageSnapshot>,
+        is_active_probe: bool,
+        result: Result<cli::IsolatedUsageResult>,
         reply: Option<Answer>,
     },
 }
