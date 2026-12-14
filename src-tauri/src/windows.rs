@@ -5,6 +5,9 @@ use tauri::{
     AppHandle, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewUrl,
     WebviewWindow as Window, WebviewWindowBuilder as Builder, WindowEvent,
 };
+// Fixed menu-bar width on macOS, default and minimum width on Windows.
+const WIDGET_WIDTH: f64 = 288.0;
+
 pub fn emit(w: &Window, event: &str, value: &V) -> Result<()> {
     // Data is passed as JSON, never executable input or a template literal.
     w.eval(format!("window.__codexEvent?.({},{})", json!(event), value))?;
@@ -78,12 +81,14 @@ pub fn build(app: &AppHandle, label: &str, page: &str) -> Result<Window> {
             .resizable(false);
         b = match label {
             "widget" if cfg!(windows) => b
-                .inner_size(288., 425.)
-                .min_inner_size(288., 425.)
+                .inner_size(WIDGET_WIDTH, 425.)
+                .min_inner_size(WIDGET_WIDTH, 425.)
                 .max_inner_size(620., 4096.)
                 .resizable(true)
                 .always_on_top(false),
-            "widget" => b.inner_size(320., 480.).visible_on_all_workspaces(true),
+            "widget" => b
+                .inner_size(WIDGET_WIDTH, 480.)
+                .visible_on_all_workspaces(true),
             "countdown" => b.inner_size(320., 112.).center(),
             _ => b.inner_size(420., 220.).center(),
         };
@@ -198,8 +203,8 @@ pub fn restore(w: &Window, key: &str) -> Result<()> {
     let (x, y, width, height) = work(w)?;
     let (mut wide, mut high) = (w.outer_size()?.width as i32, w.outer_size()?.height as i32);
     if key == "widgetBounds" {
-        wide = ((b["width"].as_f64().unwrap_or(288.) * s) as i32)
-            .clamp((288. * s) as i32, (620. * s) as i32)
+        wide = ((b["width"].as_f64().unwrap_or(WIDGET_WIDTH) * s) as i32)
+            .clamp((WIDGET_WIDTH * s) as i32, (620. * s) as i32)
             .min(width);
         high = ((b["height"].as_f64().unwrap_or(425.) * s) as i32)
             .max((425. * s) as i32)
@@ -285,7 +290,7 @@ pub fn widget(w: &Window, op: &str, a: &V) -> Result<V> {
     let pinned = shell.pinned.load(Ordering::Relaxed);
     match op {
         "window:get-widget-topmost" => return Ok(json!({"ok":true,"pinned":pinned})),
-        "window:set-widget-topmost" => {
+        "window:set-widget-topmost" if cfg!(windows) => {
             let pin = a[0] == true;
             w.set_always_on_top(pin)?;
             w.set_resizable(!pin)?;
@@ -301,10 +306,10 @@ pub fn widget(w: &Window, op: &str, a: &V) -> Result<V> {
                 180.,
                 (work(w)?.3 as f64 / w.scale_factor()? - 16.).max(180.),
             );
-            w.set_size(LogicalSize::new(320., h))?;
+            w.set_size(LogicalSize::new(WIDGET_WIDTH, h))?;
             anchor(w)?;
         }
-        "window:resize-widget-start" if !pinned => {
+        "window:resize-widget-start" if cfg!(windows) && !pinned => {
             let c = w.cursor_position()?;
             let p = w.outer_position()?;
             let size = w.outer_size()?;
@@ -315,7 +320,7 @@ pub fn widget(w: &Window, op: &str, a: &V) -> Result<V> {
                 size,
             ));
         }
-        "window:resize-widget-update" if !pinned => {
+        "window:resize-widget-update" if cfg!(windows) && !pinned => {
             let start = shell.resize.lock().unwrap().clone();
             if let Some((dir, c, p, size)) = start {
                 let s = w.scale_factor()?;
@@ -330,7 +335,7 @@ pub fn widget(w: &Window, op: &str, a: &V) -> Result<V> {
                     } else {
                         0
                     })
-                .clamp((288. * s) as i32, (620. * s) as i32);
+                .clamp((WIDGET_WIDTH * s) as i32, (620. * s) as i32);
                 let height = (high
                     + if dir.contains('n') {
                         -dy
@@ -347,7 +352,7 @@ pub fn widget(w: &Window, op: &str, a: &V) -> Result<V> {
                 w.set_size(PhysicalSize::new(width as u32, height as u32))?;
             }
         }
-        "window:resize-widget-end" => {
+        "window:resize-widget-end" if cfg!(windows) => {
             shell.resize.lock().unwrap().take();
             remember(w)?;
         }

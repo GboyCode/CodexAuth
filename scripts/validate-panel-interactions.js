@@ -1031,7 +1031,7 @@ async function run() {
     await click("#codexTab");
     await click("#accountsTab");
     await page.goto("https://ui.test/widget.html");
-    await page.setViewportSize({width: 320, height: 560});
+    await page.setViewportSize({width: 288, height: 560});
     await settle();
     assert.equal(await evaluate("document.body.classList.contains('mac-tray-panel')"), true);
     assert.equal(await evaluate("document.body.classList.contains('dual-widget')"), true, "macOS and Windows share the flat widget layout");
@@ -1116,7 +1116,7 @@ async function run() {
       await settle();
       const desiredHeight = await evaluate("panelFixture.panelHeight");
       heights.push(desiredHeight);
-      await page.setViewportSize({width: 320, height: Math.min(600, desiredHeight)}); await settle();
+      await page.setViewportSize({width: 288, height: Math.min(600, desiredHeight)}); await settle();
       if (count === 3) {
         assert.ok(await evaluate(`(() => {
           const row = document.querySelector('.account-row:last-child').getBoundingClientRect();
@@ -1128,7 +1128,7 @@ async function run() {
     }
     assert.ok(heights[1] <= heights[2] - 90 && heights[2] < heights[3], "height follows visible row count");
     await evaluate("panelFixture.snapshot.accounts = panelFixture.allAccounts.slice(0,3); panelFixture.notify({scope:'accounts'})"); await settle();
-    await page.setViewportSize({width: 320, height: await evaluate("panelFixture.panelHeight")}); await settle();
+    await page.setViewportSize({width: 288, height: await evaluate("panelFixture.panelHeight")}); await settle();
     await capture('mac-menu-bar');
     await evaluate("panelFixture.calls.length = 0");
     await click("#gravityQuick");
@@ -1137,7 +1137,7 @@ async function run() {
     assert.equal(await evaluate("document.querySelector('#gravityWidgetCliBanner').hidden"), false, "macOS menu bar panel shows CLI install banner when agy is missing");
     await click("#gravityWidgetCliInstallBtn");
     assert.deepEqual(await evaluate("panelFixture.calls.at(-1)"), ["open-link", "antigravity-cli"], "macOS menu bar panel opens CLI install docs");
-    await page.setViewportSize({width: 320, height: await evaluate("panelFixture.panelHeight")}); await settle();
+    await page.setViewportSize({width: 288, height: await evaluate("panelFixture.panelHeight")}); await settle();
     assert.equal(await evaluate("document.documentElement.scrollWidth > innerWidth"), false, "macOS Antigravity menu bar panel with CLI banner does not overflow");
     await capture("mac-menu-bar-antigravity-cli-missing");
     await evaluate("panelFixture.installCliOnRefresh = true");
@@ -1147,7 +1147,7 @@ async function run() {
     assert.equal(await page.textContent("#sessionPercent"), "剩余 90%");
     assert.equal(await page.textContent("#weeklyPercent"), "剩余 97%");
     assert.equal(await page.textContent("#restartBtn"), "打开 Antigravity");
-    await page.setViewportSize({width: 320, height: await evaluate("panelFixture.panelHeight")}); await settle();
+    await page.setViewportSize({width: 288, height: await evaluate("panelFixture.panelHeight")}); await settle();
     assert.equal(await evaluate("document.documentElement.scrollWidth > innerWidth"), false, "macOS Antigravity menu bar panel does not overflow");
     await capture("mac-menu-bar-antigravity");
     await click("#mainBtn");

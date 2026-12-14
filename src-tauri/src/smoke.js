@@ -29,6 +29,12 @@
         )
           throw Error("Usage view did not render");
       }
+      if (location.pathname.endsWith("/widget.html") && window.codexAuth.platform === "darwin") {
+        if (innerWidth !== 288) throw Error("Unexpected macOS widget width");
+        await window.codexAuth.fitMacPanel(450);
+        await sleep();
+        if (innerWidth !== 288) throw Error("macOS widget width changed on content fit");
+      }
       if (location.pathname.endsWith("/widget.html") && window.codexAuth.platform === "win32") {
         const api = window.codexAuth;
         await api.startWidgetResize("nw");
