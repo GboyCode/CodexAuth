@@ -121,7 +121,7 @@ export function wireAccountActions({ render, refresh }) {
         break;
     }
   });
-  for (const menu of [els.accountMenu, els.transferMenu, document.querySelector("#gravityMenu")]) {
+  for (const menu of [els.accountMenu, els.transferMenu]) {
     let trigger;
     menu.addEventListener("beforetoggle", (event) => {
       if (event.newState === "open") trigger = document.activeElement;

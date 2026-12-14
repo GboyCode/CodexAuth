@@ -585,7 +585,7 @@ dependencies = [
 
 [[package]]
 name = "coding-auth"
-version = "0.2.9"
+version = "0.2.11"
 dependencies = [
  "aes",
  "aes-gcm",

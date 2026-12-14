@@ -265,13 +265,10 @@ fn permitted(label: &str, op: &str) -> bool {
         | "gravity:auth-login-cancel"
         | "gravity:auth-login-open"
         | "gravity:auth-rename"
-        | "gravity:auth-delete"
-        | "gravity:threads"
-        | "gravity:preview" => cfg!(windows) && label == "main",
-        "gravity:list" | "gravity:open" => cfg!(windows),
-        "gravity:create" | "gravity:rename" | "gravity:archive" | "gravity:restore" => {
-            cfg!(windows) && label == "main"
-        }
+        | "gravity:auth-delete" => cfg!(windows) && label == "main",
+        "gravity:threads" => cfg!(all(windows, feature = "workspace-only")) && label == "main",
+        "gravity:list" => cfg!(all(windows, feature = "workspace-only")),
+        "gravity:open" => cfg!(windows),
         "app:version"
         | "state:get"
         | "quota:get"
@@ -335,12 +332,8 @@ fn valid(op: &str, a: &V) -> bool {
         "gravity:auth-switch" => a[0].is_string() && (a[1].is_null() || a[1].is_boolean()),
         "gravity:auth-rename" => a[0].is_string() && a[1].is_string(),
         "gravity:auth-delete" => a[0].is_string() && a[1].is_null(),
-        "gravity:threads" => a[0].is_string() && a[1].is_null(),
-        "gravity:preview" => a[0].is_string() && a[1].is_string(),
+        "gravity:threads" | "gravity:open" => a[0] == "primary" && a[1].is_null(),
         "gravity:list" => a[0].is_null() || a[0].is_boolean(),
-        "gravity:create" => a[0].is_null() && a[1].is_string(),
-        "gravity:rename" => a[0].is_string() && a[1].is_string(),
-        "gravity:open" | "gravity:archive" | "gravity:restore" => a[0].is_string(),
         "settings:update" => a[0].as_object().is_some_and(|p| {
             p.iter().all(|(k, v)| match k.as_str() {
                 "language" => v == "zh-CN" || v == "en",
@@ -693,7 +686,10 @@ mod tests {
     fn window_contract() {
         let channels: V = serde_json::from_str(include_str!("channels.json")).unwrap();
         for op in channels.as_object().unwrap().values().filter_map(V::as_str) {
-            if op.starts_with("gravity:") && !cfg!(windows) {
+            if (op.starts_with("gravity:") && !cfg!(windows))
+                || (matches!(op, "gravity:list" | "gravity:threads")
+                    && !cfg!(feature = "workspace-only"))
+            {
                 assert!(!permitted("main", op));
                 continue;
             }
@@ -722,14 +718,24 @@ mod tests {
                 assert!(!permitted(label, op));
             }
         }
-        assert!(!permitted("widget", "gravity:preview"));
+        for op in [
+            "gravity:preview",
+            "gravity:create",
+            "gravity:rename",
+            "gravity:archive",
+            "gravity:restore",
+        ] {
+            assert!(!permitted("main", op));
+            assert!(!permitted("widget", op));
+            assert!(!channels.as_object().unwrap().values().any(|v| v == op));
+        }
+        assert!(valid("gravity:open", &json!(["primary"])));
+        assert!(!valid("gravity:open", &json!(["legacy-profile"])));
         assert!(!permitted("widget", "gravity:threads"));
         assert!(!permitted("widget", "gravity:auth-login-start"));
         assert!(!permitted("widget", "gravity:auth-login-submit"));
         assert!(!permitted("widget", "gravity:auth-delete"));
         assert!(!permitted("countdown", "gravity:auth-switch"));
-        assert!(!permitted("widget", "gravity:create"));
-        assert!(!permitted("widget", "gravity:archive"));
         assert!(!permitted("countdown", "gravity:open"));
         assert!(!permitted("widget", "account:delete"));
         assert!(!permitted("message-foo", "account:switch"));

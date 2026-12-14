@@ -33,17 +33,6 @@ function installFixture(appVersion, platform = "win32") {
       "space-1": [],
       "space-2": [],
     },
-    gravityPreviews: {
-      "primary:11111111-1111-4111-8111-111111111111": {
-        thread: { id: "11111111-1111-4111-8111-111111111111", title: "CapyAI 重构", folders: ["F:\\Work\\CapyAI"], updated: "2026-12-13T12:00:00Z", idle: true, steps: 6 },
-        messages: [
-          { role: "user", text: "请继续完成设置页重构" },
-          { role: "assistant", text: "已完成布局拆解，下一步接入保存校验。" },
-        ],
-        truncated: true,
-        masked: true,
-      },
-    },
     gravityAuth: {
       cli: { installed: false, path: null, version: null, supportsUsage: false, supportsSilentUsage: false, installUrl: "https://antigravity.google/docs/getting-started?tab=cli" },
       desktop: { installed: true, running: false },
@@ -184,20 +173,7 @@ function installFixture(appVersion, platform = "win32") {
       fixture.calls.push(["gravity-threads", id]);
       return copy(fixture.gravityThreads[id] || []);
     },
-    gravityPreview: async (id, threadId) => {
-      fixture.calls.push(["gravity-preview", id, threadId]);
-      const data = fixture.gravityPreviews[`${id}:${threadId}`];
-      if (!data) throw new Error("未找到原对话。");
-      return copy(data);
-    },
-    gravityCreate: async (_, name) => {
-      fixture.gravity.push({ id: "space-2", name, archived: false });
-      return "space-2";
-    },
     gravityOpen: async id => { fixture.calls.push(["gravity-open", id]); },
-    gravityRename: async (id, name) => { fixture.gravity.find(a => a.id === id).name = name; },
-    gravityArchive: async id => { fixture.gravity.find(a => a.id === id).archived = true; },
-    gravityRestore: async id => { fixture.gravity.find(a => a.id === id).archived = false; },
     getState: async () => copy(fixture.snapshot),
     getQuota: async (options) => { fixture.calls.push(["current-quota", options]); if (fixture.failQuota) throw new Error("quota unavailable"); return { quota: copy(fixture.quota) }; },
     getDashboard: async () => { fixture.calls.push(["dashboard"]); return { quota: copy(fixture.quota), usage: copy(fixture.usage), scope: { since: new Date().toISOString() } }; },
@@ -333,13 +309,52 @@ async function checkBridge(init, output) {
   }
 }
 
+async function validateWorkspace(init, output) {
+  const { page, errors, close } = await fixture(920, 620, init + `
+    codexAuth.workspaceOnly = true;
+    panelFixture.gravity = panelFixture.gravity.slice(0, 1);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: async text => panelFixture.calls.push(["copy", text]) },
+    });
+  `);
+  try {
+    await page.goto("https://ui.test/index.html");
+    await page.click("#gravityTab");
+    const cards = page.locator("#gravityWorkspaceList .account-card");
+    await cards.first().waitFor({ timeout: 4000 });
+    assert.equal(await cards.count(), 2);
+    assert.equal(await page.isVisible("#gravitySharedPane"), false);
+    assert.equal(await page.isVisible("#gravityAuthAddBtn"), false);
+    assert.ok(await cards.last().locator("button").isDisabled());
+    await page.screenshot({ path: path.join(output, "antigravity-workspace.png"), animations: "disabled" });
+    await page.fill("#gravityWorkspaceSearch", "CapyAI");
+    assert.equal(await cards.count(), 1);
+    await cards.first().locator("button").click();
+    const calls = await page.evaluate(() => panelFixture.calls.filter(([op]) => /^(gravity-|copy)/.test(op)));
+    assert.deepEqual(calls, [["gravity-threads", "primary"], ["copy", "CapyAI 重构"], ["gravity-open", "primary"]]);
+    await page.goto("https://ui.test/widget.html");
+    await page.setViewportSize({ width: 304, height: 560 });
+    await page.click("#gravityQuick");
+    await page.click("#gravityQuickList [data-gravity-id=primary] button", { timeout: 4000 });
+    assert.deepEqual(await page.evaluate(() => panelFixture.calls.filter(([op]) => op.startsWith("gravity-"))),
+      [["gravity-open", "primary"]]);
+    assert.deepEqual(errors, []);
+    console.log("Shared workspace panel and widget passed using local fixtures.");
+  } finally { await close(); }
+}
+
 async function run() {
 
   const output = path.resolve(__dirname, "../output/playwright/panel");
   await fs.mkdir(output, { recursive: true });
   const version = require("../package.json").version;
   const init = '(' + installFixture.toString() + ')(' + JSON.stringify(version) + ');';
-  await checkBridge(init, output);
+  const gravityOnly = process.argv.includes("--gravity-only");
+  if (!gravityOnly) {
+    await validateWorkspace(init, output);
+    if (process.argv.includes("--workspace-only")) return;
+    await checkBridge(init, output);
+  }
   let {page, errors, close} = await fixture(1040, 720, init);
 
   const evaluate = code => new Promise((resolve, reject) => {
@@ -356,7 +371,7 @@ async function run() {
     await fs.writeFile(path.join(output, `${name}.png`), await page.screenshot());
   };
   try {
-    if (!process.argv.includes("--mac-only")) {
+    if (!process.argv.includes("--mac-only") && !gravityOnly) {
     await page.goto("https://ui.test/index.html");
     await settle();
     assert.equal(await evaluate("document.querySelectorAll('.account-card').length"), 4);
@@ -650,7 +665,7 @@ async function run() {
     await click('#settingsBtn');
     assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').value"), "45", "saved countdown is restored on a new renderer");
     }
-    await evaluate("localStorage.setItem('fixture.language', 'zh-CN')");
+    if (page.url() !== "about:blank") await evaluate("localStorage.setItem('fixture.language', 'zh-CN')");
     await page.setViewportSize({ width: 920, height: 620 });
     await page.goto("https://ui.test/index.html");
     assert.equal(await page.title(), "Coding Auth");
@@ -684,42 +699,8 @@ async function run() {
     await capture("antigravity-shared");
     await click("#gravityPrimaryOpen");
     assert.deepEqual(await evaluate("panelFixture.calls.at(-1)"), ["gravity-restart"]);
-    await click("#gravityModeSpaces");
-    await click("#gravityAdd");
-    await page.fill("#gravityName", "个人项目");
-    await click("#gravityOk");
-    assert.deepEqual(await evaluate("panelFixture.calls.filter(c => c[0] === 'gravity-open')"),
-      [["gravity-open", "space-2"]]);
-    await click('[data-gravity-id="space-2"] .account-more');
-    await click("#gravityRename");
-    await page.fill("#gravityName", "设计项目");
-    await click("#gravityOk");
-    assert.equal(await page.textContent('[data-gravity-id="space-2"] .account-name'), "设计项目");
-    await click('[data-gravity-id="space-2"] .account-more');
-    await click("#gravityArchive");
-    assert.equal(await page.locator("#gravityList .account-card").count(), 1);
-    await click("#gravityArchiveView");
-    await click("#gravityList .account-action.primary");
-    assert.equal(await page.locator("#gravityList .account-card").count(), 2);
-    assert.equal(await page.textContent('[data-gravity-id="space-2"] .account-action.primary'), "打开");
-    await evaluate("document.activeElement.blur()");
-    await capture("antigravity");
-    await click("#gravityHandoff");
-    await page.waitForSelector('#gravityHandoffDialog[open]');
-    assert.equal(await page.locator("#gravityThreadList .handoff-thread").count(), 2);
-    assert.equal(await evaluate("document.querySelector('#gravityHandoffTarget').value"), "space-1");
-    await click('[data-thread-id="22222222-2222-4222-8222-222222222222"]');
-    assert.equal(await evaluate("document.querySelector('#gravityPreviewPanel').hidden"), true, "busy threads cannot be handed off");
-    await click('[data-thread-id="11111111-1111-4111-8111-111111111111"]');
-    await page.waitForSelector("#gravityPreviewPanel:not([hidden])");
-    assert.equal(await page.locator("#gravityPreviewNotices .handoff-notice-pill").count(), 2);
-    assert.ok(await evaluate("document.querySelector('#gravityThreadList').getBoundingClientRect().height > 40"), "handoff thread list stays visible alongside preview");
-    assert.match(await evaluate("document.querySelector('#gravityHandoffText').value"), /CapyAI 重构[\s\S]*已完成布局拆解/);
-    assert.equal(await evaluate("document.documentElement.scrollWidth > window.innerWidth"), false, "handoff dialog has no horizontal overflow");
-    await capture("antigravity-handoff");
-    await click("#gravityCopyAndOpen");
-    assert.equal(await evaluate("document.querySelector('#gravityHandoffDialog').open"), false);
-    assert.deepEqual(await evaluate("panelFixture.calls.at(-1)"), ["gravity-open", "space-1"]);
+    assert.equal(await page.locator("#gravityModeSpaces, #gravitySpacesPane, #gravityMenu, #gravityDialog, #gravityHandoffDialog, .gravity-mode-bar").count(), 0);
+    assert.equal(await page.isVisible("#gravitySharedList"), true);
     await click("#accountsTab");
     assert.equal(await page.locator("#accountList .account-card").count(), 4);
     await page.goto("https://ui.test/widget.html");
@@ -731,9 +712,18 @@ async function run() {
     assert.deepEqual(await evaluate("panelFixture.calls.filter(c => c[0] === 'gravity-auth-switch').at(-1)"), ["gravity-auth-switch", "ag-2", true]);
     assert.equal(await page.textContent('#gravityQuickList [data-gravity-auth-id="ag-2"] button'), "当前");
     await evaluate("document.activeElement.blur()");
+    assert.equal(await page.locator("#gravityQuickList [data-gravity-id]").count(), 0);
     await capture("antigravity-widget");
     await click("#gravityQuick");
     assert.equal(await page.isVisible("#accountList"), true);
+    if (gravityOnly) {
+      await evaluate("panelFixture.gravityAuth.accounts = []");
+      await click("#gravityQuick");
+      assert.deepEqual(await page.locator("#gravityQuickList [data-gravity-id]").evaluateAll(rows => rows.map(row => row.dataset.gravityId)), ["primary"]);
+      assert.deepEqual(errors, []);
+      console.log("Shared sign-in, switch, quota, restart and widget checks passed. No isolated windows.");
+      return;
+    }
     assert.deepEqual(errors, [], "renderer errors");
     await close();
     ({page, errors, close} = await fixture(1040, 720, `(${installFixture.toString()})(${JSON.stringify(require('../package.json').version)}, "darwin");

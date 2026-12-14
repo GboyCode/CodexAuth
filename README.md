@@ -6,9 +6,15 @@
 
 [English README](README.en.md) | 中文说明
 
-**Windows 版 Antigravity 多账号**（0.2.6）　打开「Antigravity → 添加账号」，输入备注，在新窗口完成 Google 官方登录。以后可从主面板、浮窗或托盘打开账号，已运行的窗口可直接切回。默认窗口沿用原有登录。各独立账号的聊天记录、项目列表和登录状态分开保存，归档只隐藏入口，可随时恢复。浮窗上半部分的额度仍属于 Codex。
+**Windows 共享工作区版（0.2.11）**　运行 `npm run pack:workspace:win` 生成 `release/CodingAuth-Workspace-Setup-0.2.11.exe`。此安装包会更新已有的 Coding Auth，保留旧版账号文件。它与常规包使用同一应用标识。常规的 `npm run pack:win` 不启用此限制。
 
-独立账号使用 [CoGravity](https://github.com/keithligh/CoGravity) 的 Windows 核心与适配后的启动逻辑（作者 Keith Li，见[许可证](src/ui/CoGravity-LICENSE.txt)）。该隔离方式依赖 Antigravity 内部行为，升级后可能变化。副账号的登录文件由 Antigravity 保存在 `%LOCALAPPDATA%\Coding Auth\Antigravity` 下，依赖 Windows 文件权限保护，未使用 Codex 的 DPAPI 快照。请勿分享或同步该目录。CodexAuth 只读取上次登录名，不导入 Google 令牌或查询其额度。
+在 Antigravity 页按标题或路径查找原对话。等任务停止后点击「复制标题并打开」，在官方默认窗口确认账号，使用 Search Conversations 搜索标题，核对项目后继续。使用同一 Windows 用户和默认窗口的不同账号可能看到彼此的本地历史。请仅用于自己有权访问的项目和账号，切换前留意本机 CLI 和 IDE 也共用登录。
+
+共享工作区版只显示上次登录名和本机对话索引，不能确认当前凭据。它不操作 Google 登录凭据，不导出正文，不自动切号或重启，也不恢复运行中的进程。请在官方客户端完成账号切换。参见 [Google 登录说明](https://antigravity.google/docs/install/) 和 [Antigravity 附加条款](https://antigravity.google/terms/)。
+
+**Windows 常规版 Antigravity 多账号（0.2.11）**　进入 Antigravity 页即可管理共享登录。保留 0.2.9 的授权码添加、切换、额度查询和主窗口重启功能。常规版会读写 Google 登录凭据，使用前请核对服务条款。
+
+自 0.2.11 起移除独立多开及其跨窗口对话交接。旧版独立账号保存在 `%LOCALAPPDATA%\Coding Auth\Antigravity`，升级不会删除或合并这些数据。仍使用 [CoGravity](https://github.com/keithligh/CoGravity) 识别客户端进程，避免重启时误关旧窗口（见[许可证](src/ui/CoGravity-LICENSE.txt)）。
 
 > 此分支的 0.2.7 使用 Tauri 2，账号、额度、登录、切换和任务恢复均由 Rust 处理。系统 WebView 继续加载原有的 `src/ui` 界面。安装版无需 Electron 或 Node.js。升级及回退步骤见 [Tauri 迁移说明](docs/tauri.md)。
 

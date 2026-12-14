@@ -23,10 +23,8 @@ export function wireGravityQuick() {
     if (!active || document.hidden) return;
     const revision = ++request;
     try {
-      const [auth, spaces] = await Promise.all([
-        api.gravityAuthState ? api.gravityAuthState(false).catch(() => null) : Promise.resolve(null),
-        api.gravityList(true),
-      ]);
+      const auth = api.workspaceOnly ? null : await api.gravityAuthState(false);
+      const desktop = api.workspaceOnly ? await api.gravityList(true) : auth?.desktop;
       if (revision !== request) return;
       const rows = [];
 
@@ -62,22 +60,18 @@ export function wireGravityQuick() {
         }
       }
 
-      const spaceItems = (spaces?.accounts || []).filter(a => !a.archived && (!auth?.accounts?.length || a.id !== "primary"));
-      for (const account of spaceItems) {
+      if (!rows.length && desktop?.installed) {
         const row = node("div", "account-row");
-        row.dataset.gravityId = account.id;
+        row.dataset.gravityId = "primary";
         const label = node("div", "account-label");
         const name = node("strong");
-        name.textContent = account.name;
-        const email = node("small");
-        email.textContent = account.email || t("独立窗口");
-        label.append(name, email);
+        name.textContent = api.workspaceOnly ? t("共享工作区") : t("默认窗口");
+        label.append(name);
         const open = node("button", "primary");
         open.textContent = t("打开");
-        open.disabled = !spaces.installed;
         open.onclick = async () => {
           open.disabled = true;
-          try { await api.gravityOpen(account.id); }
+          try { await api.gravityOpen("primary"); }
           catch (err) { showToast(err.message); }
           finally { open.disabled = false; }
         };
@@ -86,7 +80,7 @@ export function wireGravityQuick() {
       }
 
       list.replaceChildren(...rows);
-      if (!spaces.installed && !auth?.accounts?.length) showToast(t("未找到 Antigravity 桌面版。"));
+      if (!rows.length) showToast(t("未找到 Antigravity 桌面版。"));
     } catch (err) { showToast(err.message); }
   }
 

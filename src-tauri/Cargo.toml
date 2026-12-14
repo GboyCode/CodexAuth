@@ -1,6 +1,6 @@
 [package]
 name = "coding-auth"
-version = "0.2.9"
+version = "0.2.11"
 edition = "2021"
 publish = false
 build = "build.rs"
@@ -57,6 +57,7 @@ cogravity-core = { git = "https://github.com/keithligh/CoGravity.git", rev = "27
 winreg = "0.56"
 tauri-plugin-autostart = "2"
 [features]
+workspace-only = []
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 [profile.release]

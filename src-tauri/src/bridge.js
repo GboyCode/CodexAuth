@@ -27,6 +27,7 @@
   });
   const api = {
     platform: "__PLATFORM__",
+    workspaceOnly: "__WORKSPACE_ONLY__" === "1",
     onStateChanged: listen("state:changed"),
     onMacPanelVisibility: listen("mac-panel:visibility"),
     onRecoveryCountdown: listen("recovery-countdown:changed"),

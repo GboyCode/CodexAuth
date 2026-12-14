@@ -208,6 +208,10 @@ impl Core {
         if self.store.profile.verify {
             return Err("只读核验禁止其他操作。".into());
         }
+        #[cfg(all(windows, feature = "workspace-only"))]
+        if op.starts_with("gravity:") {
+            return self.workspace_only(op, id);
+        }
         match op {
             "shutdown" => {
                 self.flush()?;
@@ -233,10 +237,7 @@ impl Core {
             | "gravity:auth-usage"
             | "gravity:restart" => return self.gravity_auth(op, &a),
             #[cfg(windows)]
-            "gravity:threads" | "gravity:preview" => return self.shared_workspace(op, &a),
-            #[cfg(windows)]
-            "gravity:list" | "gravity:open" | "gravity:create" | "gravity:rename"
-            | "gravity:archive" | "gravity:restore" => return self.gravity(op, &a),
+            "gravity:open" => return self.open_gravity_primary(id),
             "state:get" => return Ok(self.state(a[0] == true)),
             "dashboard:all-accounts" => return Ok(self.dashboard()),
             "quota:get" => return self.quota(a[0]["force"] == true),

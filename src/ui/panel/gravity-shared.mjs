@@ -44,7 +44,7 @@ function positionPopover(menu, trigger) {
   });
 }
 
-export function createGravityShared({ onStateUpdated }) {
+export function createGravityShared() {
   let snapshot = null;
   let revision = 0;
   let selectedId = null;
@@ -253,7 +253,7 @@ export function createGravityShared({ onStateUpdated }) {
     el("AuthAddBtn").disabled = busyLogin;
 
     const hint = current?.error ? t(current.error)
-      : !cli?.installed ? t("请先安装官方 Antigravity CLI，或切换到「独立多开」模式。")
+      : !cli?.installed ? t("请先安装官方 Antigravity CLI。")
       : accounts.length ? t("切换账号会更新本机 Antigravity 登录并重启桌面端，保留共享的项目列表与对话目录。")
       : current?.signedIn ? t("检测到当前本机已登录，可先保存当前账号，再通过粘贴授权码添加更多账号。")
       : t("点击「添加账号」，在浏览器完成 Google 登录并粘贴授权码即可绑定。");
@@ -261,7 +261,6 @@ export function createGravityShared({ onStateUpdated }) {
 
     updateCards(accounts);
     el("SharedEmpty").hidden = accounts.length > 0;
-    onStateUpdated?.(snapshot);
   }
 
   async function refresh(forceCli = false, announceCli = false) {
