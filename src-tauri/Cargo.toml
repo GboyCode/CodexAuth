@@ -6,7 +6,8 @@ publish = false
 build = "build.rs"
 
 [build-dependencies]
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false }
+resvg = { version = "0.51", default-features = false }
 tauri-build = { version = "2", features = [] }
 
 [dependencies]

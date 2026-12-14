@@ -290,14 +290,18 @@ mod tests {
     fn menu_bar_keeps_the_capybara_with_full_partial_or_missing_quota() {
         let logo = quota_icon(&V::Null).unwrap();
         assert_eq!((logo.width(), logo.height()), (40, 40));
-        let mut visible = false;
+        // Ignore the antialiased fringe when measuring the visible silhouette.
+        let mut bounds = (40, 40, 0, 0);
         for (i, pixel) in logo.rgba().as_chunks::<4>().0.iter().enumerate() {
-            if pixel[3] != 0 {
-                visible = true;
-                assert!((4..36).contains(&(i % 40)) && (4..36).contains(&(i / 40)));
+            if pixel[3] >= 128 {
+                let (x, y) = (i % 40, i / 40);
+                bounds.0 = bounds.0.min(x);
+                bounds.1 = bounds.1.min(y);
+                bounds.2 = bounds.2.max(x);
+                bounds.3 = bounds.3.max(y);
             }
         }
-        assert!(visible);
+        assert_eq!(bounds, (3, 5, 36, 33));
         let atlas =
             Image::from_bytes(include_bytes!("../../src/ui/assets/quota-rows@2x.png")).unwrap();
         for (quota, top, bottom) in [
