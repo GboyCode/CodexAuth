@@ -38,8 +38,8 @@ jobs:
         name: Check Windows upgrades and data retention
         timeout-minutes: 4
         run: ./scripts/validate-win-install.ps1
-      - name: Save main branch installer
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Save tested installer
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/capyswitch')
         uses: actions/upload-artifact@v4
         with:
           name: CapySwitch-${{ runner.os }}-${{ runner.arch }}
