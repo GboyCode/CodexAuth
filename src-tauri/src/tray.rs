@@ -12,7 +12,7 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager,
 };
-const LOGO: &[u8] = include_bytes!("../../src/ui/assets/codex-trayTemplate.png");
+const LOGO: &[u8] = include_bytes!("../../src/ui/assets/codex-trayTemplate@2x.png");
 fn quota_icon(quota: &V) -> Result<Image<'static>> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -33,14 +33,22 @@ fn quota_icon(quota: &V) -> Result<Image<'static>> {
         return Ok(Image::from_bytes(LOGO)?);
     }
     let atlas = Image::from_bytes(include_bytes!("../../src/ui/assets/quota-rows@2x.png"))?;
-    let len = atlas.width() as usize * 40 * 4;
-    let data = atlas.rgba();
-    if data.len() < len * 102 {
-        return Ok(Image::from_bytes(LOGO)?);
+    // The quota atlas has a legacy mark in its first 40 pixels. Read only
+    // the text columns and use the same Retina template for every state.
+    let logo = Image::from_bytes(LOGO)?;
+    let side = logo.width() as usize;
+    let width = atlas.width() as usize;
+    if side != 40 || logo.height() != 40 || width < side || atlas.height() < 40 * 102 {
+        return Ok(logo);
     }
-    let top = &data[s * len..s * len + len / 2];
-    let bottom = &data[w * len + len / 2..w * len + len];
-    Ok(Image::new_owned([top, bottom].concat(), atlas.width(), 40))
+    let mut rgba = Vec::with_capacity(width * side * 4);
+    for (y, mark) in logo.rgba().chunks_exact(side * 4).enumerate() {
+        let tile = if y < side / 2 { s } else { w };
+        let start = (tile * side + y) * width * 4;
+        rgba.extend_from_slice(mark);
+        rgba.extend_from_slice(&atlas.rgba()[start + side * 4..start + width * 4]);
+    }
+    Ok(Image::new_owned(rgba, atlas.width(), logo.height()))
 }
 pub fn update(app: &AppHandle, a: &V) -> Result<()> {
     let shell = app.state::<Shell>();
@@ -268,4 +276,35 @@ fn action(app: &AppHandle, op: &'static str, args: V) {
             crate::desktop::alert(&app, &e);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_bar_keeps_the_capybara_with_full_partial_or_missing_quota() {
+        let logo = quota_icon(&V::Null).unwrap();
+        assert_eq!((logo.width(), logo.height()), (40, 40));
+        let atlas =
+            Image::from_bytes(include_bytes!("../../src/ui/assets/quota-rows@2x.png")).unwrap();
+        for (quota, top, bottom) in [
+            (
+                json!({"session":{"usedPercent":13},"weekly":{"usedPercent":75}}),
+                87,
+                25,
+            ),
+            (json!({"weekly":{"usedPercent":0}}), 101, 100),
+            (json!({"session":{"usedPercent":100}}), 0, 101),
+        ] {
+            let icon = quota_icon(&quota).unwrap();
+            assert_eq!((icon.width(), icon.height()), (120, 40));
+            for (y, row) in icon.rgba().as_chunks::<480>().0.iter().enumerate() {
+                assert_eq!(&row[..160], &logo.rgba()[y * 160..(y + 1) * 160]);
+                let tile = if y < 20 { top } else { bottom };
+                let offset = (tile * 40 + y) * 480;
+                assert_eq!(&row[160..], &atlas.rgba()[offset + 160..offset + 480]);
+            }
+        }
+    }
 }

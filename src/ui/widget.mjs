@@ -70,7 +70,7 @@ if (api.gravityAuthState) {
   const codex = document.getElementById("codexQuick");
   const gravity = document.getElementById("gravityQuick");
   providers.hidden = false;
-  if (!isMacPanel) document.body.classList.add("dual-widget");
+  document.body.classList.add("dual-widget");
   function select(next) {
     if (next === widgetState.gravity) return;
     revision++;

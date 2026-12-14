@@ -39,7 +39,7 @@ function applyWidgetOpacity(value) {
 function loadWidgetOpacity() {
   let saved;
   try { saved = window.localStorage.getItem(OPACITY_KEY); } catch { /* Use the platform default. */ }
-  applyWidgetOpacity(saved ?? (isMacPanel ? 78 : els.opacityRange.value));
+  applyWidgetOpacity(saved ?? els.opacityRange.value);
 }
 
 export function setSettingsOpen(open) {

@@ -17,7 +17,10 @@ function showUpgrade(legacy) {
   const notes = [];
   if (!available) notes.push(t("在账号页添加账号，或保存本机已有的登录。"));
   else {
-    if (legacy.hasCurrent) notes.push(t("已识别当前登录，将保留最新凭证。"));
+    if (legacy.count > legacy.newCount) {
+      notes.push(t("预计新增 {0} 个，保留 {1} 个。", legacy.newCount, legacy.count - legacy.newCount));
+    }
+    if (legacy.hasCurrent) notes.push(t("当前登录保持不变。"));
     if (api.platform === "darwin") notes.push(t("请在系统提示时允许访问钥匙串。"));
     if (legacy.autoSwitch) notes.push(t("沿用自动切换设置时，Antigravity 也会自动切号，但不会续任务。"));
   }
@@ -27,7 +30,7 @@ function showUpgrade(legacy) {
   upgrade("Later").hidden = !available;
   upgrade("Later").textContent = t("稍后再说");
   upgrade("Action").textContent = !available ? t("开始使用")
-    : legacy.newCount ? t("一键导入 {0} 个账号", legacy.newCount) : t("从本机 CodexAuth 导入");
+    : legacy.count ? t("一键导入 {0} 个账号", legacy.count) : t("从本机 CodexAuth 导入");
   upgrade("Dialog").showModal();
 }
 
@@ -98,7 +101,7 @@ export function wireTransfer(render) {
       if (result.snapshot) render(result.snapshot);
       const { importedCount, skippedCount, failedCount = 0, needsReauthCount = 0 } = result;
       complete = failedCount === 0;
-      upgrade("Status").textContent = t("新增 {0} 个账号，保留 {1} 个，失败 {2} 个", importedCount, skippedCount, failedCount);
+      upgrade("Status").textContent = t("共 {0} 个账号，新增 {1} 个，保留 {2} 个，失败 {3} 个", importedCount + skippedCount + failedCount, importedCount, skippedCount, failedCount);
       const notes = [];
       if (needsReauthCount) notes.push(t("其中 {0} 个账号需要重新登录。", needsReauthCount));
       if (complete) {

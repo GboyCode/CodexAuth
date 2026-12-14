@@ -200,14 +200,14 @@ function installFixture(appVersion, platform = "win32") {
     importCodexAuth: async () => {
       fixture.calls.push(["import-codexauth"]);
       if (fixture.partial) {
-        fixture.snapshot.legacyCodexAuth = { available: true, count: 2, newCount: 1, failedCount: 1 };
-        return { importedCount: 1, skippedCount: 0, failedCount: 1, failures: [{displayName: "test-account"}], snapshot: copy(fixture.snapshot) };
+        fixture.snapshot.legacyCodexAuth = { available: true, count: 3, newCount: 1, failedCount: 1 };
+        return { importedCount: 1, skippedCount: 1, failedCount: 1, failures: [{displayName: "test-account"}], snapshot: copy(fixture.snapshot) };
       }
-      fixture.snapshot.legacyCodexAuth = { available: true, count: 2, newCount: 0, completed: true, launchAtLogin: true };
-      return { canceled: false, importedCount: 2, skippedCount: 0, alreadyImported: false, snapshot: copy(fixture.snapshot) };
+      fixture.snapshot.legacyCodexAuth = { available: true, count: 3, newCount: 0, completed: true, launchAtLogin: true };
+      return { canceled: false, importedCount: 1, skippedCount: 2, alreadyImported: false, snapshot: copy(fixture.snapshot) };
     },
     restartCodex: async () => { fixture.calls.push(["restart"]); },
-    showWidget: async () => {}, openPath: async () => {},
+    showWidget: async () => { fixture.calls.push(["show-widget"]); }, openPath: async () => {},
     openAppLink: async key => { fixture.calls.push(["open-link", key]); },
     showMainWindow: async provider => { fixture.calls.push(["main", provider]); },
     resizeWidget: async rows => { fixture.calls.push(["resize-widget", rows]); },
@@ -448,7 +448,7 @@ async function run() {
     await click('[popovertarget="transferMenu"]'); await click('#importCredentialsBtn');
     assert.equal(await evaluate("panelFixture.calls.some(call => call[0] === 'import-file')"), true);
     assert.equal(await evaluate("document.querySelector('#legacyCodexBanner').hidden"), true, "legacy CodexAuth banner stays hidden when no legacy store is present");
-    await evaluate("panelFixture.snapshot.legacyCodexAuth = { available: true, count: 2, newCount: 2 }; panelFixture.notify({ scope: 'accounts' })");
+    await evaluate("panelFixture.snapshot.legacyCodexAuth = { available: true, count: 3, newCount: 2, hasCurrent: true }; panelFixture.notify({ scope: 'accounts' })");
     await settle();
     assert.equal(await evaluate("document.querySelector('#legacyCodexBanner').hidden"), false, "legacy CodexAuth banner renders when importable accounts are detected");
     assert.equal(await evaluate("document.querySelector('#importCodexAuthBtn').hidden"), false, "More menu exposes local CodexAuth import");
@@ -456,6 +456,9 @@ async function run() {
     await evaluate("panelFixture.snapshot.showUpgrade=true; panelFixture.notify({scope:'accounts'})");
     await settle();
     assert.equal(await evaluate("document.querySelector('#upgradeDialog').open"), true);
+    assert.equal(await page.textContent("#upgradeStatus"), "发现 3 个 CodexAuth 账号");
+    assert.equal(await page.textContent("#upgradeAction"), "一键导入 3 个账号");
+    assert.match(await page.textContent("#upgradeDetail"), /预计新增 2 个，保留 1 个。 当前登录保持不变。/);
     await capture("capyswitch-welcome");
     await click("#upgradeLater");
     await settle();
@@ -466,8 +469,10 @@ async function run() {
     await click("#importCodexAuthBannerBtn");
     await click("#upgradeAction");
     assert.match(await evaluate("document.querySelector('#upgradeError').innerText"), /test-account/);
+    assert.equal(await page.textContent("#upgradeStatus"), "共 3 个账号，新增 1 个，保留 1 个，失败 1 个");
     await evaluate("panelFixture.partial=false");
     await click("#upgradeAction");
+    assert.equal(await page.textContent("#upgradeStatus"), "共 3 个账号，新增 1 个，保留 2 个，失败 0 个");
     await click("#upgradeLater");
     assert.equal(await evaluate("panelFixture.calls.some(call => call[1] === 'startup-settings')"), true);
     await click("#upgradeStartup");
@@ -551,7 +556,7 @@ async function run() {
     assert.equal(await evaluate("!document.querySelector('#autoSwitchOnLimit').disabled && document.querySelector('#autoResetOnWeeklyLimit').disabled"), true);
     assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').disabled"), false);
     assert.equal(await evaluate("document.querySelector('#usageTab').checkVisibility()"), true);
-    assert.equal(await evaluate("document.querySelector('#widgetBtn').checkVisibility()"), false);
+    assert.equal(await evaluate("document.querySelector('#widgetBtn').checkVisibility()"), true);
     assert.equal(await evaluate("document.querySelectorAll('.account-quota-preview').length"), 4);
     await evaluate("panelFixture.calls = []");
     await click('#usageTab');
@@ -952,6 +957,13 @@ async function run() {
     await page.goto("https://ui.test/index.html");
     await settle();
     await page.setViewportSize({width: 860, height: 620});
+    assert.equal(await page.isVisible(".window-titlebar"), false, "macOS keeps the system title bar");
+    assert.equal(await page.isVisible(".topbar h1"), false, "the main panel has no duplicate title");
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('.provider-tabs')).width"), "308px");
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('.topbar')).display"), "grid");
+    await click("#widgetBtn");
+    assert.deepEqual(await evaluate("panelFixture.calls.at(-1)"), ["show-widget"]);
+    await capture("mac-flat-main");
     await evaluate("panelFixture.originalAccounts = panelFixture.snapshot.accounts;");
     const showAccounts = async (count) => {
       await evaluate(`panelFixture.snapshot.accounts = Array.from({length: ${count}}, (_, i) => ({
@@ -1022,7 +1034,7 @@ async function run() {
     await page.setViewportSize({width: 320, height: 560});
     await settle();
     assert.equal(await evaluate("document.body.classList.contains('mac-tray-panel')"), true);
-    assert.equal(await evaluate("document.body.classList.contains('dual-widget')"), false, "macOS menu bar panel keeps Liquid Glass styling");
+    assert.equal(await evaluate("document.body.classList.contains('dual-widget')"), true, "macOS and Windows share the flat widget layout");
     assert.equal(await evaluate("document.querySelector('#widgetProviders').hidden"), false, "macOS menu bar panel shows provider switcher");
     assert.equal(await evaluate("document.querySelectorAll('.account-row').length"), 4);
     assert.equal(await evaluate("document.querySelector('#sessionPercent').textContent"), "剩余 80%");
@@ -1038,13 +1050,20 @@ async function run() {
         { name: "prefers-contrast", value: "no-preference" }, { name: "forced-colors", value: "none" }],
     });
     await media(false); await settle();
-    assert.notEqual(await evaluate("getComputedStyle(document.querySelector('.quota-card')).backgroundImage"), "none");
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('.quota-card')).backgroundImage"), "none");
+    assert.equal(await page.inputValue("#opacityRange"), "98");
+    for (const selector of [".accounts", ".quota-card"]) {
+      assert.deepEqual(await page.locator(selector).evaluate(el => {
+        const style = getComputedStyle(el);
+        return [style.borderRadius, style.boxShadow, style.backgroundColor];
+      }), ["0px", "none", "rgba(0, 0, 0, 0)"]);
+    }
     await media(true); await settle();
     assert.equal(await evaluate("getComputedStyle(document.querySelector('.quota-card')).backgroundImage"), "none");
     await media(false); await settle();
     assert.equal(await evaluate("document.documentElement.scrollWidth > innerWidth"), false);
     assert.equal(await evaluate("getComputedStyle(document.querySelector('.widget')).boxShadow"), "none");
-    assert.equal(await evaluate("getComputedStyle(document.querySelector('.accounts')).paddingLeft"), "6px");
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('.accounts')).paddingLeft"), "0px");
     assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('.account-row')).filter(row => {
       const label = row.querySelector('.account-label').getBoundingClientRect();
       const actions = row.querySelector('.account-row-actions').getBoundingClientRect();
@@ -1153,7 +1172,7 @@ async function run() {
     assert.equal(await evaluate("document.querySelector('#launchAtLogin').checked"), true);
     assert.equal(await evaluate("document.querySelector('#loginItemStatus').hidden"), false);
     assert.deepEqual(errors, [], "renderer errors");
-    console.log("Panel validation passed: requested layouts/interactions, shared macOS glass widget, quota cards/details, switch/reauth, manual refresh, anchored controls and no hidden quota polling. Mock APIs only.");
+    console.log("Panel validation passed: requested layouts/interactions, shared flat desktop widget, quota cards/details, switch/reauth, manual refresh, anchored controls and no hidden quota polling. Mock APIs only.");
     console.log(`Screenshots: ${output}`);
   } finally {
     await close();
