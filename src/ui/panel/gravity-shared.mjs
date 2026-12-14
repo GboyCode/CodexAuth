@@ -1,5 +1,6 @@
 import { api, createAccountList, node, setText, t } from "../shared/ui.mjs";
 import { createQuotaPreview, geminiQuota } from "../shared/meters.mjs";
+import { state } from "./context.mjs";
 import { createGravityUsage, renderGeminiDetails } from "./gravity-usage.mjs";
 import { formatDate, showToast, withAction } from "./feedback.mjs";
 
@@ -212,9 +213,12 @@ export function createGravityShared() {
     el("SaveCurrentBtn").hidden = !canSaveCurrent;
     el("AuthAddBtn").disabled = busyLogin;
 
+    const restartOnSwitch = state.snapshot?.settings?.restartAfterSwitch !== false;
     const hint = current?.error ? t(current.error)
       : !cli?.installed ? t("请先安装官方 Antigravity CLI。")
-      : accounts.length ? t("切换账号会更新本机 Antigravity 登录并重启桌面端，保留共享的项目列表与对话目录。")
+      : accounts.length ? (restartOnSwitch
+        ? t("切换账号会更新本机 Antigravity 登录并重启桌面端，保留共享的项目列表与对话目录。")
+        : t("切换账号会更新本机 Antigravity 登录；需手动重启 Antigravity 桌面端生效。"))
       : current?.signedIn ? t("检测到当前本机已登录，可先保存当前账号，再通过粘贴授权码添加更多账号。")
       : t("点击「添加账号」，在浏览器完成 Google 登录并粘贴授权码即可绑定。");
     setText(el("SharedHint"), hint);
@@ -249,10 +253,11 @@ export function createGravityShared() {
   }
 
   async function switchAccount(account, button) {
+    const restart = state.snapshot?.settings?.restartAfterSwitch !== false;
     await withAction(button, t("切换中"), async () => {
-      const next = await api.gravityAuthSwitch(account.id, true);
+      const next = await api.gravityAuthSwitch(account.id, restart);
       snapshot = next;
-      showToast(next.desktop?.installed
+      showToast(restart && next.desktop?.installed
         ? t("已切换 Antigravity 账号并重启客户端")
         : t("已切换 Antigravity 账号"));
     });

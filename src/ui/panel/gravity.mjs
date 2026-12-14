@@ -32,4 +32,5 @@ export function wireGravity() {
   window.addEventListener("focus", () => refreshGravity());
   document.addEventListener("visibilitychange", () => refreshGravity());
   document.addEventListener("languagechange", () => refreshGravity());
+  document.addEventListener("settingschange", () => shared?.paint());
 }

@@ -101,6 +101,8 @@ pub fn update(app: &AppHandle, a: &V) -> Result<()> {
                         }
                     }
                     "quit" => quit(app),
+                    #[cfg(windows)]
+                    "gravity-restart" => action(app, "gravity:restart", json!([])),
                     "restart" => action(app, "codex:restart", json!([])),
                     "autostart" => {
                         let enabled =
@@ -110,7 +112,10 @@ pub fn update(app: &AppHandle, a: &V) -> Result<()> {
                     _ => {
                         #[cfg(windows)]
                         if let Some(key) = id.strip_prefix("gravity-switch-") {
-                            action(app, "gravity:auth-switch", json!([key, true]));
+                            let restart = app.state::<Shell>().settings.lock().unwrap()
+                                ["restartAfterSwitch"]
+                                != false;
+                            action(app, "gravity:auth-switch", json!([key, restart]));
                             return;
                         }
                         #[cfg(windows)]
@@ -146,7 +151,16 @@ pub fn update(app: &AppHandle, a: &V) -> Result<()> {
         && app
             .get_webview_window("widget")
             .is_some_and(|w| w.is_visible().unwrap_or(false));
-    let key = json!([accounts, en, s["launchAtLogin"], a[2], visible, a[4]]);
+    let restart_after = s["restartAfterSwitch"] != false;
+    let key = json!([
+        accounts,
+        en,
+        s["launchAtLogin"],
+        restart_after,
+        a[2],
+        visible,
+        a[4]
+    ]);
     if *shell.menu.lock().unwrap() == key {
         return Ok(());
     }
@@ -183,7 +197,11 @@ pub fn update(app: &AppHandle, a: &V) -> Result<()> {
     }
     let sub = Submenu::new(
         app,
-        label("切换账号并重启", "Switch account and restart"),
+        if restart_after {
+            label("切换账号并重启", "Switch account and restart")
+        } else {
+            label("切换账号", "Switch account")
+        },
         !accounts.is_empty(),
     )?;
     for account in accounts {
@@ -220,6 +238,10 @@ pub fn update(app: &AppHandle, a: &V) -> Result<()> {
                 gravity.append(&item(&format!("gravity-{id}"), name)?)?;
             }
         }
+        gravity.append(&item(
+            "gravity-restart",
+            label("重启 Antigravity", "Restart Antigravity"),
+        )?)?;
         menu.append(&gravity)?;
     }
     menu.append(&item(

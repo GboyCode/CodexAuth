@@ -67,6 +67,8 @@ pub enum GravityEvent {
         usage: Option<UsageSnapshot>,
     },
     ManualUsageCompleted {
+        account_id: Option<String>,
+        digest: Option<String>,
         result: Result<UsageSnapshot>,
         reply: Option<Answer>,
     },

@@ -484,7 +484,11 @@ impl Core {
             .as_u64()
             .filter(|n| (1..=300).contains(n))
             .unwrap_or(30);
-        let details = json!({"targetLabel":self.store.rows()[self.store.pos(&target.id)?]["displayName"],"taskCount":batch.as_array().map_or(0,|a|a.iter().filter(|j|j["switchOnly"]!=true).count()),"usesReset":!target.credit.is_null(),"authRevoked":revoked,"seconds":seconds});
+        #[cfg(windows)]
+        if self.gravity_auto.counting() {
+            return Ok(());
+        }
+        let details = json!({"provider":"codex","targetLabel":self.store.rows()[self.store.pos(&target.id)?]["displayName"],"taskCount":batch.as_array().map_or(0,|a|a.iter().filter(|j|j["switchOnly"]!=true).count()),"usesReset":!target.credit.is_null(),"authRevoked":revoked,"seconds":seconds});
         self.ui("countdown", json!([]))?;
         self.recovery.warning = Some(Warning {
             source,

@@ -28,8 +28,11 @@ function accountRow(id) {
     try {
       if (id === "primary") await api.gravityOpen("primary");
       else {
-        await api.gravityAuthSwitch(id, true);
-        if (widgetState.gravity) showToast(t("已切换 Antigravity 账号并重启客户端"));
+        const restart = (snapshot?.restartAfterSwitch ?? widgetState.restartAfterSwitch) !== false;
+        await api.gravityAuthSwitch(id, restart);
+        if (widgetState.gravity) {
+          showToast(restart ? t("已切换 Antigravity 账号并重启客户端") : t("已切换 Antigravity 账号"));
+        }
       }
     } catch (err) {
       if (widgetState.gravity) showToast(err.message);

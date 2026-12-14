@@ -25,6 +25,7 @@ function syncPinLabels() {
 }
 
 function render(snapshot, dashboard) {
+  widgetState.restartAfterSwitch = snapshot?.settings?.restartAfterSwitch !== false;
   if (window.CodexI18n.setLanguage(snapshot?.settings?.language)) {
     syncPinLabels();
     syncRestartButton();
@@ -111,6 +112,11 @@ api.onStateChanged(payload => {
   if (document.hidden) return;
   if (widgetState.gravity) {
     if (payload?.scope === "gravity") refreshGravityQuick();
+    else if (payload?.scope === "accounts") {
+      api.getState(true).then(s => {
+        widgetState.restartAfterSwitch = s?.settings?.restartAfterSwitch !== false;
+      }).catch(() => {});
+    }
     return;
   }
   if (payload?.scope === "account-quota") {

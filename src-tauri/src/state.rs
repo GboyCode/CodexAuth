@@ -33,6 +33,14 @@ impl Core {
         }
         let invalidate =
             patch.get("autoResetOnWeeklyLimit").is_some() || patch["autoSwitchOnLimit"] == false;
+        #[cfg(windows)]
+        let gravity_cancel = patch["autoSwitchOnLimit"] == false;
+        #[cfg(windows)]
+        let gravity_re_enabled =
+            patch["autoSwitchOnLimit"] == true && self.store.setting("autoSwitchOnLimit") != true;
+        #[cfg(windows)]
+        let gravity_refresh_now =
+            patch["autoRefreshQuota"] == true && self.store.setting("autoRefreshQuota") == false;
         self.store.edit(|idx| {
             idx["settings"]
                 .as_object_mut()
@@ -42,6 +50,21 @@ impl Core {
         })?;
         if invalidate {
             self.invalidate()?
+        }
+        #[cfg(windows)]
+        {
+            if gravity_cancel {
+                let _ = self.cancel_gravity_countdown(false);
+            }
+            if gravity_re_enabled {
+                self.gravity_auto.dismissed.clear();
+                if self.store.setting("autoRefreshQuota") != false {
+                    self.gravity_auto.next_refresh = ms() + 1500;
+                }
+            }
+            if gravity_refresh_now {
+                self.gravity_auto.next_refresh = ms() + 1500;
+            }
         }
         Ok(())
     }

@@ -33,7 +33,7 @@ export function renderSettings(snapshot) {
     input.checked = input.value === language;
     input.closest(".language-option").classList.toggle("active", input.checked);
   });
-  els.quotaModeHint.textContent = t("后台额度刷新和定时保活可分别关闭。手动查询、自动切换、Windows 订阅检查与更新检查独立运行。");
+  els.quotaModeHint.textContent = t("后台额度刷新和定时保活可分别关闭；Antigravity 后台仅刷新当前登录账号额度。手动查询、自动切换、Windows 订阅检查与更新检查独立运行。");
   if (els.restartAfterSwitch) {
     els.restartAfterSwitch.checked = snapshot?.settings?.restartAfterSwitch !== false;
   }
@@ -63,6 +63,7 @@ export function renderSettings(snapshot) {
   els.autoRecoveryStatus.textContent = !supported ? t("自动切换与续任务仅支持 Windows 桌面版。") : showNotice ? t(recovery.message) : "";
   els.switchEffect.textContent = snapshot?.settings?.restartAfterSwitch !== false
     ? t("切换账号将重启 Codex") : t("切换后需手动重启 Codex 才能生效");
+  document.dispatchEvent(new Event("settingschange"));
 }
 
 export function wireSettings(render) {
@@ -80,8 +81,13 @@ export function wireSettings(render) {
       if (hadFocus && document.activeElement === document.body) input.focus({ preventScroll: true });
     }
   }));
-  els.settingsBtn.addEventListener("click", () => els.settingsDialog.showModal());
-  els.autoRecoverySummary.addEventListener("click", () => els.settingsDialog.showModal());
+  function syncRestartHint() {
+    if (!els.restartBtn) return;
+    const isGravity = ["gravity", "gravityUsage"].includes(state.activePage) && api.gravityRestart;
+    els.restartBtn.title = isGravity ? t("重启 Antigravity") : t("重启 Codex");
+  }
+  els.settingsBtn.addEventListener("click", () => { syncRestartHint(); els.settingsDialog.showModal(); });
+  els.autoRecoverySummary.addEventListener("click", () => { syncRestartHint(); els.settingsDialog.showModal(); });
 
   function bindToggle(key, message) {
     const input = els[key];

@@ -116,7 +116,7 @@ async function run() {
       while (document.querySelector('#pinBtn').disabled) await new Promise(resolve => setTimeout(resolve, 0));
     })()`);
     assert.equal(await evaluate(`document.body.classList.contains('pinned')`), false, "failed pinning restores the unlocked UI");
-    const heightForAccounts = count => 318 + 39 * (Math.max(count, 2) - 1);
+    const heightForAccounts = count => 377 + 48 * (Math.max(count, 2) - 1);
 
     await evaluate(`widgetFixture.allAccounts = [...widgetFixture.snapshot.accounts]`);
     for (const count of [2, 7]) {

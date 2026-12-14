@@ -101,6 +101,8 @@ pub struct Core {
     pub gravity_cli: Option<crate::antigravity::cli::CliInfo>,
     #[cfg(windows)]
     pub gravity_usage_jobs: u32,
+    #[cfg(windows)]
+    pub gravity_auto: crate::antigravity::GravityAuto,
     pub client_version: V,
     pub cache: Option<(String, i64, V)>,
     pub update_pending: bool,
@@ -138,6 +140,8 @@ impl Core {
             gravity_cli: None,
             #[cfg(windows)]
             gravity_usage_jobs: 0,
+            #[cfg(windows)]
+            gravity_auto: crate::antigravity::GravityAuto::new(),
         }
     }
     pub fn tr<'a>(&self, zh: &'a str, en: &'a str) -> &'a str {
@@ -215,8 +219,11 @@ impl Core {
                     self.end_login("cancelled", "已取消登录。")
                 }
                 #[cfg(windows)]
-                if self.gravity_flow.busy() {
-                    self.gravity_flow.cancel("cancelled", "已取消登录。");
+                {
+                    let _ = self.cancel_gravity_countdown(false);
+                    if self.gravity_flow.busy() {
+                        self.gravity_flow.cancel("cancelled", "已取消登录。");
+                    }
                 }
                 return Ok(V::Null);
             }
@@ -300,8 +307,20 @@ impl Core {
                 self.menu()?;
                 return Ok(V::Null);
             }
-            "recovery-countdown:ready" => return self.ready_countdown(),
-            "recovery-countdown:cancel" | "countdownClosed" => return self.cancel_countdown(),
+            "recovery-countdown:ready" => {
+                #[cfg(windows)]
+                if self.gravity_auto.counting() {
+                    return self.ready_gravity_countdown();
+                }
+                return self.ready_countdown();
+            }
+            "recovery-countdown:cancel" | "countdownClosed" => {
+                #[cfg(windows)]
+                if self.gravity_auto.counting() {
+                    return self.cancel_gravity_countdown(true);
+                }
+                return self.cancel_countdown();
+            }
             _ => return Err("操作不可用。".into()),
         }
         self.changed();

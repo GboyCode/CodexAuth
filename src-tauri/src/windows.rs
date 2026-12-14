@@ -69,8 +69,8 @@ pub fn build(app: &AppHandle, label: &str, page: &str) -> Result<Window> {
             .resizable(false);
         b = match label {
             "widget" if cfg!(windows) => b
-                .inner_size(288., 357.)
-                .min_inner_size(288., 357.)
+                .inner_size(288., 425.)
+                .min_inner_size(288., 425.)
                 .max_inner_size(620., 4096.)
                 .resizable(true)
                 .always_on_top(false),
@@ -192,8 +192,8 @@ pub fn restore(w: &Window, key: &str) -> Result<()> {
         wide = ((b["width"].as_f64().unwrap_or(288.) * s) as i32)
             .clamp((288. * s) as i32, (620. * s) as i32)
             .min(width);
-        high = ((b["height"].as_f64().unwrap_or(357.) * s) as i32)
-            .max((357. * s) as i32)
+        high = ((b["height"].as_f64().unwrap_or(425.) * s) as i32)
+            .max((425. * s) as i32)
             .min(height);
         w.set_size(PhysicalSize::new(wide as u32, high as u32))?;
     }
@@ -330,7 +330,7 @@ pub fn widget(w: &Window, op: &str, a: &V) -> Result<V> {
                     } else {
                         0
                     })
-                .max((357. * s) as i32)
+                .max((425. * s) as i32)
                 .min(work(w)?.3);
                 let x = p.x + if dir.contains('w') { wide - width } else { 0 };
                 let y = p.y + if dir.contains('n') { high - height } else { 0 };

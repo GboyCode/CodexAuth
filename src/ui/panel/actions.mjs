@@ -86,10 +86,16 @@ export function wireAccountActions({ render, refresh }) {
     showToast(t("已删除本地账号"));
   }
 
-  async function restartCodex() {
+  async function restartAgent() {
+    const isGravity = ["gravity", "gravityUsage"].includes(state.activePage) && api.gravityRestart;
     await withAction(els.restartBtn, t("重启中"), async () => {
-      await api.restartCodex();
-      showToast(t("已发送重启命令"));
+      if (isGravity) {
+        await api.gravityRestart();
+        showToast(t("已重启 Antigravity"));
+      } else {
+        await api.restartCodex();
+        showToast(t("已发送重启命令"));
+      }
     });
   }
 
@@ -143,7 +149,7 @@ export function wireAccountActions({ render, refresh }) {
   els.renameAccountBtn.addEventListener("click", () => withMenuAccount(renameAccount));
   els.reauthAccountBtn.addEventListener("click", () => withMenuAccount((account) => reauthAccount(account, els.reauthAccountBtn)));
   els.deleteAccountBtn.addEventListener("click", () => withMenuAccount(confirmDelete));
-  els.restartBtn.addEventListener("click", () => restartCodex());
+  els.restartBtn.addEventListener("click", () => restartAgent());
   els.confirmDialog.addEventListener("close", () => {
     if (els.confirmDialog.returnValue === "ok") {
       deletePendingAccount().catch((error) => showToast(error.message));

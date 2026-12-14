@@ -71,9 +71,9 @@ button {
 .label {
   margin: 0;
   color: var(--accent);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
 }
 
@@ -460,7 +460,7 @@ button:not(:disabled):active { transform: scale(0.975); }
 
 .account-card {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 244px 198px;
+  grid-template-columns: minmax(0, 1fr) 244px 204px;
   gap: 16px;
   align-items: center;
   padding: 12px 14px;
@@ -510,10 +510,10 @@ button:not(:disabled):active { transform: scale(0.975); }
   flex-shrink: 0;
   border: 1px solid #d4d4d8;
   border-radius: 999px;
-  padding: 2px 7px;
+  padding: 2px 8px;
   color: var(--accent);
   background: var(--accent-soft);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
 }
 
@@ -522,11 +522,11 @@ button:not(:disabled):active { transform: scale(0.975); }
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 54px;
+  min-width: 56px;
   min-height: var(--compact-button-height);
   border-radius: var(--compact-button-radius);
   padding: 0 10px;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
 }
@@ -546,7 +546,7 @@ button:not(:disabled):active { transform: scale(0.975); }
   display: grid;
   gap: 2px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 .account-meta span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -678,7 +678,7 @@ button:not(:disabled):active { transform: scale(0.975); }
 .app-about { font-size: 13px; }
 .about-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
 .about-heading strong { font-weight: 600; }
-.about-version { padding: 2px 7px; border-radius: 5px; background: var(--accent-soft); color: var(--accent); font-size: 11px; white-space: nowrap; }
+.about-version { padding: 2px 7px; border-radius: 5px; background: var(--accent-soft); color: var(--accent); font-size: 12px; white-space: nowrap; }
 
 .toggle-row {
   display: flex;
@@ -869,7 +869,7 @@ code {
   min-width: var(--action-primary-w);
   padding: 0 10px;
   border-radius: var(--compact-button-radius);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
@@ -967,14 +967,14 @@ code {
   padding: 2px 6px;
   color: var(--accent);
   background: var(--accent-soft);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
 }
 
 .all-account-status {
   margin: 0;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -1018,8 +1018,8 @@ code {
 .all-account-meter-foot {
   margin: 0;
   color: var(--muted);
-  font-size: 11px;
-  line-height: 1.35;
+  font-size: 12px;
+  line-height: 1.4;
   overflow-wrap: anywhere;
 }
 
@@ -1033,7 +1033,7 @@ code {
   border-top: 1px solid var(--line-soft);
   padding-top: 8px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -1184,18 +1184,18 @@ code {
 .current-account-identity { min-width: 0; }
 .current-account-bar .label { color: #d4d4d8; }
 .current-account-bar h2 { margin: 5px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 18px; }
-.status-link { flex-shrink: 0; min-height: var(--button-height); border: 1px solid #ffffff40; border-radius: var(--button-radius); padding: 0 12px; background: #ffffff14; color: #fff; font-size: 12px; font-weight: 500; }
+.status-link { flex-shrink: 0; min-height: var(--button-height); border: 1px solid #ffffff40; border-radius: var(--button-radius); padding: 0 12px; background: #ffffff14; color: #fff; font-size: 13px; font-weight: 500; }
 .status-link:not(:disabled):hover { background: #ffffff24; border-color: #ffffff66; }
 .account-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .toolbar-actions { display: flex; align-items: center; gap: var(--action-gap); }
 .account-toolbar h2 { margin: 0; font-size: 16px; }
 .count-label { margin-left: 5px; color: var(--muted); font-size: 13px; font-weight: 400; }
 .toolbar-actions :is(.primary-btn, .ghost-btn) { font-size: 13px; }
-.action-hint { margin: 9px 0 12px; color: var(--muted); font-size: 12px; }
+.action-hint { margin: 9px 0 12px; color: var(--muted); font-size: 13px; }
 .account-quota-preview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .account-quota-preview span, .account-quota-preview strong { display: block; white-space: nowrap; }
-.account-quota-preview span { color: var(--muted); font-size: 11px; margin-bottom: 3px; }
-.account-quota-preview strong { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.account-quota-preview span { color: var(--muted); font-size: 12px; margin-bottom: 3px; }
+.account-quota-preview strong { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .account-actions .account-action { flex: 0 0 auto; }
 .account-detail-status { color: var(--muted); font-size: 12px; margin-bottom: 12px; overflow-wrap: anywhere; }
 .account-quota-details > .account-action { margin-bottom: 12px; }
@@ -1233,6 +1233,7 @@ html[lang="en"] .account-card { grid-template-columns: minmax(0, 1fr) 240px 240p
 .settings-section .toggle-row { justify-content: space-between; gap: 16px; min-height: 42px; margin: 0; padding: 8px 0; font-size: 13px; }
 .settings-section .toggle-row input { flex-shrink: 0; margin: 0; }
 .setting-note { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; font-weight: 400; }
+.codex-only-tag { display: inline-block; margin-left: 6px; padding: 0 6px; border: 1px solid var(--line-soft); border-radius: 999px; background: var(--accent-soft); color: var(--muted); font-size: 12px; font-weight: 500; line-height: 18px; vertical-align: 1px; }
 .settings-section .reset-card-setting { margin-top: 4px; }
 .settings-section .toggle-row:has(:disabled) { color: var(--muted); }
 .settings-section .toggle-row input:disabled { cursor: not-allowed; opacity: 0.5; }
@@ -1269,7 +1270,7 @@ html[lang="en"] .account-card { grid-template-columns: minmax(0, 1fr) 240px 240p
 :is(button, a, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .current-account-bar button:focus-visible { outline-color: #fff; }
 @media (max-width: 900px) {
-  .account-card { grid-template-columns: minmax(0, 1fr) 210px 198px; gap: 10px; }
+  .account-card { grid-template-columns: minmax(0, 1fr) 206px 204px; gap: 10px; }
   .account-quota-preview { gap: 12px; }
 }
 @media (max-width: 640px) {
@@ -1290,7 +1291,7 @@ html.mac-platform [data-windows-only] { display: none !important; }
 .gravity-hero-meta {
   margin: 0;
   color: #d4d4d8;
-  font-size: 11px;
+  font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

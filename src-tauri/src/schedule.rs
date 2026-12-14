@@ -215,7 +215,15 @@ impl Core {
             }
             self.schedule.recovery = ms() + if self.recovery.counting() { 500 } else { 3000 };
         }
+        #[cfg(windows)]
+        if !self.recovery.counting() {
+            self.gravity_tick(elapsed);
+        }
         if self.recovery.counting() {
+            return;
+        }
+        #[cfg(windows)]
+        if self.gravity_auto.counting() {
             return;
         }
         if t >= self.schedule.logs {

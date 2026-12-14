@@ -4,11 +4,22 @@ const seconds = document.querySelector("#seconds");
 const card = document.querySelector("main");
 const cancel = document.querySelector("#cancelBtn");
 const title = document.querySelector("#title");
+const badge = document.querySelector("#countdownBadge");
 let lastState = null;
 function render(state) {
   if (!state) return;
   lastState = state;
   seconds.textContent = state.seconds;
+  if (state.provider === "antigravity") {
+    title.textContent = t("Antigravity 额度用尽");
+    if (badge) badge.textContent = state.restart === false ? t("切换 Antigravity") : t("重启 Antigravity");
+    document.querySelector("#countdownAction").textContent = t("秒后切换账号");
+    card.title = state.restart === false
+      ? t("切换到 {0}（不重启客户端）", state.targetLabel)
+      : t("切换到 {0} 并重启 Antigravity（不自动续任务）", state.targetLabel);
+    return;
+  }
+  if (badge) badge.textContent = t("重启 Codex");
   title.textContent = state.usesReset
     ? t("将使用 1 张重置卡")
     : state.authRevoked

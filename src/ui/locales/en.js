@@ -564,7 +564,23 @@
     "无法连接 Google 登录服务，请检查网络或代理设置。": "Could not reach Google sign-in. Check your network or proxy settings.",
     "Google 登录未完成，请重试。": "Google sign-in did not complete. Try again.",
     "登录已超时，请重新发起并尽快粘贴授权码。": "Sign-in timed out. Start again and paste the auth code promptly.",
-    "无法关闭 Antigravity 主窗口，请手动退出后重试。": "Could not close the main Antigravity window. Quit it manually and try again."
+    "无法关闭 Antigravity 主窗口，请手动退出后重试。": "Could not close the main Antigravity window. Quit it manually and try again.",
+    "重启 Agent": "Restart Agent",
+    "切换后重启 Agent": "Restart Agent after switching",
+    "仅 Codex": "Codex only",
+    "Codex 全账号 1–2 小时错时更新；Antigravity 当前账号 30–60 分钟更新，到点自动复核": "Codex checks all accounts every 1–2h staggered; Antigravity checks the active account every 30–60m and rechecks on reset",
+    "Codex 自动切号并续任务；Antigravity 额度归零时弹窗倒计时按缓存切号（不续任务）": "Codex switches and resumes tasks; Antigravity shows a countdown on 0% quota and switches by cached quota (no task resume)",
+    "倒计时内可取消。Codex 切换后重启并继续原任务；Antigravity 仅按上次缓存额度选号切换，不自动续任务。": "Cancelable during the countdown. Codex restarts and resumes tasks; Antigravity switches by cached quota without resuming tasks.",
+    "Codex 优先顺序：Plus → 有五小时限制的 Business → 仅周额度的 Business → 限制不明确的 Business → 其他套餐。同类优先重置更近、剩余额度更多的账号；无记录账号在同类有重置记录的账号之后尝试。": "Codex priority: Plus → 5-hour-limited Business → weekly-only Business → unspecified Business → other plans. Within a tier, prefer sooner resets and higher remaining quota; accounts without reset history are tried after ones with history.",
+    "Antigravity 优先顺序：跳过缓存已耗尽的账号，优先选择有可用额度缓存且剩余更高的备用号，其次尝试尚无缓存的备用号。": "Antigravity priority: skip accounts cached as depleted, prefer backups with higher cached remaining quota, then fall back to unchecked accounts.",
+    "未重置且剩余不超过 2%，或已确认耗尽的账号会跳过；Codex 切换后会核验实际额度，其他本地任务运行时暂缓切换。手动暂停、目标预算用完或任务完成后不自动继续；取消后不重试同一次中断。": "Accounts at or below 2% remaining before reset or confirmed depleted are skipped. Codex verifies live quota after switching and waits while other local tasks run. Manually paused, budget-limited, or completed tasks are not resumed; canceling does not retry the same interruption.",
+    "用卡仅适用于 Codex 且需开启自动切换。所有账号均不可用时，为周额度耗尽的备用账号用卡，用卡前可取消。优先 Plus → 有五小时限制的 Business → 仅周额度的 Business；同类优先最早到期的卡。仅五小时额度用尽不用卡，结果未确认时暂停用卡。": "Reset cards apply to Codex only and require auto-switch. When no accounts are available, a card is redeemed for a weekly-depleted backup account (cancelable before redemption). Priority: Plus → 5-hour-limited Business → weekly-only Business, earliest-expiring card first. Cards are not used for 5-hour limits alone and pause if an outcome is unconfirmed.",
+    "后台额度刷新和定时保活可分别关闭；Antigravity 后台仅刷新当前登录账号额度。手动查询、自动切换、Windows 订阅检查与更新检查独立运行。": "Background quota refresh and token keep-alive can be toggled separately; Antigravity only refreshes the active signed-in account in the background. Manual checks, auto-switch, Windows subscription checks, and update checks run independently.",
+    "切换账号会更新本机 Antigravity 登录；需手动重启 Antigravity 桌面端生效。": "Switching updates the local Antigravity sign-in; restart the Antigravity desktop app manually to apply.",
+    "Antigravity 额度用尽": "Antigravity depleted",
+    "切换 Antigravity": "Switch Antigravity",
+    "切换到 {0}（不重启客户端）": "Switch to {0} without restarting",
+    "切换到 {0} 并重启 Antigravity（不自动续任务）": "Switch to {0} and restart Antigravity (without resuming tasks)"
   };
   if (typeof module === "object" && module.exports) module.exports = messages;
   else root.CodexEnglish = messages;

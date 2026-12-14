@@ -4,15 +4,17 @@
 //!
 //! Legacy profiles are read only to exclude their windows from main-app restarts.
 pub mod auth_flow;
+pub mod auto;
 pub mod cli;
 pub mod cred;
 pub mod vault;
 use crate::{
-    auth::text,
+    auth::{ms, text},
     engine::{answer, Answer, Core},
     store, Result,
 };
 pub use auth_flow::{AuthFlow, GravityEvent};
+pub use auto::GravityAuto;
 use cogravity_core as co;
 use serde::Deserialize;
 use serde_json::{json, Value as V};
@@ -22,6 +24,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 
@@ -119,7 +122,11 @@ impl Core {
         account_id: Option<String>,
         digest: Option<String>,
     ) {
-        if self.gravity_usage_jobs > 0 || !cli_info.installed || !cli_info.supports_usage {
+        if !cli_info.installed || !cli_info.supports_usage {
+            return;
+        }
+        if self.gravity_usage_jobs > 0 {
+            self.gravity_auto.pending_refresh = Some((account_id, digest));
             return;
         }
         self.gravity_usage_jobs += 1;
@@ -137,10 +144,16 @@ impl Core {
     }
 
     pub fn gravity_usage_async(&mut self, reply: Option<Answer>) {
-        if let Err(e) = self.gravity_root().and_then(|_| self.gravity_home()) {
-            answer(reply, Err(e));
-            return;
-        }
+        let (root, home) = match self
+            .gravity_root()
+            .and_then(|r| Ok((r, self.gravity_home()?)))
+        {
+            Ok(pair) => pair,
+            Err(e) => {
+                answer(reply, Err(e));
+                return;
+            }
+        };
         let cli_info = self.ensure_cli(false);
         if !cli_info.installed {
             answer(
@@ -156,12 +169,27 @@ impl Core {
             );
             return;
         }
+        let (started_id, started_digest) = cred::read_native_credential(&home)
+            .ok()
+            .flatten()
+            .map(|c| {
+                let id = vault::load(&root)
+                    .ok()
+                    .and_then(|v| vault::find_matching(&v, &c).map(|i| v.accounts[i].id.clone()));
+                (id, Some(c.digest))
+            })
+            .unwrap_or((None, None));
         self.gravity_usage_jobs += 1;
         let tx = self.tx.clone();
         thread::spawn(move || {
             let result = cli::fetch_usage(&cli_info);
             let _ = tx.send(crate::engine::Event::Gravity(Box::new(
-                GravityEvent::ManualUsageCompleted { result, reply },
+                GravityEvent::ManualUsageCompleted {
+                    account_id: started_id,
+                    digest: started_digest,
+                    result,
+                    reply,
+                },
             )));
         });
     }
@@ -284,6 +312,7 @@ impl Core {
             "selectedAccountId": vault.selected_account_id,
             "login": self.gravity_flow.view(),
             "usageBusy": self.gravity_usage_jobs > 0,
+            "restartAfterSwitch": self.store.setting("restartAfterSwitch") != false,
         }))
     }
 
@@ -318,6 +347,7 @@ impl Core {
                 self.build_gravity_auth_state(false)
             }
             "gravity:auth-login-start" => {
+                let _ = self.cancel_gravity_countdown(false);
                 let cli_info = self.ensure_cli(true);
                 if !cli_info.installed {
                     return Err("尚未安装官方 Antigravity CLI (agy)，请先前往官方页面安装。".into());
@@ -384,85 +414,12 @@ impl Core {
                 Ok(self.gravity_flow.view())
             }
             "gravity:auth-switch" => {
-                if self.gravity_flow.busy() {
-                    return Err("请先完成或取消当前的登录流程。".into());
-                }
+                let _ = self.cancel_gravity_countdown(false);
                 let id = text(&args[0]);
-                let restart = args[1] != false;
-                let mut vault = vault::load(&root)?;
-                let target_idx = vault
-                    .accounts
-                    .iter()
-                    .position(|a| a.id == id)
-                    .ok_or("找不到该账号。")?;
-                let target_cred = vault::decrypt_credentials(&vault.accounts[target_idx])?;
-                let target_digest = target_cred.digest.clone();
-
-                let prev_raw = cred::read_native_raw(&home)?.map(|(raw, _)| raw);
-                let prev_cred = prev_raw
-                    .as_deref()
-                    .and_then(|raw| cred::parse_native_credential(raw).ok());
-                if let Some(ref prev) = prev_cred {
-                    if let Some(prev_idx) = vault::find_matching(&vault, prev) {
-                        vault::sync_credential(&mut vault.accounts[prev_idx], prev);
-                    } else {
-                        // Preserve an unsaved live Antigravity login in the vault before overwriting it.
-                        let _ = vault::upsert_account(&mut vault, prev, None, None, None, false);
-                    }
-                }
-
-                let exe = Self::resolve_gravity_exe();
-                let spaces = load(&root)?;
-                if restart {
-                    if let Some(ref exe_path) = exe {
-                        auth_flow::stop_primary_antigravity(&root, &spaces, exe_path)?;
-                    }
-                }
-
-                // Re-read after stopping desktop so a same-account token refresh during shutdown
-                // is preserved instead of causing a spurious conflict, while external account
-                // changes still abort safely.
-                let live_raw = cred::read_native_raw(&home)?.map(|(raw, _)| raw);
-                let expected_raw = if live_raw.as_deref() == prev_raw.as_deref() {
-                    prev_raw
-                } else {
-                    let live_cred = live_raw
-                        .as_deref()
-                        .and_then(|raw| cred::parse_native_credential(raw).ok());
-                    match (&prev_cred, &live_cred) {
-                        (Some(before), Some(after)) if cred::same_account(before, after) => {
-                            if let Some(prev_idx) = vault::find_matching(&vault, after) {
-                                vault::sync_credential(&mut vault.accounts[prev_idx], after);
-                            }
-                            live_raw
-                        }
-                        _ => return Err(cred::CREDENTIAL_CONFLICT.into()),
-                    }
-                };
-
-                cred::compare_and_write_native(
-                    &home,
-                    &target_cred.contents,
-                    expected_raw.as_deref().map(String::as_str),
-                )?;
-
-                vault.selected_account_id = Some(id.to_owned());
-                vault::save(&root, &vault)?;
-
-                if restart {
-                    if let Some(ref exe_path) = exe {
-                        launch_primary(exe_path)?;
-                    }
-                }
-
-                let cli_info = self.ensure_cli(false);
-                self.spawn_gravity_usage_refresh(
-                    cli_info,
-                    Some(id.to_owned()),
-                    Some(target_digest),
-                );
-                self.emit_gravity_changed();
-                self.build_gravity_auth_state(false)
+                let restart = args[1]
+                    .as_bool()
+                    .unwrap_or_else(|| self.store.setting("restartAfterSwitch") != false);
+                self.switch_gravity_account(id, restart)
             }
             "gravity:auth-rename" => {
                 let mut vault = vault::load(&root)?;
@@ -472,6 +429,7 @@ impl Core {
                 self.build_gravity_auth_state(false)
             }
             "gravity:auth-delete" => {
+                let _ = self.cancel_gravity_countdown(false);
                 let mut vault = vault::load(&root)?;
                 vault::delete_account(&mut vault, text(&args[0]))?;
                 vault::save(&root, &vault)?;
@@ -479,6 +437,7 @@ impl Core {
                 self.build_gravity_auth_state(false)
             }
             "gravity:restart" => {
+                let _ = self.cancel_gravity_countdown(false);
                 let exe = Self::resolve_gravity_exe().ok_or("未找到 Antigravity 桌面版。")?;
                 let spaces = load(&root)?;
                 auth_flow::stop_primary_antigravity(&root, &spaces, &exe)?;
@@ -488,6 +447,303 @@ impl Core {
             }
             _ => Err("操作无效。".into()),
         }
+    }
+
+    fn switch_gravity_account(&mut self, id: &str, restart: bool) -> Result<V> {
+        if self.gravity_flow.busy() {
+            return Err("请先完成或取消当前的登录流程。".into());
+        }
+        let root = self.gravity_root()?;
+        let home = self.gravity_home()?;
+        let mut vault = vault::load(&root)?;
+        let target_idx = vault
+            .accounts
+            .iter()
+            .position(|a| a.id == id)
+            .ok_or("找不到该账号。")?;
+        let target_cred = vault::decrypt_credentials(&vault.accounts[target_idx])?;
+        let target_digest = target_cred.digest.clone();
+
+        let prev_raw = cred::read_native_raw(&home)?.map(|(raw, _)| raw);
+        let prev_cred = prev_raw
+            .as_deref()
+            .and_then(|raw| cred::parse_native_credential(raw).ok());
+        if let Some(ref prev) = prev_cred {
+            if let Some(prev_idx) = vault::find_matching(&vault, prev) {
+                vault::sync_credential(&mut vault.accounts[prev_idx], prev);
+            } else {
+                // Preserve an unsaved live Antigravity login in the vault before overwriting it.
+                let _ = vault::upsert_account(&mut vault, prev, None, None, None, false);
+            }
+        }
+
+        let exe = Self::resolve_gravity_exe();
+        let spaces = load(&root)?;
+        if restart {
+            if let Some(ref exe_path) = exe {
+                auth_flow::stop_primary_antigravity(&root, &spaces, exe_path)?;
+            }
+        }
+
+        // Re-read after stopping desktop so a same-account token refresh during shutdown
+        // is preserved instead of causing a spurious conflict, while external account
+        // changes still abort safely.
+        let live_raw = cred::read_native_raw(&home)?.map(|(raw, _)| raw);
+        let expected_raw = if live_raw.as_deref() == prev_raw.as_deref() {
+            prev_raw
+        } else {
+            let live_cred = live_raw
+                .as_deref()
+                .and_then(|raw| cred::parse_native_credential(raw).ok());
+            match (&prev_cred, &live_cred) {
+                (Some(before), Some(after)) if cred::same_account(before, after) => {
+                    if let Some(prev_idx) = vault::find_matching(&vault, after) {
+                        vault::sync_credential(&mut vault.accounts[prev_idx], after);
+                    }
+                    live_raw
+                }
+                _ => return Err(cred::CREDENTIAL_CONFLICT.into()),
+            }
+        };
+
+        cred::compare_and_write_native(
+            &home,
+            &target_cred.contents,
+            expected_raw.as_deref().map(String::as_str),
+        )?;
+
+        vault.selected_account_id = Some(id.to_owned());
+        vault::save(&root, &vault)?;
+
+        if restart {
+            if let Some(ref exe_path) = exe {
+                launch_primary(exe_path)?;
+            }
+        }
+
+        let cli_info = self.ensure_cli(false);
+        self.spawn_gravity_usage_refresh(cli_info, Some(id.to_owned()), Some(target_digest));
+        self.emit_gravity_changed();
+        self.build_gravity_auth_state(false)
+    }
+
+    pub fn gravity_tick(&mut self, elapsed: i64) {
+        if self.store.profile.isolated {
+            return;
+        }
+        if self.gravity_auto.warning.is_some() {
+            self.tick_gravity_countdown();
+            return;
+        }
+        let t = ms();
+        if elapsed > 60_000 {
+            self.gravity_auto.next_refresh = t + 30_000 + auto::jitter(60_000);
+        }
+        if self.store.setting("autoRefreshQuota") == false
+            || t < self.gravity_auto.next_refresh
+            || self.gravity_flow.busy()
+            || self.gravity_usage_jobs > 0
+        {
+            return;
+        }
+        let (Ok(root), Ok(home)) = (self.gravity_root(), self.gravity_home()) else {
+            self.gravity_auto.next_refresh = t + 1_800_000;
+            return;
+        };
+        let cli_info = self.ensure_cli(false);
+        if !cli_info.installed || !cli_info.supports_usage {
+            self.gravity_auto.next_refresh = t + 1_800_000;
+            return;
+        }
+        let Ok(Some(current)) = cred::read_native_credential(&home) else {
+            self.gravity_auto.next_refresh = t + 900_000;
+            return;
+        };
+        let vault = vault::load(&root).unwrap_or_default();
+        let matched_idx = vault::find_matching(&vault, &current);
+        let matched_id = matched_idx.map(|i| vault.accounts[i].id.clone());
+        let cached_usage = matched_idx.and_then(|i| vault.accounts[i].usage.as_ref());
+        self.gravity_auto.next_refresh = auto::next_refresh_at(cached_usage, t, auto::jitter);
+        self.spawn_gravity_usage_refresh(cli_info, matched_id, Some(current.digest));
+    }
+
+    fn maybe_warn_gravity_switch(
+        &mut self,
+        usage: &vault::UsageSnapshot,
+        expected_id: Option<&str>,
+        expected_digest: Option<&str>,
+    ) {
+        if self.store.profile.isolated
+            || self.store.setting("autoSwitchOnLimit") != true
+            || self.recovery.counting()
+            || self.gravity_auto.counting()
+            || self.gravity_flow.busy()
+            || self.login.busy()
+        {
+            return;
+        }
+        let (Ok(root), Ok(home)) = (self.gravity_root(), self.gravity_home()) else {
+            return;
+        };
+        let Ok(Some(current)) = cred::read_native_credential(&home) else {
+            return;
+        };
+        let Ok(vault) = vault::load(&root) else {
+            return;
+        };
+        let Some(source_idx) = vault::find_matching(&vault, &current) else {
+            return;
+        };
+        let source = &vault.accounts[source_idx];
+        // Ignore stale usage results if the active Antigravity account changed while `agy usage` was running.
+        let still_matches = match (expected_id, expected_digest) {
+            (Some(id), _) => source.id == id,
+            (None, Some(d)) => current.digest == d || source.digest == d,
+            (None, None) => true,
+        };
+        if !still_matches {
+            return;
+        }
+        let now = ms();
+        self.gravity_auto.reconcile_recovery(&source.id, usage, now);
+        let Some(depletion_key) = auto::active_depletion_key(&source.id, usage, now) else {
+            return;
+        };
+        if self.gravity_auto.is_dismissed(&depletion_key) {
+            return;
+        }
+        let Some(target) = auto::select_candidate(&vault.accounts, &source.id, now) else {
+            return;
+        };
+        let seconds = self
+            .store
+            .setting("autoSwitchCountdownSeconds")
+            .as_u64()
+            .filter(|n| (1..=300).contains(n))
+            .unwrap_or(30);
+        let restart = self.store.setting("restartAfterSwitch") != false;
+        let details = json!({
+            "provider": "antigravity",
+            "targetLabel": target.display_name,
+            "taskCount": 0,
+            "usesReset": false,
+            "authRevoked": false,
+            "restart": restart,
+            "seconds": seconds,
+        });
+        if self.ui("countdown", json!([])).is_ok() {
+            self.gravity_auto.warning = Some(auto::GravityWarning {
+                source_id: source.id.clone(),
+                source_digest: current.digest,
+                target_id: target.id.clone(),
+                depletion_key,
+                details,
+                deadline: None,
+                last: now,
+            });
+        }
+    }
+
+    pub fn ready_gravity_countdown(&mut self) -> Result<V> {
+        let Some(w) = &mut self.gravity_auto.warning else {
+            return Ok(V::Null);
+        };
+        let show = w.deadline.is_none();
+        if show {
+            w.deadline = Some(
+                Instant::now() + Duration::from_secs(w.details["seconds"].as_u64().unwrap_or(30)),
+            );
+            w.last = ms();
+        }
+        let details = w.details.clone();
+        if show {
+            self.ui("show", json!([]))?;
+        }
+        Ok(details)
+    }
+
+    pub fn cancel_gravity_countdown(&mut self, remember_dismiss: bool) -> Result<V> {
+        let Some(w) = self.gravity_auto.warning.take() else {
+            return Ok(json!(false));
+        };
+        let _ = self.ui("destroy", json!([]));
+        if remember_dismiss {
+            self.gravity_auto.dismiss(w.depletion_key);
+        }
+        Ok(json!(true))
+    }
+
+    fn tick_gravity_countdown(&mut self) {
+        let Some(w) = self.gravity_auto.warning.as_mut() else {
+            return;
+        };
+        let gap = ms() - w.last;
+        let Some(deadline) = w.deadline else {
+            if gap > 10_000 {
+                let _ = self.cancel_gravity_countdown(false);
+            }
+            return;
+        };
+        if !(0..=5_000).contains(&gap) {
+            let _ = self.cancel_gravity_countdown(false);
+            return;
+        }
+        w.last = ms();
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .as_secs_f64()
+            .ceil() as u64;
+        w.details["seconds"] = json!(left);
+        let details = w.details.clone();
+        if self.ui("visible", json!(["countdown"])).ok() != Some(json!(true)) {
+            let _ = self.cancel_gravity_countdown(true);
+            return;
+        }
+        if left > 0 {
+            let _ = self.ui(
+                "emit",
+                json!(["countdown", "recovery-countdown:changed", details]),
+            );
+            return;
+        }
+        let Some(w) = self.gravity_auto.warning.take() else {
+            return;
+        };
+        let _ = self.ui("destroy", json!([]));
+        self.gravity_auto.dismiss(w.depletion_key);
+        if self.store.setting("autoSwitchOnLimit") != true || self.gravity_flow.busy() {
+            return;
+        }
+        let (Ok(root), Ok(home)) = (self.gravity_root(), self.gravity_home()) else {
+            return;
+        };
+        let Ok(Some(current)) = cred::read_native_credential(&home) else {
+            return;
+        };
+        let Ok(vault) = vault::load(&root) else {
+            return;
+        };
+        let still_source = current.digest == w.source_digest
+            || vault::find_matching(&vault, &current)
+                .is_some_and(|idx| vault.accounts[idx].id == w.source_id);
+        if !still_source {
+            return;
+        }
+        let restart = self.store.setting("restartAfterSwitch") != false;
+        if let Err(err) = self.switch_gravity_account(&w.target_id, restart) {
+            eprintln!("Antigravity auto-switch failed: {}", err.message);
+        }
+    }
+
+    fn flush_pending_gravity_refresh(&mut self) {
+        if self.gravity_usage_jobs > 0 || self.gravity_flow.busy() {
+            return;
+        }
+        let Some((account_id, digest)) = self.gravity_auto.pending_refresh.take() else {
+            return;
+        };
+        let cli_info = self.ensure_cli(false);
+        self.spawn_gravity_usage_refresh(cli_info, account_id, digest);
     }
 
     pub fn on_gravity_event(&mut self, event: GravityEvent) {
@@ -554,8 +810,9 @@ impl Core {
                 usage,
             } => {
                 self.gravity_usage_jobs = self.gravity_usage_jobs.saturating_sub(1);
-                if let Some(usage) = usage {
-                    if let Ok(root) = self.gravity_root() {
+                let mut active_matches = false;
+                if let Some(ref usage) = usage {
+                    if let (Ok(root), Ok(home)) = (self.gravity_root(), self.gravity_home()) {
                         if let Ok(mut vault) = vault::load(&root) {
                             let idx = account_id
                                 .as_deref()
@@ -566,36 +823,91 @@ impl Core {
                                     })
                                 });
                             if let Some(i) = idx {
-                                vault.accounts[i].usage = Some(usage);
+                                vault.accounts[i].usage = Some(usage.clone());
                                 let _ = vault::save(&root, &vault);
+                                self.gravity_auto.reconcile_recovery(
+                                    &vault.accounts[i].id,
+                                    usage,
+                                    ms(),
+                                );
+                            }
+                            if let Ok(Some(current)) = cred::read_native_credential(&home) {
+                                let live_id = vault::find_matching(&vault, &current)
+                                    .map(|i| vault.accounts[i].id.as_str());
+                                active_matches = match (account_id.as_deref(), digest.as_deref()) {
+                                    (Some(id), _) => live_id == Some(id),
+                                    (None, Some(d)) => current.digest == d,
+                                    (None, None) => true,
+                                };
                             }
                         }
                     }
+                    if active_matches {
+                        self.gravity_auto.next_refresh =
+                            auto::next_refresh_at(Some(usage), ms(), auto::jitter);
+                    }
                 }
                 self.emit_gravity_changed();
+                if let Some(ref usage) = usage {
+                    self.maybe_warn_gravity_switch(usage, account_id.as_deref(), digest.as_deref());
+                }
+                self.flush_pending_gravity_refresh();
             }
-            GravityEvent::ManualUsageCompleted { result, reply } => {
+            GravityEvent::ManualUsageCompleted {
+                account_id,
+                digest,
+                result,
+                reply,
+            } => {
                 self.gravity_usage_jobs = self.gravity_usage_jobs.saturating_sub(1);
                 match result {
                     Ok(usage) => {
+                        let mut active_matches = false;
                         if let (Ok(root), Ok(home)) = (self.gravity_root(), self.gravity_home()) {
-                            if let (Ok(mut vault), Ok(Some(current))) =
-                                (vault::load(&root), cred::read_native_credential(&home))
-                            {
-                                if let Some(idx) = vault::find_matching(&vault, &current) {
+                            if let Ok(mut vault) = vault::load(&root) {
+                                let live_cred = cred::read_native_credential(&home).ok().flatten();
+                                let live_idx = live_cred
+                                    .as_ref()
+                                    .and_then(|c| vault::find_matching(&vault, c));
+                                let target_idx = account_id
+                                    .as_deref()
+                                    .and_then(|id| vault.accounts.iter().position(|a| a.id == id))
+                                    .or_else(|| {
+                                        digest.as_deref().and_then(|d| {
+                                            vault.accounts.iter().position(|a| a.digest == d)
+                                        })
+                                    })
+                                    .or(live_idx);
+                                if let Some(idx) = target_idx {
                                     vault.accounts[idx].usage = Some(usage.clone());
                                     let _ = vault::save(&root, &vault);
+                                    self.gravity_auto.reconcile_recovery(
+                                        &vault.accounts[idx].id,
+                                        &usage,
+                                        ms(),
+                                    );
+                                    active_matches = live_idx == Some(idx);
                                 }
                             }
                         }
+                        if active_matches {
+                            self.gravity_auto.next_refresh =
+                                auto::next_refresh_at(Some(&usage), ms(), auto::jitter);
+                        }
                         self.emit_gravity_changed();
-                        answer(reply, Ok(json!({"usage": usage})));
+                        answer(reply, Ok(json!({"usage": usage.clone()})));
+                        self.maybe_warn_gravity_switch(
+                            &usage,
+                            account_id.as_deref(),
+                            digest.as_deref(),
+                        );
                     }
                     Err(e) => {
                         self.emit_gravity_changed();
                         answer(reply, Err(e));
                     }
                 }
+                self.flush_pending_gravity_refresh();
             }
         }
     }
