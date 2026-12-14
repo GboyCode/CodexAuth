@@ -568,7 +568,7 @@
     "重启 Agent": "Restart Agent",
     "切换后重启 Agent": "Restart Agent after switching",
     "仅 Codex": "Codex only",
-    "Codex 全账号 1–2 小时错时更新；Antigravity 当前账号 30–60 分钟更新，到点自动复核": "Codex checks all accounts every 1–2h staggered; Antigravity checks the active account every 30–60m and rechecks on reset",
+    "Codex 全账号 1–2 小时错时更新；Antigravity 闲时 30–60 分钟更新，活跃对话自动加速并到点复核": "Codex checks all accounts every 1–2h staggered; Antigravity checks every 30–60m when idle, speeds up during active chats, and rechecks on reset",
     "Codex 自动切号并续任务；Antigravity 额度归零时弹窗倒计时按缓存切号（不续任务）": "Codex switches and resumes tasks; Antigravity shows a countdown on 0% quota and switches by cached quota (no task resume)",
     "倒计时内可取消。Codex 切换后重启并继续原任务；Antigravity 仅按上次缓存额度选号切换，不自动续任务。": "Cancelable during the countdown. Codex restarts and resumes tasks; Antigravity switches by cached quota without resuming tasks.",
     "Codex 优先顺序：Plus → 有五小时限制的 Business → 仅周额度的 Business → 限制不明确的 Business → 其他套餐。同类优先重置更近、剩余额度更多的账号；无记录账号在同类有重置记录的账号之后尝试。": "Codex priority: Plus → 5-hour-limited Business → weekly-only Business → unspecified Business → other plans. Within a tier, prefer sooner resets and higher remaining quota; accounts without reset history are tried after ones with history.",

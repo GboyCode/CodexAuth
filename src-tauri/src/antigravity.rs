@@ -116,6 +116,80 @@ impl Core {
         self.gravity_cli.clone().unwrap_or_default()
     }
 
+    pub fn start_gravity_watchers(&mut self) {
+        if self.store.profile.isolated {
+            return;
+        }
+        if self.gravity_auto.watch_root_started && self.gravity_auto.watch_conv_started {
+            return;
+        }
+        self.gravity_auto.next_watch_probe = ms() + auto::WATCH_RETRY_MS;
+        let Ok(home) = self.gravity_home() else {
+            return;
+        };
+        let ag_dir = home.join(".gemini").join("antigravity");
+        if !self.gravity_auto.watch_root_started
+            && ag_dir.is_dir()
+            && self
+                .worker("watch", json!([auto::WATCH_ROOT_ID, ag_dir, false]))
+                .is_ok()
+        {
+            self.gravity_auto.watch_root_started = true;
+        }
+        let conv_dir = ag_dir.join("conversations");
+        if !self.gravity_auto.watch_conv_started
+            && conv_dir.is_dir()
+            && self
+                .worker(
+                    "watch",
+                    json!([auto::WATCH_CONVERSATIONS_ID, conv_dir, false]),
+                )
+                .is_ok()
+        {
+            self.gravity_auto.watch_conv_started = true;
+        }
+        if self.gravity_auto.cached_usage.is_none()
+            && (self.gravity_auto.watch_root_started || self.gravity_auto.watch_conv_started)
+        {
+            if let (Ok(root), Ok(Some(current))) =
+                (self.gravity_root(), cred::read_native_credential(&home))
+            {
+                if let Ok(vault) = vault::load(&root) {
+                    if let Some(idx) = vault::find_matching(&vault, &current) {
+                        self.gravity_auto.cached_usage = vault.accounts[idx].usage.clone();
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn on_gravity_watch_error(&mut self, id: u64) {
+        if id == auto::WATCH_ROOT_ID {
+            self.gravity_auto.watch_root_started = false;
+            let _ = self.worker("unwatch", json!([id]));
+        } else if id == auto::WATCH_CONVERSATIONS_ID {
+            self.gravity_auto.watch_conv_started = false;
+            let _ = self.worker("unwatch", json!([id]));
+        }
+        self.gravity_auto.next_watch_probe = ms() + auto::WATCH_RETRY_MS;
+    }
+
+    pub fn on_gravity_activity(&mut self) {
+        if self.store.profile.isolated || self.gravity_flow.busy() || self.gravity_auto.counting() {
+            return;
+        }
+        let auto_refresh = self.store.setting("autoRefreshQuota") != false;
+        let auto_switch = self.store.setting("autoSwitchOnLimit") == true;
+        if !auto_refresh && !auto_switch {
+            return;
+        }
+        let now = ms();
+        let (_, debounce_ms) =
+            auto::activity_cadence(self.gravity_auto.cached_usage.as_ref(), auto_switch, now);
+        self.gravity_auto
+            .note_activity(now, debounce_ms, self.gravity_usage_jobs > 0);
+    }
+
     fn spawn_gravity_usage_refresh(
         &mut self,
         cli_info: cli::CliInfo,
@@ -125,6 +199,7 @@ impl Core {
         if !cli_info.installed || !cli_info.supports_usage {
             return;
         }
+        self.gravity_auto.clear_activity();
         if self.gravity_usage_jobs > 0 {
             self.gravity_auto.pending_refresh = Some((account_id, digest));
             return;
@@ -179,6 +254,7 @@ impl Core {
                 (id, Some(c.digest))
             })
             .unwrap_or((None, None));
+        self.gravity_auto.clear_activity();
         self.gravity_usage_jobs += 1;
         let tx = self.tx.clone();
         thread::spawn(move || {
@@ -229,6 +305,9 @@ impl Core {
     fn build_gravity_auth_state(&mut self, force_cli: bool) -> Result<V> {
         let root = self.gravity_root()?;
         let home = self.gravity_home()?;
+        if force_cli {
+            self.gravity_auto.reset_backoff();
+        }
         let cli_info = self.ensure_cli(force_cli);
         let exe = Self::resolve_gravity_exe();
         let spaces = load(&root)?;
@@ -252,10 +331,15 @@ impl Core {
             if let Some(idx) = vault::find_matching(&vault, current) {
                 let id = vault.accounts[idx].id.clone();
                 active_account_id = Some(id);
+                self.gravity_auto.cached_usage = vault.accounts[idx].usage.clone();
                 if vault::sync_credential(&mut vault.accounts[idx], current) {
                     vault_dirty = true;
                 }
+            } else {
+                self.gravity_auto.cached_usage = None;
             }
+        } else {
+            self.gravity_auto.cached_usage = None;
         }
         if vault_dirty {
             let _ = vault::save(&root, &vault);
@@ -337,6 +421,7 @@ impl Core {
                 let (saved_id, _) =
                     vault::upsert_account(&mut vault, &current, label_arg, None, None, true)?;
                 vault::save(&root, &vault)?;
+                self.gravity_auto.reset_backoff();
                 let cli_info = self.ensure_cli(false);
                 self.spawn_gravity_usage_refresh(
                     cli_info,
@@ -514,6 +599,9 @@ impl Core {
 
         vault.selected_account_id = Some(id.to_owned());
         vault::save(&root, &vault)?;
+        self.gravity_auto.cached_usage = vault.accounts[target_idx].usage.clone();
+        self.gravity_auto.reset_backoff();
+        self.gravity_auto.clear_activity();
 
         if restart {
             if let Some(ref exe_path) = exe {
@@ -536,33 +624,57 @@ impl Core {
             return;
         }
         let t = ms();
+        if (!self.gravity_auto.watch_root_started || !self.gravity_auto.watch_conv_started)
+            && t >= self.gravity_auto.next_watch_probe
+        {
+            self.start_gravity_watchers();
+        }
         if elapsed > 60_000 {
             self.gravity_auto.next_refresh = t + 30_000 + auto::jitter(60_000);
+            self.gravity_auto.reset_backoff();
         }
-        if self.store.setting("autoRefreshQuota") == false
-            || t < self.gravity_auto.next_refresh
-            || self.gravity_flow.busy()
-            || self.gravity_usage_jobs > 0
-        {
+        if self.gravity_flow.busy() || self.gravity_usage_jobs > 0 {
             return;
         }
+        let auto_refresh = self.store.setting("autoRefreshQuota") != false;
+        let auto_switch = self.store.setting("autoSwitchOnLimit") == true;
+        if !auto_refresh && !auto_switch {
+            self.gravity_auto.clear_activity();
+            return;
+        }
+        if t < self.gravity_auto.backoff_until {
+            return;
+        }
+        let periodic_due = auto_refresh && t >= self.gravity_auto.next_refresh;
+        let (cooldown_ms, _) =
+            auto::activity_cadence(self.gravity_auto.cached_usage.as_ref(), auto_switch, t);
+        let activity_due = self.gravity_auto.activity_ready(t, cooldown_ms);
+        if !periodic_due && !activity_due {
+            return;
+        }
+        self.gravity_auto.clear_activity();
         let (Ok(root), Ok(home)) = (self.gravity_root(), self.gravity_home()) else {
             self.gravity_auto.next_refresh = t + 1_800_000;
+            self.gravity_auto.backoff_until = t + 1_800_000;
             return;
         };
         let cli_info = self.ensure_cli(false);
         if !cli_info.installed || !cli_info.supports_usage {
             self.gravity_auto.next_refresh = t + 1_800_000;
+            self.gravity_auto.backoff_until = t + 1_800_000;
             return;
         }
         let Ok(Some(current)) = cred::read_native_credential(&home) else {
+            self.gravity_auto.cached_usage = None;
             self.gravity_auto.next_refresh = t + 900_000;
+            self.gravity_auto.backoff_until = t + 300_000;
             return;
         };
         let vault = vault::load(&root).unwrap_or_default();
         let matched_idx = vault::find_matching(&vault, &current);
         let matched_id = matched_idx.map(|i| vault.accounts[i].id.clone());
         let cached_usage = matched_idx.and_then(|i| vault.accounts[i].usage.as_ref());
+        self.gravity_auto.cached_usage = cached_usage.cloned();
         self.gravity_auto.next_refresh = auto::next_refresh_at(cached_usage, t, auto::jitter);
         self.spawn_gravity_usage_refresh(cli_info, matched_id, Some(current.digest));
     }
@@ -764,6 +876,7 @@ impl Core {
                         let target_id = self.gravity_flow.target_id.clone();
                         if let Ok(root) = self.gravity_root() {
                             if let Ok(mut vault) = vault::load(&root) {
+                                let completed_usage = done.usage.clone();
                                 match vault::upsert_account(
                                     &mut vault,
                                     &done.credential,
@@ -781,6 +894,10 @@ impl Core {
                                                 email,
                                                 done.restored_previous,
                                             );
+                                            self.gravity_auto.reset_backoff();
+                                            if !done.restored_previous {
+                                                self.gravity_auto.cached_usage = completed_usage;
+                                            }
                                         }
                                     }
                                     Err(e) => {
@@ -810,8 +927,10 @@ impl Core {
                 usage,
             } => {
                 self.gravity_usage_jobs = self.gravity_usage_jobs.saturating_sub(1);
+                let now = ms();
                 let mut active_matches = false;
                 if let Some(ref usage) = usage {
+                    self.gravity_auto.record_success(now);
                     if let (Ok(root), Ok(home)) = (self.gravity_root(), self.gravity_home()) {
                         if let Ok(mut vault) = vault::load(&root) {
                             let idx = account_id
@@ -828,7 +947,7 @@ impl Core {
                                 self.gravity_auto.reconcile_recovery(
                                     &vault.accounts[i].id,
                                     usage,
-                                    ms(),
+                                    now,
                                 );
                             }
                             if let Ok(Some(current)) = cred::read_native_credential(&home) {
@@ -843,9 +962,12 @@ impl Core {
                         }
                     }
                     if active_matches {
+                        self.gravity_auto.cached_usage = Some(usage.clone());
                         self.gravity_auto.next_refresh =
-                            auto::next_refresh_at(Some(usage), ms(), auto::jitter);
+                            auto::next_refresh_at(Some(usage), now, auto::jitter);
                     }
+                } else {
+                    self.gravity_auto.record_failure(now);
                 }
                 self.emit_gravity_changed();
                 if let Some(ref usage) = usage {
@@ -860,8 +982,10 @@ impl Core {
                 reply,
             } => {
                 self.gravity_usage_jobs = self.gravity_usage_jobs.saturating_sub(1);
+                let now = ms();
                 match result {
                     Ok(usage) => {
+                        self.gravity_auto.record_success(now);
                         let mut active_matches = false;
                         if let (Ok(root), Ok(home)) = (self.gravity_root(), self.gravity_home()) {
                             if let Ok(mut vault) = vault::load(&root) {
@@ -884,15 +1008,22 @@ impl Core {
                                     self.gravity_auto.reconcile_recovery(
                                         &vault.accounts[idx].id,
                                         &usage,
-                                        ms(),
+                                        now,
                                     );
                                     active_matches = live_idx == Some(idx);
+                                } else if live_idx.is_none()
+                                    && live_cred.as_ref().is_some_and(|c| {
+                                        digest.as_deref() == Some(c.digest.as_str())
+                                    })
+                                {
+                                    active_matches = true;
                                 }
                             }
                         }
                         if active_matches {
+                            self.gravity_auto.cached_usage = Some(usage.clone());
                             self.gravity_auto.next_refresh =
-                                auto::next_refresh_at(Some(&usage), ms(), auto::jitter);
+                                auto::next_refresh_at(Some(&usage), now, auto::jitter);
                         }
                         self.emit_gravity_changed();
                         answer(reply, Ok(json!({"usage": usage.clone()})));
@@ -903,6 +1034,7 @@ impl Core {
                         );
                     }
                     Err(e) => {
+                        self.gravity_auto.record_failure(now);
                         self.emit_gravity_changed();
                         answer(reply, Err(e));
                     }

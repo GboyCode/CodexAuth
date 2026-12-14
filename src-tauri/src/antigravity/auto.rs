@@ -13,6 +13,23 @@ const RESET_RECHECK_JITTER_MS: i64 = 60_000;
 const INITIAL_DELAY_MS: i64 = 90_000;
 const INITIAL_JITTER_MS: i64 = 60_000;
 
+pub const WATCH_ROOT_ID: u64 = 3;
+pub const WATCH_CONVERSATIONS_ID: u64 = 4;
+pub const WATCH_RETRY_MS: i64 = 60_000;
+const SELF_TRIGGER_GUARD_MS: i64 = 3_000;
+const ACTIVITY_MAX_WAIT_CAP_MS: i64 = 30_000;
+const DEPLETED_COOLDOWN_MS: i64 = 180_000;
+const DEPLETED_DEBOUNCE_MS: i64 = 12_000;
+const CRITICAL_COOLDOWN_MS: i64 = 20_000;
+const CRITICAL_DEBOUNCE_MS: i64 = 6_000;
+const LOW_COOLDOWN_MS: i64 = 45_000;
+const LOW_DEBOUNCE_MS: i64 = 8_000;
+const NORMAL_COOLDOWN_MS: i64 = 90_000;
+const NORMAL_DEBOUNCE_MS: i64 = 10_000;
+const FAILURE_BACKOFF_BASE_MS: i64 = 120_000; // 2m -> 4m -> 8m -> 16m -> 30m cap
+const FAILURE_BACKOFF_MAX_MS: i64 = 1_800_000;
+const MAX_FAIL_STREAK: u32 = 5;
+
 pub struct GravityWarning {
     pub source_id: String,
     pub source_digest: String,
@@ -25,6 +42,15 @@ pub struct GravityWarning {
 
 pub struct GravityAuto {
     pub next_refresh: i64,
+    pub last_usage_at: i64,
+    pub activity_first: Option<i64>,
+    pub activity_due: Option<i64>,
+    pub fail_streak: u32,
+    pub backoff_until: i64,
+    pub watch_root_started: bool,
+    pub watch_conv_started: bool,
+    pub next_watch_probe: i64,
+    pub cached_usage: Option<UsageSnapshot>,
     pub dismissed: Vec<String>,
     pub warning: Option<GravityWarning>,
     pub pending_refresh: Option<(Option<String>, Option<String>)>,
@@ -35,6 +61,15 @@ impl GravityAuto {
         let t = ms();
         Self {
             next_refresh: t + INITIAL_DELAY_MS + jitter(INITIAL_JITTER_MS),
+            last_usage_at: 0,
+            activity_first: None,
+            activity_due: None,
+            fail_streak: 0,
+            backoff_until: 0,
+            watch_root_started: false,
+            watch_conv_started: false,
+            next_watch_probe: 0,
+            cached_usage: None,
             dismissed: Vec::new(),
             warning: None,
             pending_refresh: None,
@@ -43,6 +78,63 @@ impl GravityAuto {
 
     pub fn counting(&self) -> bool {
         self.warning.is_some()
+    }
+
+    pub fn note_activity(&mut self, now_ms: i64, debounce_ms: i64, usage_in_flight: bool) -> bool {
+        if usage_in_flight
+            || (self.last_usage_at > 0
+                && now_ms < self.last_usage_at.saturating_add(SELF_TRIGGER_GUARD_MS))
+        {
+            return false;
+        }
+        self.activity_first.get_or_insert(now_ms);
+        let due = now_ms.saturating_add(debounce_ms.max(0));
+        self.activity_due = Some(self.activity_due.map_or(due, |prev| prev.max(due)));
+        true
+    }
+
+    pub fn clear_activity(&mut self) {
+        self.activity_first = None;
+        self.activity_due = None;
+    }
+
+    pub fn reset_backoff(&mut self) {
+        self.fail_streak = 0;
+        self.backoff_until = 0;
+    }
+
+    pub fn activity_ready(&self, now_ms: i64, cooldown_ms: i64) -> bool {
+        if now_ms < self.backoff_until {
+            return false;
+        }
+        let (Some(first), Some(due)) = (self.activity_first, self.activity_due) else {
+            return false;
+        };
+        let max_wait = first.saturating_add(cooldown_ms.min(ACTIVITY_MAX_WAIT_CAP_MS));
+        let trigger_at = due.min(max_wait);
+        let earliest = if self.last_usage_at > 0 {
+            self.last_usage_at.saturating_add(cooldown_ms)
+        } else {
+            0
+        };
+        now_ms >= trigger_at.max(earliest)
+    }
+
+    pub fn record_success(&mut self, now_ms: i64) {
+        self.last_usage_at = now_ms;
+        self.fail_streak = 0;
+        self.backoff_until = 0;
+    }
+
+    pub fn record_failure(&mut self, now_ms: i64) {
+        self.last_usage_at = now_ms;
+        self.fail_streak = self.fail_streak.saturating_add(1).min(MAX_FAIL_STREAK);
+        let shift = self.fail_streak.saturating_sub(1);
+        let delay = FAILURE_BACKOFF_BASE_MS
+            .saturating_mul(1_i64 << shift)
+            .min(FAILURE_BACKOFF_MAX_MS);
+        self.backoff_until = now_ms.saturating_add(delay);
+        self.clear_activity();
     }
 
     pub fn dismiss(&mut self, key: String) {
@@ -109,6 +201,70 @@ pub fn gemini_buckets(usage: &UsageSnapshot) -> (Option<&UsageBucket>, Option<&U
         find_gemini_bucket(usage, "5h"),
         find_gemini_bucket(usage, "weekly"),
     )
+}
+
+/// Returns `true` when an OS file watcher event under `%USERPROFILE%\.gemini\antigravity`
+/// represents an Antigravity conversation write rather than read-only SQLite metadata.
+pub fn is_activity_path(watch_id: u64, rel_path: &str) -> bool {
+    let trimmed = rel_path.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    match watch_id {
+        WATCH_ROOT_ID => matches!(
+            lower.as_str(),
+            "conversation_summaries.db"
+                | "conversation_summaries.db-wal"
+                | "conversation_summaries.db-journal"
+                | "agyhub_summaries_proto.pb"
+        ),
+        WATCH_CONVERSATIONS_ID => {
+            lower.ends_with(".db")
+                || lower.ends_with(".db-wal")
+                || lower.ends_with(".db-journal")
+                || lower.ends_with(".pb")
+        }
+        _ => false,
+    }
+}
+
+/// Computes `(cooldown_ms, debounce_ms)` for activity-driven `agy usage` refreshes.
+/// Adapts from 90s (plenty of quota) down to 20s (approaching 0%) while backing off to 3 min
+/// once an active bucket is already confirmed depleted before its reset time.
+pub fn activity_cadence(
+    usage: Option<&UsageSnapshot>,
+    auto_switch_enabled: bool,
+    now_ms: i64,
+) -> (i64, i64) {
+    let Some(snapshot) = usage else {
+        return (NORMAL_COOLDOWN_MS, NORMAL_DEBOUNCE_MS);
+    };
+    let (session, weekly) = gemini_buckets(snapshot);
+    let mut min_rem: Option<f64> = None;
+    let mut active_depleted = false;
+    for bucket in [session, weekly].into_iter().flatten() {
+        if bucket.remaining_percent <= 0.5 && bucket_still_active(bucket, now_ms) {
+            active_depleted = true;
+        }
+        if let Some(rem) = effective_remaining(Some(bucket), now_ms) {
+            min_rem = Some(min_rem.map_or(rem, |prev| prev.min(rem)));
+        }
+    }
+    if active_depleted {
+        return (DEPLETED_COOLDOWN_MS, DEPLETED_DEBOUNCE_MS);
+    }
+    let Some(rem) = min_rem else {
+        return (NORMAL_COOLDOWN_MS, NORMAL_DEBOUNCE_MS);
+    };
+    let critical_threshold = if auto_switch_enabled { 25.0 } else { 20.0 };
+    if rem <= critical_threshold {
+        (CRITICAL_COOLDOWN_MS, CRITICAL_DEBOUNCE_MS)
+    } else if rem <= 40.0 {
+        (LOW_COOLDOWN_MS, LOW_DEBOUNCE_MS)
+    } else {
+        (NORMAL_COOLDOWN_MS, NORMAL_DEBOUNCE_MS)
+    }
 }
 
 /// Computes the next background `agy usage` timestamp (30-60 min staggered, or
@@ -426,5 +582,148 @@ mod tests {
         };
         auto.reconcile_recovery("ag-1", &recovered, now + 3_600_000);
         assert!(!auto.is_dismissed(&key2));
+    }
+
+    #[test]
+    fn activity_path_filter_matches_conversation_writes_and_ignores_shm() {
+        assert!(is_activity_path(WATCH_ROOT_ID, "conversation_summaries.db"));
+        assert!(is_activity_path(
+            WATCH_ROOT_ID,
+            "CONVERSATION_SUMMARIES.DB-WAL"
+        ));
+        assert!(is_activity_path(WATCH_ROOT_ID, "agyhub_summaries_proto.pb"));
+        assert!(!is_activity_path(WATCH_ROOT_ID, "antigravity_state.pbtxt"));
+        assert!(!is_activity_path(WATCH_ROOT_ID, "installation_id"));
+
+        assert!(is_activity_path(
+            WATCH_CONVERSATIONS_ID,
+            "1470e3aa-739a.db-wal"
+        ));
+        assert!(is_activity_path(WATCH_CONVERSATIONS_ID, "abc.db"));
+        assert!(is_activity_path(WATCH_CONVERSATIONS_ID, "legacy.pb"));
+        assert!(!is_activity_path(
+            WATCH_CONVERSATIONS_ID,
+            "1470e3aa-739a.db-shm"
+        ));
+        assert!(!is_activity_path(WATCH_CONVERSATIONS_ID, ""));
+    }
+
+    #[test]
+    fn activity_cadence_accelerates_as_quota_drops_and_backs_off_when_depleted() {
+        let now = 20_000_000;
+        assert_eq!(
+            activity_cadence(None, false, now),
+            (NORMAL_COOLDOWN_MS, NORMAL_DEBOUNCE_MS)
+        );
+
+        let plenty = UsageSnapshot {
+            checked_at: now,
+            buckets: vec![
+                bucket("gemini-5h", "5h", 80.0, Some(now + 600_000)),
+                bucket("gemini-weekly", "weekly", 60.0, Some(now + 86_400_000)),
+            ],
+            summary: None,
+        };
+        assert_eq!(
+            activity_cadence(Some(&plenty), true, now),
+            (NORMAL_COOLDOWN_MS, NORMAL_DEBOUNCE_MS)
+        );
+
+        let low = UsageSnapshot {
+            checked_at: now,
+            buckets: vec![bucket("gemini-5h", "5h", 35.0, Some(now + 600_000))],
+            summary: None,
+        };
+        assert_eq!(
+            activity_cadence(Some(&low), true, now),
+            (LOW_COOLDOWN_MS, LOW_DEBOUNCE_MS)
+        );
+
+        // 25% enters critical cadence when auto-switch is enabled, low otherwise.
+        let near_critical = UsageSnapshot {
+            checked_at: now,
+            buckets: vec![bucket("gemini-5h", "5h", 25.0, Some(now + 600_000))],
+            summary: None,
+        };
+        assert_eq!(
+            activity_cadence(Some(&near_critical), false, now),
+            (LOW_COOLDOWN_MS, LOW_DEBOUNCE_MS)
+        );
+        assert_eq!(
+            activity_cadence(Some(&near_critical), true, now),
+            (CRITICAL_COOLDOWN_MS, CRITICAL_DEBOUNCE_MS)
+        );
+
+        // Already confirmed 0% before reset backs off to 3m to avoid polling spam.
+        let depleted = UsageSnapshot {
+            checked_at: now,
+            buckets: vec![bucket("gemini-5h", "5h", 0.0, Some(now + 600_000))],
+            summary: None,
+        };
+        assert_eq!(
+            activity_cadence(Some(&depleted), true, now),
+            (DEPLETED_COOLDOWN_MS, DEPLETED_DEBOUNCE_MS)
+        );
+
+        // Past reset time treats cached 0% as recovered (normal cadence, fires on debounce).
+        let past_reset = UsageSnapshot {
+            checked_at: now - 10_000,
+            buckets: vec![bucket("gemini-5h", "5h", 0.0, Some(now - 1_000))],
+            summary: None,
+        };
+        assert_eq!(
+            activity_cadence(Some(&past_reset), true, now),
+            (NORMAL_COOLDOWN_MS, NORMAL_DEBOUNCE_MS)
+        );
+    }
+
+    #[test]
+    fn activity_debounce_guards_self_triggers_prevents_starvation_and_backs_off() {
+        let mut auto = GravityAuto::new();
+        let t0 = 50_000_000;
+
+        // Ignored while a usage refresh is in flight.
+        assert!(!auto.note_activity(t0, CRITICAL_DEBOUNCE_MS, true));
+        assert!(!auto.activity_ready(t0 + 60_000, CRITICAL_COOLDOWN_MS));
+
+        // Ignored within 3s self-trigger guard after a refresh completes.
+        auto.record_success(t0);
+        assert!(!auto.note_activity(t0 + 2_500, CRITICAL_DEBOUNCE_MS, false));
+
+        // Continuous writes cannot starve beyond max_wait (20s for critical).
+        assert!(auto.note_activity(t0 + 4_000, CRITICAL_DEBOUNCE_MS, false));
+        assert!(auto.note_activity(t0 + 9_000, CRITICAL_DEBOUNCE_MS, false));
+        assert!(auto.note_activity(t0 + 14_000, CRITICAL_DEBOUNCE_MS, false));
+        assert!(auto.note_activity(t0 + 19_000, CRITICAL_DEBOUNCE_MS, false));
+        assert!(auto.note_activity(t0 + 23_000, CRITICAL_DEBOUNCE_MS, false));
+        // Still blocked before first + 20s (= t0 + 24s).
+        assert!(!auto.activity_ready(t0 + 23_500, CRITICAL_COOLDOWN_MS));
+        // Ready at t0 + 24s (both max_wait and last_usage_at + 20s satisfied).
+        assert!(auto.activity_ready(t0 + 24_000, CRITICAL_COOLDOWN_MS));
+
+        // Failure triggers exponential backoff: 2m, 4m, 8m, 16m, 30m cap.
+        auto.record_failure(t0 + 25_000);
+        assert_eq!(auto.fail_streak, 1);
+        assert_eq!(auto.backoff_until, t0 + 25_000 + 120_000);
+        assert!(auto.note_activity(t0 + 30_000, CRITICAL_DEBOUNCE_MS, false));
+        assert!(!auto.activity_ready(t0 + 140_000, CRITICAL_COOLDOWN_MS));
+        assert!(auto.activity_ready(t0 + 145_000, CRITICAL_COOLDOWN_MS));
+
+        auto.record_failure(t0 + 145_000);
+        assert_eq!(auto.backoff_until, t0 + 145_000 + 240_000);
+        auto.record_failure(t0 + 400_000);
+        assert_eq!(auto.backoff_until, t0 + 400_000 + 480_000);
+        auto.record_failure(t0 + 900_000);
+        assert_eq!(auto.backoff_until, t0 + 900_000 + 960_000);
+        auto.record_failure(t0 + 2_000_000);
+        assert_eq!(auto.backoff_until, t0 + 2_000_000 + 1_800_000);
+        auto.record_failure(t0 + 4_000_000);
+        assert_eq!(auto.fail_streak, MAX_FAIL_STREAK);
+        assert_eq!(auto.backoff_until, t0 + 4_000_000 + 1_800_000);
+
+        // Success clears backoff and streak immediately.
+        auto.record_success(t0 + 4_100_000);
+        assert_eq!(auto.fail_streak, 0);
+        assert_eq!(auto.backoff_until, 0);
     }
 }

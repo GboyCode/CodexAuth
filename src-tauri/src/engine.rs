@@ -197,8 +197,10 @@ impl Core {
             }
             self.load_recovery()?;
             let _ = self.worker("watch", json!([1, self.store.home, false]));
-            if cfg!(windows) {
+            #[cfg(windows)]
+            {
                 let _ = self.worker("watch", json!([2, self.store.home.join("sessions"), true]));
+                self.start_gravity_watchers();
             }
         }
         self.menu()?;
@@ -336,9 +338,22 @@ impl Core {
             if id == 2 || name.starts_with("logs_") {
                 self.schedule.logs = ms() + 1000;
             }
-        } else if self.login.busy() && self.login.id == id && msg["event"] == "line" {
-            if let Err(e) = self.login_line(text(&msg["data"])) {
-                self.end_login("error", &e.message)
+        } else {
+            #[cfg(windows)]
+            if id == crate::antigravity::auto::WATCH_ROOT_ID
+                || id == crate::antigravity::auto::WATCH_CONVERSATIONS_ID
+            {
+                if msg["event"] == "error" {
+                    self.on_gravity_watch_error(id);
+                } else if crate::antigravity::auto::is_activity_path(id, text(&msg["data"])) {
+                    self.on_gravity_activity();
+                }
+                return;
+            }
+            if self.login.busy() && self.login.id == id && msg["event"] == "line" {
+                if let Err(e) = self.login_line(text(&msg["data"])) {
+                    self.end_login("error", &e.message)
+                }
             }
         }
     }
