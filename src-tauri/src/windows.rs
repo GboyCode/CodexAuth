@@ -58,6 +58,15 @@ pub fn build(app: &AppHandle, label: &str, page: &str) -> Result<Window> {
             .inner_size(1040., 720.)
             .min_inner_size(860., 620.)
             .center();
+        #[cfg(target_os = "macos")]
+        {
+            // Let the native title bar show the panel's --paper color without
+            // extending web content under the traffic lights.
+            b = b
+                .title_bar_style(tauri::TitleBarStyle::Transparent)
+                .background_color(tauri::window::Color(245, 245, 245, 255))
+                .theme(Some(tauri::Theme::Light));
+        }
     } else {
         b = b
             .decorations(false)
