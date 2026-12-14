@@ -7,7 +7,6 @@ fn build_menu_bar_logo() {
     // original 40 px slot so the quota glyphs never move or get resampled.
     const SLOT: u32 = 40;
     const SIDE: u32 = SLOT * 4;
-    const SCALE: f32 = 0.88;
     let tree = usvg::Tree::from_data(
         include_bytes!("../src/ui/assets/codex-trayTemplate.svg"),
         &usvg::Options::default(),
@@ -15,9 +14,14 @@ fn build_menu_bar_logo() {
     )
     .expect("parse menu bar SVG");
     let mut pixmap = tiny_skia::Pixmap::new(SIDE, SIDE).unwrap();
-    let scale = SIDE as f32 * SCALE / tree.size().width();
-    let inset = SIDE as f32 * (1.0 - SCALE) / 2.0;
-    let transform = tiny_skia::Transform::from_row(scale, 0., 0., scale, inset, inset);
+    // Account for the SVG viewBox padding so the visible silhouette
+    // lines up with the quota text (rows 2 through 35 at Retina scale).
+    let oversample = (SIDE / SLOT) as f32;
+    let width = (SLOT as f32 + 0.5) * oversample;
+    let scale = width / tree.size().width();
+    let x = -0.5 * oversample;
+    let y = -0.75 * oversample;
+    let transform = tiny_skia::Transform::from_row(scale, 0., 0., scale, x, y);
     resvg::render(&tree, transform, &mut pixmap.as_mut());
 
     // macOS colors template images using the alpha channel.

@@ -290,18 +290,23 @@ mod tests {
     fn menu_bar_keeps_the_capybara_with_full_partial_or_missing_quota() {
         let logo = quota_icon(&V::Null).unwrap();
         assert_eq!((logo.width(), logo.height()), (40, 40));
-        // Ignore the antialiased fringe when measuring the visible silhouette.
-        let mut bounds = (40, 40, 0, 0);
-        for (i, pixel) in logo.rgba().as_chunks::<4>().0.iter().enumerate() {
-            if pixel[3] >= 128 {
-                let (x, y) = (i % 40, i / 40);
-                bounds.0 = bounds.0.min(x);
-                bounds.1 = bounds.1.min(y);
-                bounds.2 = bounds.2.max(x);
-                bounds.3 = bounds.3.max(y);
-            }
-        }
-        assert_eq!(bounds, (3, 5, 36, 33));
+        // Ignore antialiased fringes when comparing the two visible edges.
+        let visible_rows = |pixels: &[u8], stride: usize, start: usize| {
+            let mut rows = pixels
+                .chunks_exact(stride)
+                .enumerate()
+                .filter_map(|(y, row)| {
+                    row[start..]
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .any(|p| p[3] >= 128)
+                        .then_some(y)
+                });
+            (rows.next().unwrap(), rows.next_back().unwrap())
+        };
+        let mark = visible_rows(logo.rgba(), 160, 0);
+        assert_eq!(mark, (2, 35));
         let atlas =
             Image::from_bytes(include_bytes!("../../src/ui/assets/quota-rows@2x.png")).unwrap();
         for (quota, top, bottom) in [
@@ -315,6 +320,7 @@ mod tests {
         ] {
             let icon = quota_icon(&quota).unwrap();
             assert_eq!((icon.width(), icon.height()), (120, 40));
+            assert_eq!(visible_rows(icon.rgba(), 480, 160), mark);
             for (y, row) in icon.rgba().as_chunks::<480>().0.iter().enumerate() {
                 assert_eq!(&row[..160], &logo.rgba()[y * 160..(y + 1) * 160]);
                 let tile = if y < 20 { top } else { bottom };
