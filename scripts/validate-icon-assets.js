@@ -28,19 +28,20 @@ function validateIco(filename) {
       assert.ok(Math.max(...channels) - Math.min(...channels) <= 12,
         `${path.basename(filename)} ${size}px: colored pixels in monochrome icon`);
     }
-    // At every size the C must open to the right and the inner a must keep
-    // its counter. Compare the white silhouette to its vertical reflection.
+    // Check the open C and the keyhole separately. Only the C is symmetric.
     const white = (x, y) => dib[40 + ((size - 1 - y) * size + x) * 4 + 1] > 150;
-    const sample = x => white(Math.floor(size * x), size / 2);
-    assert.deepEqual([.20, .405, .51, .615, .69, .80].map(sample),
-      [true, true, false, true, false, false], `${size}px: lost Ca outline`);
+    const sample = (x, y) => white(Math.floor(size * x), Math.floor(size * y));
+    assert.deepEqual([.20, .35, .51, .69, .80].map(x => sample(x, .44)),
+      [true, false, true, false, false], `${size}px: lost C or keyhole head`);
+    assert.ok(sample(.51, .59) && !sample(.51, .7), `${size}px: lost keyhole stem or gap`);
     let asymmetric = 0;
     for (let y = 0; y < size / 2; y++) {
       for (let x = 0; x < size; x++) {
+        if (Math.hypot(x + .5 - size * 66 / 128, y + .5 - size / 2) < size * .2) continue;
         if (white(x, y) !== white(x, size - 1 - y)) asymmetric++;
       }
     }
-    assert.ok(asymmetric <= size * size * 0.004, `${size}px: tilted Ca mark`);
+    assert.ok(asymmetric <= size * size * 0.004, `${size}px: tilted C`);
   }
   assert.deepEqual(dimensions.sort((left, right) => left - right), [16, 24, 32, 48, 64, 128, 256]);
 }
@@ -56,5 +57,5 @@ function validateAssets(directory) {
 module.exports = { validateIco, validateAssets };
 if (require.main === module) {
   validateAssets(path.resolve(__dirname, "../src/ui/assets"));
-  console.log("Icon assets passed: 1024px PNG, all 7 ICO sizes, monochrome palette, complete frames and level Ca silhouette.");
+  console.log("Icon assets passed: 1024px PNG, all 7 ICO sizes, monochrome palette, complete frames and level C and keyhole silhouette.");
 }

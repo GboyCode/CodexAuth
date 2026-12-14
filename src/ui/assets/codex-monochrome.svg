@@ -2,11 +2,11 @@
   <title>Coding Auth</title>
   <defs>
     <linearGradient id="graphite" x1="0" y1="0" x2="0.85" y2="1">
-      <stop stop-color="#28282f"/>
-      <stop offset="1" stop-color="#0e0e16"/>
+      <stop stop-color="#383840"/>
+      <stop offset="1" stop-color="#0e0e15"/>
     </linearGradient>
   </defs>
   <rect x="1" y="1" width="126" height="126" rx="24" fill="url(#graphite)"/>
   <path fill-rule="evenodd" d="M104.0238 36.3741 A47 47 0 1 0 104.0238 91.6259 L91.8885 82.8091 A32 32 0 1 1 91.8885 45.1909 Z"/>
-  <path fill-rule="evenodd" d="M75 50.702 A16.5 16.5 0 1 0 75 77.298 V80.5 H82.5 V47.5 H75 Z M74.5 64 A9.5 9.5 0 1 0 55.5 64 A9.5 9.5 0 1 0 74.5 64 Z"/>
+  <path d="M60 64.66 A10 10 0 1 1 70 64.66 L74.8 80.7 Q75.2 82 73.8 82 H56.2 Q54.8 82 55.2 80.7 Z"/>
 </svg>
