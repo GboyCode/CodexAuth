@@ -14,13 +14,16 @@ fn build_menu_bar_logo() {
     )
     .expect("parse menu bar SVG");
     let mut pixmap = tiny_skia::Pixmap::new(SIDE, SIDE).unwrap();
-    // Account for the SVG viewBox padding so the visible silhouette
-    // lines up with the quota text (rows 2 through 35 at Retina scale).
+    // Fit the actual strokes, ignoring SVG padding. The previous solid mark
+    // spanned the 34 px quota rows, centered at y = 19 in the Retina slot.
+    let bounds = tree
+        .root()
+        .abs_stroke_bounding_box()
+        .expect("menu bar outline");
     let oversample = (SIDE / SLOT) as f32;
-    let width = (SLOT as f32 + 0.5) * oversample;
-    let scale = width / tree.size().width();
-    let x = -0.5 * oversample;
-    let y = -0.75 * oversample;
+    let scale = 34.0 * 0.90 * 1.05 * oversample / bounds.height();
+    let x = SIDE as f32 / 2.0 - (bounds.left() + bounds.right()) * 0.5 * scale;
+    let y = 19.0 * oversample - (bounds.top() + bounds.bottom()) * 0.5 * scale;
     let transform = tiny_skia::Transform::from_row(scale, 0., 0., scale, x, y);
     resvg::render(&tree, transform, &mut pixmap.as_mut());
 

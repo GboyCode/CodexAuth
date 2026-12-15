@@ -305,8 +305,22 @@ mod tests {
                 });
             (rows.next().unwrap(), rows.next_back().unwrap())
         };
-        let mark = visible_rows(logo.rgba(), 160, 0);
-        assert_eq!(mark, (2, 35));
+        // The medium outline spans 32 visible rows and covers about 313
+        // opaque pixels including antialiasing. Keep the face hollow.
+        assert_eq!(visible_rows(logo.rgba(), 160, 0), (3, 34));
+        let coverage: u32 = logo
+            .rgba()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| u32::from(p[3]))
+            .sum();
+        assert!((300..=325).contains(&(coverage / 255)));
+        for y in 16..24 {
+            for x in 14..22 {
+                assert!(logo.rgba()[(y * 40 + x) * 4 + 3] < 16);
+            }
+        }
         let atlas =
             Image::from_bytes(include_bytes!("../../src/ui/assets/quota-rows@2x.png")).unwrap();
         for (quota, top, bottom) in [
@@ -320,7 +334,7 @@ mod tests {
         ] {
             let icon = quota_icon(&quota).unwrap();
             assert_eq!((icon.width(), icon.height()), (120, 40));
-            assert_eq!(visible_rows(icon.rgba(), 480, 160), mark);
+            assert_eq!(visible_rows(icon.rgba(), 480, 160), (2, 35));
             for (y, row) in icon.rgba().as_chunks::<480>().0.iter().enumerate() {
                 assert_eq!(&row[..160], &logo.rgba()[y * 160..(y + 1) * 160]);
                 let tile = if y < 20 { top } else { bottom };
