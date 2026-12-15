@@ -114,6 +114,7 @@
         <p id="recoveryNotice" class="inline-notice" role="status" hidden></p>
         <section id="accountLoginPanel" class="account-login-status" aria-live="polite" hidden>
           <span id="accountLoginStatus"></span>
+          <button id="copyAccountLoginBtn" class="ghost-btn" type="button" hidden data-i18n="复制登录链接">复制登录链接</button>
           <button id="openAccountLoginBtn" class="ghost-btn" type="button" hidden data-i18n="重新打开登录页">重新打开登录页</button>
           <button id="cancelAccountLoginBtn" class="ghost-btn" type="button" hidden data-i18n="取消登录">取消登录</button>
         </section>
@@ -314,6 +315,7 @@
         <label for="displayNameInput" data-i18n="备注（选填）">备注（选填）</label>
         <input id="displayNameInput" class="name-input dialog-input" placeholder="例如：工作账号" data-i18n-placeholder="例如：工作账号" autocomplete="off" />
         <p class="small-copy" data-i18n="在官方页面登录后自动保存，不改变当前 Codex 登录。">在官方页面登录后自动保存，不改变当前 Codex 登录。</p>
+        <label class="small-copy"><input id="manualBrowser" type="checkbox" /> <span data-i18n="不自动打开默认浏览器">不自动打开默认浏览器</span></label>
         <div class="dialog-actions">
           <button id="importBtn" class="ghost-btn" data-i18n="保存当前登录">保存当前登录</button>
           <button id="loginAccountBtn" class="primary-btn" data-i18n="登录新账号">登录新账号</button>

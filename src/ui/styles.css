@@ -309,7 +309,7 @@ button:not(:disabled):active { transform: scale(0.975); }
   overflow-wrap: anywhere;
   font-size: 13px;
 }
-.account-login-status { display: flex; align-items: center; gap: 10px; margin: 8px 2px 18px; color: var(--muted); font-size: 12px; }
+.account-login-status { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 8px 2px 18px; color: var(--muted); font-size: 12px; }
 .account-login-status span { flex: 1; }
 .account-login-status .ghost-btn { min-height: var(--compact-button-height); padding: 0 10px; flex-shrink: 0; font-size: 12px; }
 .account-login-status [hidden] { display: none; }

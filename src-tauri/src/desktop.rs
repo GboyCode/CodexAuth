@@ -333,6 +333,7 @@ fn permitted(label: &str, op: &str) -> bool {
         | "settings:update"
         | "account:import-current"
         | "account:login-start"
+        | "account:login-link"
         | "account:login-open"
         | "account:login-cancel"
         | "account:export-portable"
@@ -399,7 +400,11 @@ fn valid(op: &str, a: &V) -> bool {
             a[0].is_string()
                 && matches!(a[1].as_str(), Some("current" | "all" | "codex" | "gravity"))
         }
-        "account:login-start" | "account:import-current" => a[0].is_null() || a[0].is_string(),
+        "account:login-start" => {
+            (a[0].is_null() || a[0].is_string()) && (a[1].is_null() || a[1].is_boolean())
+        }
+        "account:login-link" => a.as_array().is_some_and(Vec::is_empty),
+        "account:import-current" => a[0].is_null() || a[0].is_string(),
         _ => true,
     }
 }
