@@ -304,7 +304,10 @@ async function checkBridge(init, output) {
     await page.waitForSelector("#settingsDialog[open]");
     assert.equal(await page.evaluate(() => localStorage.getItem("__openSettings")), null);
     assert.equal(await page.evaluate(() => panelFixture.calls.some(c => c[0] === "provider-select")), false, "restoring a platform must not publish a selection");
-    await page.click('[data-close-dialog="settingsDialog"]');
+    // Exercise the close control without depending on a pointer hit target
+    // staying still across animation frames on slower CI runners.
+    await page.locator('[data-close-dialog="settingsDialog"]').press("Enter");
+    await page.waitForSelector("#settingsDialog", { state: "hidden" });
     const bar = page.locator(".window-titlebar");
     assert.deepEqual(await bar.boundingBox(), { x: 0, y: 0, width: 722, height: 32 });
     assert.equal(await page.locator(".window-controls button:visible").count(), 3);
