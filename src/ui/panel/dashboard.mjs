@@ -61,7 +61,7 @@ export function wireDashboard(refreshGravity) {
   let useGravity = false;
   let usage = false;
 
-  function select(nextGravity, nextUsage) {
+  function select(nextGravity, nextUsage, requestStale = false) {
     useGravity = nextGravity;
     usage = nextUsage;
     state.activePage = useGravity ? (usage ? "gravityUsage" : "gravity") : (usage ? "usage" : "accounts");
@@ -79,15 +79,24 @@ export function wireDashboard(refreshGravity) {
       refreshGravity();
     } else if (usage) {
       loadDashboard(true).catch(error => showToast(error.message));
-      if (state.snapshot?.settings?.autoRefreshQuota === true) {
+      if (requestStale && state.snapshot?.settings?.autoRefreshQuota === true) {
         api.refreshStaleQuotas?.().catch(() => {});
       }
     }
   }
 
-  codex.onclick = () => select(false, usage);
-  gravity.onclick = () => select(true, usage);
+  function chooseProvider(next) {
+    if (next === useGravity) return;
+    select(next, usage);
+    api.selectProvider?.(next ? "gravity" : "codex").catch(error => showToast(error.message));
+  }
+  codex.onclick = () => chooseProvider(false);
+  gravity.onclick = () => chooseProvider(true);
   els.accountsTab.onclick = () => select(useGravity, false);
-  els.usageTab.onclick = () => select(useGravity, true);
+  els.usageTab.onclick = () => select(useGravity, true, true);
   els.statsRefreshBtn.addEventListener("click", () => loadDashboard(false).catch(error => showToast(error.message)));
+  // Native restore and the other window's selection must not echo a write.
+  return provider => {
+    if (useGravity !== (provider === "gravity")) select(provider === "gravity", usage);
+  };
 }

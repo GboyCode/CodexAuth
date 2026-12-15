@@ -17,6 +17,13 @@
       if (!document.querySelector("#accountList")?.childElementCount) throw Error("Account list did not render");
       const tab = document.querySelector("#usageTab");
       if (tab) {
+        if (s.settings.trayQuotaMode !== "follow" || s.settings.lastProvider !== "codex")
+          throw Error("Unexpected default quota display");
+        for (const trayQuotaMode of ["gravity", "codex", "follow"]) {
+          const updated = await window.codexAuth.updateSettings({ trayQuotaMode });
+          if (updated.settings.trayQuotaMode !== trayQuotaMode || updated.settings.lastProvider !== "codex")
+            throw Error("Quota display setting was not applied independently of the panel");
+        }
         const controls = document.querySelectorAll(".window-controls button:not([hidden])");
         const width = document.querySelector(".window-titlebar").offsetWidth;
         if (window.codexAuth.platform === "win32" ? controls.length !== 3 || width + 138 !== innerWidth : width)

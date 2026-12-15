@@ -2,6 +2,7 @@
   "getVersion": "app:version",
   "checkForUpdates": "updates:check",
   "openAppLink": "app:open-link",
+  "selectProvider": "provider:select",
   "getState": "state:get",
   "gravityAuthRetry": "gravity:auth-retry",
   "gravityAuthState": "gravity:auth-state",

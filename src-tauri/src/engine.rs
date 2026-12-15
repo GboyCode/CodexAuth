@@ -297,6 +297,20 @@ impl Core {
                 }
             }
             "account:reorder" => self.reorder(&a[0])?,
+            "provider:select" => {
+                if !matches!(id, "codex" | "gravity") {
+                    return Err("参数格式错误。".into());
+                }
+                if self.store.setting("lastProvider") != id {
+                    self.update_settings(json!({"lastProvider":id}))?;
+                    self.menu()?;
+                    self.ui(
+                        "emit",
+                        json!(["*","state:changed",{"scope":"provider","provider":id}]),
+                    )?;
+                }
+                return Ok(V::Null);
+            }
             "settings:update" => self.update_settings(a[0].clone())?,
             "bounds" => {
                 self.update_settings(a[0].clone())?;

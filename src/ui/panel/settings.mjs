@@ -27,6 +27,14 @@ export function renderSettings(snapshot) {
     label.dataset.i18n = "切换后重启";
     label.textContent = t("切换后重启");
   }
+  const trayLabel = document.getElementById("trayQuotaLabel");
+  trayLabel.dataset.i18n = api.platform === "win32" ? "托盘额度" : "菜单栏额度";
+  trayLabel.textContent = api.platform === "win32" ? t("托盘额度") : t("菜单栏额度");
+  const mode = snapshot?.settings?.trayQuotaMode || "follow";
+  els.trayQuotaInputs.forEach(input => {
+    input.checked = input.value === mode;
+    input.closest(".scope-tab").classList.toggle("active", input.checked);
+  });
   window.CodexLoginItemUI?.render(snapshot);
   const language = window.CodexI18n.normalizeLanguage(snapshot?.settings?.language);
   els.languageInputs.forEach((input) => {
@@ -67,20 +75,24 @@ export function renderSettings(snapshot) {
 }
 
 export function wireSettings(render) {
-  els.languageInputs.forEach((input) => input.addEventListener("change", async () => {
-    if (!input.checked) return;
-    const hadFocus = document.activeElement === input;
-    els.languageInputs.forEach((option) => { option.disabled = true; });
-    try {
-      render(await api.updateSettings({ language: input.value }));
-    } catch (error) {
-      showToast(error.message);
-      renderSettings(state.snapshot);
-    } finally {
-      els.languageInputs.forEach((option) => { option.disabled = false; });
-      if (hadFocus && document.activeElement === document.body) input.focus({ preventScroll: true });
-    }
-  }));
+  function bindOptions(inputs, key) {
+    inputs.forEach((input) => input.addEventListener("change", async () => {
+      if (!input.checked) return;
+      const hadFocus = document.activeElement === input;
+      inputs.forEach((option) => { option.disabled = true; });
+      try {
+        render(await api.updateSettings({ [key]: input.value }));
+      } catch (error) {
+        showToast(error.message);
+        renderSettings(state.snapshot);
+      } finally {
+        inputs.forEach((option) => { option.disabled = false; });
+        if (hadFocus && document.activeElement === document.body) input.focus({ preventScroll: true });
+      }
+    }));
+  }
+  bindOptions(els.languageInputs, "language");
+  bindOptions(els.trayQuotaInputs, "trayQuotaMode");
   function syncRestartHint() {
     if (!els.restartBtn) return;
     const isGravity = ["gravity", "gravityUsage"].includes(state.activePage) && api.gravityRestart;

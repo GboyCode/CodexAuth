@@ -154,7 +154,16 @@ fn scheduled_and_manual_current_usage_are_isolated_and_preserve_rotation() {
     // The standby scan and UI repaint must not read back the native credential.
     f.core.gravity_tick(0);
     assert_eq!(f.core.gravity_usage_jobs, 0);
-    assert_eq!(f.core.gravity_menu().unwrap()[0]["isActive"], true);
+    f.core.store.index["settings"]["lastProvider"] = json!("gravity");
+    let tray = f.core.tray_data();
+    assert_eq!(tray["gravity"][0]["isActive"], true);
+    assert_eq!(tray["provider"], "gravity");
+    assert_eq!(tray["status"]["quota"]["session"]["usedPercent"], 29.);
+    assert!(tray["status"]["quota"]["weekly"].is_null());
+    assert!(!tray.to_string().contains("test-new"));
+    f.core.store.index["settings"]["trayQuotaMode"] = json!("codex");
+    assert!(f.core.tray_data()["status"]["quota"].is_null());
+    assert_eq!(f.core.gravity_usage_jobs, 0);
     let view = f.core.build_gravity_auth_state(false, false).unwrap();
     assert_eq!(view["activeAccountId"], f.id);
     assert!(!view.to_string().contains("test-new"));

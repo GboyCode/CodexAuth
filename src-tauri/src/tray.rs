@@ -8,7 +8,7 @@ use serde_json::{json, Value as V};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{
     image::Image,
-    menu::{Menu, MenuItem, Submenu},
+    menu::{CheckMenuItem, IconMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager,
 };
@@ -17,22 +17,25 @@ const LOGO: Image<'static> = Image::new(
     40,
     40,
 );
-fn quota_icon(quota: &V) -> Result<Image<'static>> {
+fn remaining(v: &V, now: f64) -> Option<usize> {
+    v["usedPercent"]
+        .as_f64()
+        .filter(|n| {
+            (0.0..=100.).contains(n) && v["resetsAt"].as_f64().is_none_or(|r| r <= 0. || r > now)
+        })
+        .map(|n| (100. - n).round() as usize)
+}
+
+fn quota_values(quota: &V) -> [Option<usize>; 2] {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs_f64();
-    let tile = |v: &V| {
-        v["usedPercent"]
-            .as_f64()
-            .filter(|n| {
-                (0.0..=100.).contains(n)
-                    && v["resetsAt"].as_f64().is_none_or(|r| r <= 0. || r > now)
-            })
-            .map(|n| (100. - n).round() as usize)
-            .unwrap_or(101)
-    };
-    let (s, w) = (tile(&quota["session"]), tile(&quota["weekly"]));
+    ["session", "weekly"].map(|k| remaining(&quota[k], now))
+}
+
+fn quota_icon(values: [Option<usize>; 2]) -> Result<Image<'static>> {
+    let [s, w] = values.map(|v| v.unwrap_or(101));
     if s == 101 && w == 101 {
         return Ok(LOGO);
     }
@@ -54,10 +57,71 @@ fn quota_icon(quota: &V) -> Result<Image<'static>> {
     }
     Ok(Image::new_owned(rgba, atlas.width(), logo.height()))
 }
+macro_rules! symbol {
+    ($name:literal) => {{
+        const SIDE: u32 = if cfg!(target_os = "macos") { 36 } else { 16 };
+        Image::new(
+            include_bytes!(concat!(env!("OUT_DIR"), "/menu-", $name, ".rgba")),
+            SIDE,
+            SIDE,
+        )
+    }};
+}
+
+fn show_settings(app: &AppHandle) -> Result<()> {
+    let pending = &app.state::<Shell>().pending_settings;
+    pending.store(true, std::sync::atomic::Ordering::SeqCst);
+    let main = windows::show(app, "main")?;
+    // Newly created windows consume the pending flag in their initialization
+    // script. Existing ones receive the same request via the event bridge.
+    if pending.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        windows::emit(&main, "state:changed", &json!({"scope":"open-settings"}))?;
+    }
+    Ok(())
+}
+
+fn quota_summary(values: [Option<usize>; 2], issue: &V, en: bool) -> String {
+    let label = |cn, english| if en { english } else { cn };
+    let status = match issue.as_str() {
+        Some("reauth") => label("需重新登录", "Sign in again"),
+        Some("access") => label("请检查授权", "Check access"),
+        Some("unsaved") => label("请先保存账号", "Save this account first"),
+        Some(_) => label("缓存", "Cached"),
+        _ => "",
+    };
+    if values == [None, None] {
+        return if status.is_empty() {
+            label("暂无额度数据", "No quota data")
+        } else {
+            status
+        }
+        .into();
+    }
+    let [five, week] = values.map(|v| v.map_or_else(|| "--".into(), |n| format!("{n}%")));
+    let suffix = if status.is_empty() {
+        String::new()
+    } else {
+        format!(" · {status}")
+    };
+    format!(
+        "{} 5h {five}  ·  7d {week}{suffix}",
+        label("剩余", "Remaining")
+    )
+}
+
+fn short_name(name: &str) -> String {
+    let clean: String = name.chars().filter(|c| !c.is_control()).take(42).collect();
+    if name.chars().count() > 42 {
+        format!("{clean}…")
+    } else {
+        clean
+    }
+}
+
 pub fn update(app: &AppHandle, a: &V) -> Result<()> {
     let shell = app.state::<Shell>();
-    let accounts = a[0].as_array().ok_or("账号列表无效。")?;
-    let s = &a[3];
+    let accounts = a["accounts"].as_array().ok_or("账号列表无效。")?;
+    let s = &a["settings"];
     *shell.settings.lock().unwrap() = s.clone();
     let en = s["language"] == "en";
     let label = |cn: &str, english: &str| {
@@ -112,6 +176,32 @@ pub fn update(app: &AppHandle, a: &V) -> Result<()> {
                             let _ = windows::show(app, id);
                         }
                     }
+                    "settings" => {
+                        if let Err(e) = show_settings(app) {
+                            crate::desktop::alert(app, &e.message);
+                        }
+                    }
+                    "updates" => action(app, "updates:check", json!([])),
+                    "quota-follow" | "quota-gravity" | "quota-codex" => {
+                        let mode = id.trim_start_matches("quota-");
+                        action(app, "settings:update", json!([{"trayQuotaMode": mode}]));
+                    }
+                    "panel-gravity" | "panel-codex" => {
+                        let provider = id.trim_start_matches("panel-").to_owned();
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            match app
+                                .state::<Engine>()
+                                .call("provider:select", json!([provider]))
+                                .await
+                            {
+                                Ok(_) => {
+                                    let _ = windows::show(&app, "main");
+                                }
+                                Err(e) => crate::desktop::alert(&app, &e),
+                            }
+                        });
+                    }
                     "quit" => quit(app),
                     "gravity-restart" => action(app, "gravity:restart", json!([])),
                     "restart" => action(app, "codex:restart", json!([])),
@@ -143,19 +233,25 @@ pub fn update(app: &AppHandle, a: &V) -> Result<()> {
             })
             .build(app)?
     };
+    let status = &a["status"];
+    let provider = if a["provider"] == "gravity" {
+        "Antigravity"
+    } else {
+        "Codex"
+    };
+    let current = status["name"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .map(short_name)
+        .unwrap_or_else(|| label("未检测到登录", "Not signed in"));
+    let values = quota_values(&status["quota"]);
+    let summary = quota_summary(values, &status["issue"], en);
     if cfg!(target_os = "macos") {
-        tray.set_icon_templated(Some(quota_icon(&a[1])?))?;
+        tray.set_icon_templated(Some(quota_icon(values)?))?;
     }
-    let mut tooltip = format!("CapySwitch\n{}", a[2].as_str().unwrap_or(""));
-    for (k, name) in [
-        ("session", label("会话额度", "Session")),
-        ("weekly", label("周额度", "Weekly")),
-    ] {
-        if let Some(n) = a[1][k]["usedPercent"].as_f64() {
-            tooltip.push_str(&format!("\n{name} {:.0}%", 100. - n));
-        }
-    }
-    tray.set_tooltip(Some(tooltip))?;
+    tray.set_tooltip(Some(format!(
+        "CapySwitch · {provider}\n{current}\n{summary}"
+    )))?;
     let visible = cfg!(windows)
         && app
             .get_webview_window("widget")
@@ -166,34 +262,29 @@ pub fn update(app: &AppHandle, a: &V) -> Result<()> {
         en,
         s["launchAtLogin"],
         restart_after,
-        a[2],
+        provider,
+        current,
+        summary,
         visible,
-        a[4]
+        a["gravity"],
+        s["trayQuotaMode"]
     ]);
     if *shell.menu.lock().unwrap() == key {
         return Ok(());
     }
+
     let menu = Menu::new(app)?;
-    let item = |id: &str, text: String| MenuItem::with_id(app, id, text, true, None::<&str>);
-    menu.append(&MenuItem::with_id(
-        app,
-        "app-name",
-        "CapySwitch",
-        false,
-        None::<&str>,
+    let separator = || PredefinedMenuItem::separator(app);
+    let item = |id: &str, text: String, icon: Image<'static>| -> Result<_> {
+        let it = IconMenuItem::with_id(app, id, text, true, None, None::<&str>)?;
+        it.set_icon_templated(Some(icon))?;
+        Ok(it)
+    };
+    menu.append(&item(
+        "main",
+        label("打开 CapySwitch", "Open CapySwitch"),
+        symbol!("window"),
     )?)?;
-    let current = a[2]
-        .as_str()
-        .map(str::to_string)
-        .unwrap_or_else(|| label("未检测到登录", "Not signed in"));
-    menu.append(&MenuItem::with_id(
-        app,
-        "current",
-        format!("{}{}", label("当前：", "Current · "), current),
-        false,
-        None::<&str>,
-    )?)?;
-    menu.append(&item("main", label("打开主窗口", "Open main window"))?)?;
     if cfg!(windows) {
         menu.append(&item(
             "widget",
@@ -202,73 +293,149 @@ pub fn update(app: &AppHandle, a: &V) -> Result<()> {
             } else {
                 label("显示浮窗", "Show widget")
             },
+            symbol!("widget"),
         )?)?;
     }
-    let sub = Submenu::new(
-        app,
-        if restart_after {
-            label("切换账号并重启", "Switch account and restart")
+    menu.append(&item(
+        "settings",
+        label("设置…", "Settings…"),
+        symbol!("settings"),
+    )?)?;
+    menu.append(&separator()?)?;
+
+    // Use the same hierarchy for both providers. Restart and switch actions
+    // always belong to the named submenu, regardless of the displayed quota.
+    for gravity in [false, true] {
+        let (name, icon, rows, prefix, open, restart) = if gravity {
+            (
+                "Antigravity",
+                symbol!("gravity"),
+                a["gravity"].as_array().map_or(&[][..], Vec::as_slice),
+                "gravity-switch-",
+                "panel-gravity",
+                "gravity-restart",
+            )
         } else {
-            label("切换账号", "Switch account")
-        },
-        !accounts.is_empty(),
+            (
+                "Codex",
+                symbol!("codex"),
+                accounts.as_slice(),
+                "switch-",
+                "panel-codex",
+                "restart",
+            )
+        };
+        let sub = Submenu::new(app, name, true)?;
+        sub.set_icon_templated(Some(icon))?;
+        sub.append(&item(
+            open,
+            label("管理账号…", "Manage accounts…"),
+            symbol!("window"),
+        )?)?;
+        if !rows.is_empty() {
+            sub.append(&separator()?)?;
+            if rows.iter().any(|row| row["kind"] != "open") {
+                let hint = if restart_after {
+                    label("切换账号并重启", "Switch and restart")
+                } else {
+                    label("切换账号", "Switch account")
+                };
+                sub.append(&MenuItem::with_id(
+                    app,
+                    format!("hint-{name}"),
+                    hint,
+                    false,
+                    None::<&str>,
+                )?)?;
+            }
+            for row in rows {
+                let id = row["id"].as_str().unwrap_or_default();
+                if row["kind"] == "open" {
+                    sub.append(&item(
+                        "gravity-primary",
+                        label("打开 Antigravity", "Open Antigravity"),
+                        symbol!("window"),
+                    )?)?;
+                    continue;
+                }
+                let active = row["isActive"] == true;
+                let title = row[if gravity { "name" } else { "displayName" }]
+                    .as_str()
+                    .unwrap_or(name);
+                sub.append(&CheckMenuItem::with_id(
+                    app,
+                    format!("{prefix}{id}"),
+                    short_name(title).replace('&', "&&"),
+                    !active,
+                    active,
+                    None::<&str>,
+                )?)?;
+            }
+        }
+        sub.append(&separator()?)?;
+        sub.append(&item(
+            restart,
+            format!("{} {name}", label("重启", "Restart")),
+            symbol!("restart"),
+        )?)?;
+        menu.append(&sub)?;
+    }
+
+    let quota = Submenu::new(
+        app,
+        format!("{} · {provider}", label("额度显示", "Quota")),
+        true,
     )?;
-    for account in accounts {
-        let active = account["isActive"] == true;
-        let name = account["displayName"]
-            .as_str()
-            .unwrap_or("")
-            .replace('&', "&&");
-        sub.append(&MenuItem::with_id(
+    quota.set_icon_templated(Some(symbol!("quota")))?;
+    quota.append(&MenuItem::with_id(
+        app,
+        "current",
+        current.replace('&', "&&"),
+        false,
+        None::<&str>,
+    )?)?;
+    quota.append(&MenuItem::with_id(
+        app,
+        "remaining",
+        summary,
+        false,
+        None::<&str>,
+    )?)?;
+    quota.append(&separator()?)?;
+    for (mode, title) in [
+        ("follow", label("跟随面板", "Follow panel")),
+        ("codex", label("固定 Codex", "Always Codex")),
+        ("gravity", label("固定 Antigravity", "Always Antigravity")),
+    ] {
+        let selected = s["trayQuotaMode"] == mode;
+        quota.append(&CheckMenuItem::with_id(
             app,
-            format!("switch-{}", account["id"].as_str().unwrap_or("")),
-            format!("{} {}", if active { "●" } else { " " }, name),
-            !active,
+            format!("quota-{mode}"),
+            title,
+            !selected,
+            selected,
             None::<&str>,
         )?)?;
     }
-    menu.append(&sub)?;
-    if let Some(rows) = a[4].as_array().filter(|v| !v.is_empty()) {
-        let gravity = Submenu::new(app, "Antigravity", true)?;
-        for row in rows {
-            let id = row["id"].as_str().unwrap_or_default();
-            let name = row["name"].as_str().unwrap_or_default().replace('&', "&&");
-            if row["kind"] == "switch" {
-                let active = row["isActive"] == true;
-                gravity.append(&MenuItem::with_id(
-                    app,
-                    format!("gravity-switch-{id}"),
-                    format!("{} {}", if active { "●" } else { " " }, name),
-                    !active,
-                    None::<&str>,
-                )?)?;
-            } else {
-                gravity.append(&item(&format!("gravity-{id}"), name)?)?;
-            }
-        }
-        gravity.append(&item(
-            "gravity-restart",
-            label("重启 Antigravity", "Restart Antigravity"),
-        )?)?;
-        menu.append(&gravity)?;
-    }
+    menu.append(&quota)?;
+    menu.append(&separator()?)?;
+    let startup = if s["launchAtLogin"] == true {
+        label("关闭登录时启动", "Disable launch at login")
+    } else {
+        label("开启登录时启动", "Enable launch at login")
+    };
+    menu.append(&item("autostart", startup, symbol!("startup"))?)?;
     menu.append(&item(
-        "restart",
-        label("重启 Codex App", "Restart Codex App"),
+        "updates",
+        label("检查更新…", "Check for updates…"),
+        symbol!("update"),
     )?)?;
+    menu.append(&separator()?)?;
     menu.append(&item(
-        "autostart",
-        format!(
-            "{} {}",
-            if s["launchAtLogin"] == true {
-                "●"
-            } else {
-                ""
-            },
-            label("开机自启动", "Launch at login")
-        ),
+        "quit",
+        label("退出 CapySwitch", "Quit CapySwitch"),
+        symbol!("exit"),
     )?)?;
-    menu.append(&item("quit", label("退出", "Quit"))?)?;
     tray.set_menu(Some(menu))?;
     *shell.menu.lock().unwrap() = key;
     Ok(())
@@ -277,6 +444,10 @@ fn action(app: &AppHandle, op: &'static str, args: V) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         if let Err(e) = app.state::<Engine>().call(op, args).await {
+            // Native check items toggle before the action completes. Restore
+            // the persisted state if switching or saving failed.
+            *app.state::<Shell>().menu.lock().unwrap() = V::Null;
+            app.state::<Engine>().send("refreshMenu", json!([]));
             crate::desktop::alert(&app, &e);
         }
     });
@@ -287,8 +458,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tooltip_and_icon_use_only_unexpired_quota_windows() {
+        let quota = json!({"session":{"usedPercent":0,"resetsAt":4102444800_i64},"weekly":{"usedPercent":16.2}});
+        let values = quota_values(&quota);
+        assert_eq!(values, [Some(100), Some(84)]);
+        assert_eq!(
+            quota_summary(values, &V::Null, false),
+            "剩余 5h 100%  ·  7d 84%"
+        );
+        assert_eq!(remaining(&quota["session"], 4102444800.), None);
+        let expired =
+            json!({"session":{"usedPercent":1,"resetsAt":1},"weekly":{"usedPercent":100}});
+        assert_eq!(quota_values(&expired), [None, Some(0)]);
+        assert_eq!(
+            quota_summary(quota_values(&expired), &json!("stale"), true),
+            "Remaining 5h --  ·  7d 0% · Cached"
+        );
+        assert_eq!(
+            quota_values(&json!({"session":{"usedPercent":-1},"weekly":{"usedPercent":102}})),
+            [None, None]
+        );
+        assert_eq!(
+            quota_summary([None, None], &json!("reauth"), false),
+            "需重新登录"
+        );
+    }
+
+    #[test]
     fn menu_bar_keeps_the_capybara_with_full_partial_or_missing_quota() {
-        let logo = quota_icon(&V::Null).unwrap();
+        let logo = quota_icon([None, None]).unwrap();
         assert_eq!((logo.width(), logo.height()), (40, 40));
         // Ignore antialiased fringes when comparing the two visible edges.
         let visible_rows = |pixels: &[u8], stride: usize, start: usize| {
@@ -332,7 +530,7 @@ mod tests {
             (json!({"weekly":{"usedPercent":0}}), 101, 100),
             (json!({"session":{"usedPercent":100}}), 0, 101),
         ] {
-            let icon = quota_icon(&quota).unwrap();
+            let icon = quota_icon(quota_values(&quota)).unwrap();
             assert_eq!((icon.width(), icon.height()), (120, 40));
             assert_eq!(visible_rows(icon.rgba(), 480, 160), (2, 35));
             for (y, row) in icon.rgba().as_chunks::<480>().0.iter().enumerate() {

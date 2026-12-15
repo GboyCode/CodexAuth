@@ -65,17 +65,19 @@ function refresh(silent = true, queue = true) {
   return readWidget({ force: !silent, queue });
 }
 
+let syncProvider;
 const providers = document.getElementById("widgetProviders");
 if (api.gravityAuthState) {
   const codex = document.getElementById("codexQuick");
   const gravity = document.getElementById("gravityQuick");
   providers.hidden = false;
   document.body.classList.add("dual-widget");
-  function select(next) {
+  function select(next, publish) {
     if (next === widgetState.gravity) return;
     revision++;
     destroyAccountPopover();
     widgetState.gravity = next;
+    if (publish) api.selectProvider?.(next ? "gravity" : "codex").catch(error => showToast(error.message));
     clearGravityQuick();
     resetRestartConfirm();
     els.toast.classList.remove("show");
@@ -92,8 +94,9 @@ if (api.gravityAuthState) {
     queueAccountListOverflowUpdate();
     syncVisibility();
   }
-  codex.onclick = () => select(false);
-  gravity.onclick = () => select(true);
+  syncProvider = provider => select(provider === "gravity", false);
+  codex.onclick = () => select(false, true);
+  gravity.onclick = () => select(true, true);
 }
 window.addEventListener("storage", event => {
   if (event.key === "codexauth.language" && window.CodexI18n.setLanguage(event.newValue)) {
@@ -109,6 +112,7 @@ wireReorder(refresh);
 wireRows(refresh);
 els.refreshBtn.addEventListener("click", () => widgetState.gravity ? refreshGravityQuick(true) : refresh(false));
 api.onStateChanged(payload => {
+  if (payload?.scope === "provider") return syncProvider?.(payload.provider);
   if (document.hidden) return;
   if (widgetState.gravity) {
     if (payload?.scope === "gravity") refreshGravityQuick();

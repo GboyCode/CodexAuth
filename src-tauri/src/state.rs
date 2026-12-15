@@ -3,6 +3,15 @@ use serde_json::{json, Value as V};
 use std::fs;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const PLATFORM: &str = if cfg!(windows) { "win32" } else { "darwin" };
+pub(crate) fn display_provider(settings: &V) -> &'static str {
+    match settings["trayQuotaMode"].as_str() {
+        Some("gravity") => "gravity",
+        Some("codex") => "codex",
+        _ if settings["lastProvider"] == "gravity" => "gravity",
+        _ => "codex",
+    }
+}
+
 impl Core {
     pub fn settings(&self) -> V {
         let mut s = self.store.index["settings"].clone();
@@ -193,30 +202,62 @@ impl Core {
             .collect::<Vec<_>>();
         json!({"accounts":accounts,"checkedAt":now()})
     }
+    pub(crate) fn tray_data(&self) -> V {
+        let live = self.store.current().ok();
+        let k = live.as_ref().map(Auth::key).unwrap_or_default();
+        let current = self.store.find(&k).map(|i| &self.store.rows()[i]);
+        let rows = self.store.rows().iter().map(|r| json!({
+            "id": r["id"], "displayName": r["displayName"],
+            "isActive": if k.is_empty(){r["id"]==self.store.index["activeAccountId"]}else{key(&r["identity"])==k}
+        })).collect::<Vec<_>>();
+        let settings = self.settings();
+        let provider = display_provider(&settings);
+        let mut gravity = self.gravity_menu().unwrap_or_default();
+        let status = if provider == "gravity" {
+            // Even if no Gemini snapshot is ready, never show Codex numbers
+            // next to an Antigravity identity.
+            json!({"name":gravity["name"], "quota":gravity["quota"], "issue":gravity["issue"]})
+        } else {
+            let name = current
+                .map(|r| &r["displayName"])
+                .or_else(|| live.as_ref().map(|a| &a.identity["email"]));
+            let issue = current.and_then(|r| {
+                if r["needsReauth"] == true {
+                    Some("reauth")
+                } else if r["onlineQuotaStatus"]["error"].is_string() {
+                    Some("stale")
+                } else {
+                    None
+                }
+            });
+            json!({"name":name, "quota":current.map(quota::public), "issue":issue})
+        };
+        json!({"accounts":rows, "gravity":gravity.get_mut("rows").map(V::take),
+            "settings":settings,"provider":provider, "status":status})
+    }
+
     pub fn menu(&self) -> Result<()> {
         if self.app.is_none() {
             return Ok(());
         }
-        let live = self.store.current().ok();
-        let k = live.as_ref().map(Auth::key).unwrap_or_default();
-        let current = self.store.find(&k).map(|i| &self.store.rows()[i]);
-        let label = current
-            .map(|r| r["displayName"].clone())
-            .or_else(|| live.as_ref().map(|a| a.identity["email"].clone()));
-        let rows=self.store.rows().iter().map(|r|json!({"id":r["id"],"displayName":r["displayName"],"isActive":if k.is_empty(){r["id"]==self.store.index["activeAccountId"]}else{key(&r["identity"])==k}})).collect::<Vec<_>>();
-        let gravity = self.gravity_menu().unwrap_or_default();
-        self.ui(
-            "tray",
-            json!([
-                rows,
-                current.map(quota::public),
-                label,
-                self.settings(),
-                gravity
-            ]),
-        )?;
+        let data = self.tray_data();
+        // A reset can occur even when the app has no visible windows or a
+        // refresh is backing off. Redraw at expiry without issuing a query.
+        let t = ms();
+        let quota = &data["status"]["quota"];
+        self.schedule.tray_expiry.set(
+            ["session", "weekly"]
+                .iter()
+                .filter_map(|k| quota[*k]["resetsAt"].as_f64())
+                .map(|s| (s * 1000.).ceil() as i64)
+                .filter(|at| *at > t)
+                .min()
+                .unwrap_or(i64::MAX),
+        );
+        self.ui("tray", data)?;
         Ok(())
     }
+
     pub fn changed(&self) {
         let _ = self.ui("emit", json!(["*","state:changed",{"scope":"accounts"}]));
         let _ = self.menu();

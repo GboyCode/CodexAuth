@@ -55,7 +55,7 @@ function report(error) {
 wireSettings(render);
 wireStatus();
 wireGravity();
-wireDashboard(refreshGravity);
+const syncProvider = wireDashboard(refreshGravity);
 wireOverview();
 wireLogin(render);
 wireTransfer(render);
@@ -68,7 +68,11 @@ els.widgetBtn.addEventListener("click", () => api.showWidget().catch(report));
 
 api.onStateChanged(payload => {
   if (payload?.scope === "provider" && api.gravityAuthState) {
-    document.getElementById(payload.provider === "gravity" ? "gravityTab" : "codexTab").click();
+    syncProvider(payload.provider);
+    return;
+  }
+  if (payload?.scope === "open-settings") {
+    if (!els.settingsDialog.open) els.settingsBtn.click();
     return;
   }
   if (payload?.scope === "gravity") return refreshGravity(false, false);

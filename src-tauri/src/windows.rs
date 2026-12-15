@@ -20,6 +20,10 @@ pub fn build(app: &AppHandle, label: &str, page: &str) -> Result<Window> {
         if let Some(legacy) = shell.preferences.get() {
             preferences = legacy.clone();
         }
+        let settings = shell.settings.lock().unwrap();
+        if settings["lastProvider"] == "gravity" {
+            preferences["__initialProvider"] = json!("gravity");
+        }
     }
     if cfg!(windows) {
         let settings = shell.settings.lock().unwrap();
@@ -28,6 +32,9 @@ pub fn build(app: &AppHandle, label: &str, page: &str) -> Result<Window> {
         }
     }
     if label == "main" {
+        if shell.pending_settings.swap(false, Ordering::SeqCst) {
+            preferences["__openSettings"] = json!(true);
+        }
         if let Some(provider) = shell.pending_provider.lock().unwrap().take() {
             preferences["__initialProvider"] = json!(provider);
         }

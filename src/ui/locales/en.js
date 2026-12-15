@@ -1,5 +1,8 @@
 (function (root) {
   const messages = {
+    "跟随面板": "Follow panel",
+    "菜单栏额度": "Menu bar quota",
+    "托盘额度": "Tray quota",
     "无法设置 Antigravity 临时目录权限。": "Could not restrict access to the Antigravity temporary folder.",
     "Antigravity 账号库版本不兼容，请更新 CapySwitch。": "Unsupported Antigravity vault version. Please update CapySwitch.",
     "Antigravity 账号库损坏，未找到可用备份。已保留原文件。": "No valid Antigravity backup was found. The damaged vault was preserved.",

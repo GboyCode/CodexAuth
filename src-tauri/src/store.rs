@@ -73,7 +73,7 @@ pub fn config(s: &str) -> Result<String> {
     }
 }
 pub fn defaults() -> V {
-    json!({"language":"zh-CN","quotaMode":"local","launchAtLogin":false,"restartAfterSwitch":true,"autoRefreshQuota":true,"tokenKeepAlive":true,"autoSwitchOnLimit":false,"autoSwitchCountdownSeconds":30,"autoResetOnWeeklyLimit":false,"autoSwitchEnabledAt":null,"widgetBounds":null,"recoveryCountdownPosition":null})
+    json!({"language":"zh-CN","quotaMode":"local","trayQuotaMode":"follow","lastProvider":"codex","launchAtLogin":false,"restartAfterSwitch":true,"autoRefreshQuota":true,"tokenKeepAlive":true,"autoSwitchOnLimit":false,"autoSwitchCountdownSeconds":30,"autoResetOnWeeklyLimit":false,"autoSwitchEnabledAt":null,"widgetBounds":null,"recoveryCountdownPosition":null})
 }
 pub struct Store {
     pub profile: Profile,
@@ -230,6 +230,15 @@ impl Store {
                 settings["language"] = json!("zh-CN")
             }
             settings["quotaMode"] = json!("local");
+            if !matches!(
+                settings["trayQuotaMode"].as_str(),
+                Some("follow" | "codex" | "gravity")
+            ) {
+                settings["trayQuotaMode"] = json!("follow");
+            }
+            if settings["lastProvider"] != "gravity" {
+                settings["lastProvider"] = json!("codex");
+            }
             if !settings["autoSwitchCountdownSeconds"]
                 .as_u64()
                 .is_some_and(|x| (1..=300).contains(&x))

@@ -2,6 +2,7 @@ use crate::{auth::*, data, engine::Core, online::Query, Result};
 use serde_json::{json, Value as V};
 use std::collections::{HashMap, VecDeque};
 pub struct Schedule {
+    pub tray_expiry: std::cell::Cell<i64>,
     pub sync: i64,
     pub logs: i64,
     pub backoff: i64,
@@ -33,6 +34,7 @@ impl Schedule {
     pub fn new() -> Self {
         let t = ms();
         Self {
+            tray_expiry: std::cell::Cell::new(i64::MAX),
             sync: t + 1500,
             logs: t + 3000,
             backoff: 0,
@@ -172,6 +174,9 @@ impl Core {
     }
     pub fn tick(&mut self, elapsed: i64) {
         let t = ms();
+        if t >= self.schedule.tray_expiry.get() {
+            let _ = self.menu();
+        }
         if self.login.busy() && t >= self.login.deadline {
             self.end_login("error", "登录超时，请重试。")
         }

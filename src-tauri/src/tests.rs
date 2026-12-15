@@ -47,6 +47,35 @@ fn separate_installation_leaves_codexauth_and_client_settings_alone() {
 }
 
 #[test]
+fn tray_follows_the_last_panel_unless_pinned_and_persists_both_choices() {
+    let (root, e) = fixture();
+    call(&e, "start", json!([]));
+    let settings = || call(&e, "state:get", json!([false]))["settings"].clone();
+    let mode = |m: &str| {
+        call(&e, "settings:update", json!([{"trayQuotaMode":m}]));
+    };
+    assert_eq!(settings()["trayQuotaMode"], "follow");
+    assert_eq!(state::display_provider(&settings()), "codex");
+    call(&e, "provider:select", json!(["gravity"]));
+    assert_eq!(state::display_provider(&settings()), "gravity");
+    mode("codex");
+    assert_eq!(state::display_provider(&settings()), "codex");
+    assert_eq!(settings()["lastProvider"], "gravity");
+    mode("gravity");
+    call(&e, "provider:select", json!(["codex"]));
+    let saved: Value = serde_json::from_slice(
+        &fs::read(root.path().join("app/coding-auth/accounts.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(saved["settings"]["lastProvider"], "codex");
+    assert_eq!(state::display_provider(&saved["settings"]), "gravity");
+    mode("follow");
+    assert_eq!(state::display_provider(&settings()), "codex");
+    call(&e, "shutdown", json!([]));
+    e.0.send(Event::Stop).unwrap();
+}
+
+#[test]
 fn startup() {
     let (_root, e) = fixture();
     call(&e, "start", json!([]));

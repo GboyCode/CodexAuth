@@ -71,6 +71,10 @@ function installFixture(appVersion, platform = "win32") {
   window.clearInterval = id => { fixture.timers.delete(id); stop(id); };
   window.codexAuth = {
     platform,
+    selectProvider: async provider => {
+      fixture.calls.push(["provider-select", provider]);
+      fixture.snapshot.settings.lastProvider = provider;
+    },
     gravityAuthState: async force => {
       fixture.calls.push(["gravity-auth-state", Boolean(force)]);
       if (force && fixture.installCliOnRefresh) {
@@ -178,6 +182,7 @@ function installFixture(appVersion, platform = "win32") {
     getQuota: async (options) => { fixture.calls.push(["current-quota", options]); if (fixture.failQuota) throw new Error("quota unavailable"); return { quota: copy(fixture.quota), refreshError: options?.online && fixture.refreshError }; },
     getDashboard: async () => { fixture.calls.push(["dashboard"]); return { quota: copy(fixture.quota), usage: copy(fixture.usage), scope: { since: new Date().toISOString() } }; },
     getAllUsage: async () => { fixture.calls.push(["local-usage"]); return { ...copy(fixture.usage), tokenUsage: { totalTokens: fixture.allTotalTokens } }; },
+    refreshStaleQuotas: async () => { fixture.calls.push(["refresh-stale"]); },
     getAllAccountsQuota: async () => ({ accounts: copy(fixture.snapshot.accounts) }),
     checkAccountQuota: async (id) => { fixture.calls.push(["quota", id]); return { refreshed: true, reason: "已刷新" }; },
     onStateChanged: (listener) => { fixture.notify = listener; },
@@ -268,7 +273,7 @@ async function checkBridge(init, output) {
   const channels = require("../src-tauri/src/channels.json");
   const bridge = (await fs.readFile(path.join(__dirname, "../src-tauri/src/bridge.js"), "utf8"))
     .replace("__PLATFORM__", "win32")
-    .replace("__PREFERENCES__", JSON.stringify({ "codexauth.overview.hideEmails": "true", "codex-auth-widget-opacity": "67", "codexauth.language": "en", "__initialProvider": "gravity" }))
+    .replace("__PREFERENCES__", JSON.stringify({ "codexauth.overview.hideEmails": "true", "codex-auth-widget-opacity": "67", "codexauth.language": "en", "__initialProvider": "gravity", "__openSettings": true }))
     .replace("__CHANNELS__", JSON.stringify(channels));
   const mock = `
     localStorage.setItem("codexauth.language", "zh-CN");
@@ -296,6 +301,10 @@ async function checkBridge(init, output) {
     assert.equal(await page.evaluate(() => localStorage.getItem("__initialProvider")), null, "initial provider must not persist to localStorage");
     assert.equal(await page.evaluate(() => window.initialLanguage), "en", "installer selection replaces stale language before render");
     assert.equal(await page.evaluate(() => document.documentElement.lang), "en");
+    await page.waitForSelector("#settingsDialog[open]");
+    assert.equal(await page.evaluate(() => localStorage.getItem("__openSettings")), null);
+    assert.equal(await page.evaluate(() => panelFixture.calls.some(c => c[0] === "provider-select")), false, "restoring a platform must not publish a selection");
+    await page.click('[data-close-dialog="settingsDialog"]');
     const bar = page.locator(".window-titlebar");
     assert.deepEqual(await bar.boundingBox(), { x: 0, y: 0, width: 722, height: 32 });
     assert.equal(await page.locator(".window-controls button:visible").count(), 3);
@@ -350,6 +359,16 @@ async function run() {
   const click = async selector => {
     await evaluate(`(() => { const element = document.querySelector(${JSON.stringify(selector)}); if (!element) throw new Error('Missing control'); element.focus(); element.click(); })()`);
     await settle();
+  };
+  const verifyProviderSync = async suffix => {
+    assert.equal(await evaluate("panelFixture.snapshot.settings.lastProvider"), "gravity");
+    for (const provider of ["codex", "gravity"]) {
+      await evaluate(`panelFixture.notify({ scope: 'provider', provider: '${provider}' })`);
+      await settle();
+      assert.equal(await page.getAttribute(`#${provider}${suffix}`, "aria-pressed"), "true");
+    }
+    assert.deepEqual(await evaluate("panelFixture.calls.filter(c => c[0] === 'provider-select')"), [["provider-select", "gravity"]], "receiving a platform change must not echo a write");
+    assert.equal(await evaluate("panelFixture.calls.some(c => ['quota', 'gravity-auth-usage', 'refresh-stale'].includes(c[0]) || (c[0] === 'current-quota' && (c[1]?.online || c[1]?.force)))"), false, "platform changes must use cached or local data only");
   };
   const capture = async name => {
     await evaluate("document.querySelector('#toast')?.classList.remove('show'); Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => {})))");
@@ -496,7 +515,18 @@ async function run() {
     assert.equal(await evaluate("document.querySelector('#transferDialog').open"), true);
     await click('#transferCancel');
 
-    await click('#settingsBtn');
+    await evaluate("panelFixture.notify({ scope: 'open-settings' })");
+    await settle();
+    assert.equal(await page.isVisible("#settingsDialog"), true);
+    assert.equal(await page.textContent("#trayQuotaLabel"), "托盘额度");
+    const checkedTrayMode = () => page.locator('input[name="trayQuotaMode"]:checked').inputValue();
+    assert.equal(await checkedTrayMode(), "follow");
+    await capture("capyswitch-quota-settings");
+    for (const mode of ["gravity", "codex", "follow"]) {
+      await click(`input[name="trayQuotaMode"][value="${mode}"]`);
+      assert.equal(await checkedTrayMode(), mode);
+      assert.equal(await evaluate("panelFixture.snapshot.settings.trayQuotaMode"), mode);
+    }
     assert.equal(await evaluate("document.querySelector('#tokenKeepAlive').checked"), true);
     await click('#tokenKeepAlive');
     assert.equal(await evaluate("panelFixture.snapshot.settings.tokenKeepAlive"), false);
@@ -720,7 +750,9 @@ async function run() {
     await settle();
     assert.equal(await page.locator(".topbar.glass-tracked").count(), 0);
     await capture("capyswitch-codex");
+    await evaluate("panelFixture.calls.length = 0");
     await click("#gravityTab");
+    await verifyProviderSync("Tab");
     assert.equal(await evaluate("document.querySelector('#gravityCliBanner').hidden"), false, "missing CLI prompts installation");
     assert.equal(await evaluate("document.querySelector('#gravityCliBanner').getBoundingClientRect().top < document.querySelector('#gravitySharedPane').getBoundingClientRect().top"), true, "missing CLI banner renders prominently above the account list");
     await click("#gravityCliInstallBtn");
@@ -918,9 +950,11 @@ async function run() {
     assert.equal(await evaluate("panelFixture.calls.some(c => ['gravity-auth-switch','switch','restart','gravity-restart','gravity-auth-usage'].includes(c[0]))"), false);
     await click("#mainBtn");
     assert.deepEqual(await evaluate("panelFixture.calls.at(-1)"), ["main", "gravity"]);
+    await verifyProviderSync("Quick");
+    const codexReads = await evaluate("panelFixture.calls.filter(c => c[0] === 'current-quota').length");
     await click("#refreshBtn");
     assert.equal(await evaluate("panelFixture.calls.filter(c => c[0] === 'gravity-auth-usage').length"), 1);
-    assert.equal(await evaluate("panelFixture.calls.some(c => c[0] === 'current-quota')"), false);
+    assert.equal(await evaluate("panelFixture.calls.filter(c => c[0] === 'current-quota').length"), codexReads, "refreshing Antigravity must not read Codex quota");
     await click("#restartBtn");
     assert.equal(await page.textContent("#restartBtn"), "确认重启");
     await click("#restartBtn");
@@ -1045,6 +1079,8 @@ async function run() {
     assert.equal(await evaluate("document.querySelector('#gravityTab').checkVisibility()"), true, "macOS topbar shows Antigravity provider button");
     assert.equal(await evaluate("document.documentElement.scrollWidth > innerWidth"), false, "macOS topbar with provider switcher does not overflow at 860px");
     await click("#gravityTab");
+    assert.equal(await evaluate("panelFixture.snapshot.settings.lastProvider"), "gravity");
+    assert.equal(await page.textContent("#trayQuotaLabel"), "菜单栏额度");
     assert.equal(await page.isVisible("#gravityPage"), true, "macOS switches to Antigravity accounts page");
     assert.equal(await evaluate("document.querySelector('#gravityCliBanner').hidden"), false, "macOS shows missing CLI banner");
     await click("#gravityCliInstallBtn");
@@ -1161,6 +1197,7 @@ async function run() {
     await evaluate("panelFixture.calls.length = 0");
     await click("#gravityQuick");
     assert.equal(await page.getAttribute("#gravityQuick", "aria-pressed"), "true");
+    assert.equal(await evaluate("panelFixture.snapshot.settings.lastProvider"), "gravity");
     assert.equal(await page.isVisible("#gravityQuickList"), true, "macOS menu bar panel switches to Antigravity quick list");
     assert.equal(await evaluate("document.querySelector('#gravityWidgetCliBanner').hidden"), false, "macOS menu bar panel shows CLI install banner when agy is missing");
     await click("#gravityWidgetCliInstallBtn");

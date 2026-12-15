@@ -1194,6 +1194,8 @@ code {
 .settings-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 4px; }
 .settings-section-heading h3 { margin: 0; }
 .language-setting { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.quota-setting { flex-wrap: wrap; row-gap: 8px; }
+.quota-setting .scope-tab { min-width: 72px; }
 .language-setting > span { font-weight: 600; font-size: 14px; }
 .language-options { flex-shrink: 0; height: var(--button-height); border-radius: var(--button-radius); }
 .language-option { position: relative; margin: 0; min-width: 84px; border-radius: 6px; cursor: pointer; }

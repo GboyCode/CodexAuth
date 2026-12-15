@@ -161,6 +161,9 @@ impl GravityAuto {
             .saturating_mul(1_i64 << shift)
             .min(FAILURE_BACKOFF_MAX_MS);
         self.backoff_until = now_ms.saturating_add(delay);
+        // A failed scheduled probe already advanced the regular cadence.
+        // Retry at the backoff deadline, not another full interval later.
+        self.next_refresh = self.next_refresh.min(self.backoff_until);
         self.clear_activity();
     }
 
@@ -546,6 +549,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn tray_uses_only_gemini_windows_and_converts_reset_times() {
+        let mut other = bucket("third-party-5h", "5h", 10., None);
+        other.group = "Third party".into();
+        let mut snapshot = UsageSnapshot {
+            checked_at: 1_800_000_000_000,
+            buckets: vec![
+                other,
+                bucket("gemini-weekly", "weekly", 84., Some(1_800_000_001_500)),
+            ],
+            summary: None,
+        };
+        let quota = crate::engine::Core::gravity_tray_quota(&snapshot);
+        assert!(quota["session"].is_null());
+        assert_eq!(quota["weekly"]["usedPercent"], 16.);
+        assert_eq!(quota["weekly"]["resetsAt"], 1_800_000_001.5);
+        snapshot.buckets.push(bucket("gemini-5h", "5h", 100., None));
+        let quota = crate::engine::Core::gravity_tray_quota(&snapshot);
+        assert_eq!(quota["session"]["usedPercent"], 0.);
+        assert!(quota["session"]["resetsAt"].is_null());
+    }
+
     fn account(id: &str, usage: Option<UsageSnapshot>) -> VaultAccount {
         VaultAccount {
             id: id.to_owned(),
@@ -842,7 +867,9 @@ mod tests {
         assert!(auto.activity_ready(t0 + 24_000, CRITICAL_COOLDOWN_MS));
 
         // Failure triggers exponential backoff: 2m, 4m, 8m, 16m, 30m cap.
+        auto.next_refresh = t0 + 3_600_000;
         auto.record_failure(t0 + 25_000);
+        assert_eq!(auto.next_refresh, auto.backoff_until);
         assert_eq!(auto.fail_streak, 1);
         assert_eq!(auto.backoff_until, t0 + 25_000 + 120_000);
         assert!(auto.note_activity(t0 + 30_000, CRITICAL_DEBOUNCE_MS, false));

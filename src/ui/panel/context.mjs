@@ -27,6 +27,7 @@ export const state = {
 export const els = {
   settingsBtn: document.querySelector("#settingsBtn"),
   settingsDialog: document.querySelector("#settingsDialog"),
+  trayQuotaInputs: Array.from(document.querySelectorAll('input[name="trayQuotaMode"]')),
   languageInputs: [document.querySelector('input[name="language"][value="zh-CN"]'), document.querySelector('input[name="language"][value="en"]')],
   addAccountBtn: document.querySelector("#addAccountBtn"),
   addAccountDialog: document.querySelector("#addAccountDialog"),

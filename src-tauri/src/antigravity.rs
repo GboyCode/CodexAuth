@@ -483,11 +483,43 @@ impl Core {
         let _ = self.start_gravity_probe(cli_info, id, reply);
     }
 
+    // Convert the two Gemini windows to the same percent/seconds contract
+    // used by the Codex tray. Never substitute a 3rd-party model's bucket.
+    fn gravity_tray_quota(usage: &vault::UsageSnapshot) -> V {
+        let (five, week) = auto::gemini_buckets(usage);
+        let window = |b: &vault::UsageBucket| {
+            json!({
+                "usedPercent": 100. - b.remaining_percent,
+                "resetsAt": b.resets_at.map(|ms| ms as f64 / 1000.),
+            })
+        };
+        json!({"session":five.map(window),"weekly":week.map(window)})
+    }
+
     pub fn gravity_menu(&self) -> Result<V> {
         let root = self.gravity_root()?;
         let mut items = Vec::new();
-        let vault = vault::load(&root).unwrap_or_default();
+        let vault = vault::load(&root)?;
         let active_id = self.gravity_auto.active_id();
+        let active = vault
+            .accounts
+            .iter()
+            .find(|a| Some(a.id.as_str()) == active_id);
+        let login = self.gravity_auto.current.as_ref();
+        let name = active.map(|row| row.display_name.as_str()).or_else(|| {
+            login
+                .filter(|current| current["signedIn"] == true)
+                .and_then(|current| current["email"].as_str())
+        });
+        let issue = active.and_then(|a| a.usage_error.as_deref()).or_else(|| {
+            if login.is_some_and(|c| c["error"].is_string()) {
+                Some("access")
+            } else if active.is_none() && name.is_some() {
+                Some("unsaved")
+            } else {
+                None
+            }
+        });
 
         for account in &vault.accounts {
             items.push(json!({
@@ -506,7 +538,12 @@ impl Core {
                 "isActive": false,
             }));
         }
-        Ok(json!(items))
+        Ok(json!({
+            "rows": items,
+            "name": name,
+            "quota": active.and_then(|a| a.usage.as_ref()).map(Self::gravity_tray_quota),
+            "issue": issue,
+        }))
     }
 
     fn observe_gravity_login(
@@ -647,7 +684,13 @@ impl Core {
 
         let mut vault = vault::load(&root)?;
         if check_login {
-            self.observe_gravity_login(&root, &mut vault, self.gravity_auto.current.is_none())?;
+            // A panel may detect an external account change before the next
+            // background poll. Do not leave the previous identity in the tray.
+            let before = self.gravity_auto.current.clone();
+            self.observe_gravity_login(&root, &mut vault, before.is_none())?;
+            if self.gravity_auto.current != before {
+                self.emit_gravity_changed();
+            }
         }
         let current_json = &self.gravity_auto.current;
         let active_account_id = self.gravity_auto.active_id();

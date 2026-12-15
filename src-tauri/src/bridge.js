@@ -3,8 +3,13 @@
 (() => {
   // Seed before panel/context.mjs reads the privacy setting on first render.
   let pendingProvider = null;
+  let pendingSettings = false;
   try {
     for (const [key, value] of Object.entries(__PREFERENCES__)) {
+      if (key === "__openSettings") {
+        pendingSettings = value === true;
+        continue;
+      }
       if (key === "__initialProvider") {
         if (value === "codex" || value === "gravity") pendingProvider = value;
         continue;
@@ -28,11 +33,19 @@
       pendingProvider = null;
       queueMicrotask(() => fn({ scope: "provider", provider }));
     }
+    if (event === "state:changed" && pendingSettings) {
+      pendingSettings = false;
+      queueMicrotask(() => fn({ scope: "open-settings" }));
+    }
     return () => set.delete(fn);
   };
   Object.defineProperty(window, "__codexEvent", {
     value: (event, data) => {
       const set = listeners.get(event);
+      if (!set?.size && event === "state:changed" && data?.scope === "open-settings") {
+        pendingSettings = true;
+        return;
+      }
       if (
         (!set || !set.size) &&
         event === "state:changed" &&

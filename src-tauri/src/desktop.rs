@@ -38,6 +38,7 @@ pub struct Shell {
     pub smoke: bool,
     pub preferences: std::sync::OnceLock<V>,
     pub pending_provider: Mutex<Option<String>>,
+    pub pending_settings: AtomicBool,
     home: std::path::PathBuf,
     root: std::path::PathBuf,
 }
@@ -259,9 +260,11 @@ fn permitted(label: &str, op: &str) -> bool {
         return false;
     }
     match op {
-        "gravity:auth-state" | "gravity:auth-switch" | "gravity:auth-usage" | "gravity:restart" => {
-            true
-        }
+        "provider:select"
+        | "gravity:auth-state"
+        | "gravity:auth-switch"
+        | "gravity:auth-usage"
+        | "gravity:restart" => true,
         "gravity:auth-retry"
         | "gravity:auth-save-current"
         | "gravity:auth-login-start"
@@ -321,6 +324,7 @@ fn valid(op: &str, a: &V) -> bool {
         return false;
     }
     match op {
+        "provider:select" => matches!(a[0].as_str(), Some("codex" | "gravity")) && a[1].is_null(),
         "gravity:auth-state" => {
             (a[0].is_null() || a[0].is_boolean()) && (a[1].is_null() || a[1].is_boolean())
         }
@@ -342,6 +346,7 @@ fn valid(op: &str, a: &V) -> bool {
         "settings:update" => a[0].as_object().is_some_and(|p| {
             p.iter().all(|(k, v)| match k.as_str() {
                 "language" => v == "zh-CN" || v == "en",
+                "trayQuotaMode" => matches!(v.as_str(), Some("follow" | "codex" | "gravity")),
                 "launchAtLogin"
                 | "autoSwitchOnLimit"
                 | "autoResetOnWeeklyLimit"
@@ -819,6 +824,26 @@ mod tests {
             assert!(!permitted("widget", op));
             assert!(!channels.as_object().unwrap().values().any(|v| v == op));
         }
+        for w in ["main", "widget"] {
+            assert!(permitted(w, "provider:select"));
+        }
+        assert!(!permitted("countdown", "provider:select"));
+        assert!(!permitted("widget", "settings:update"));
+        assert!(valid("provider:select", &json!(["gravity"])));
+        assert!(valid("provider:select", &json!(["codex"])));
+        assert!(!valid("provider:select", &json!(["follow"])));
+        assert!(!valid("provider:select", &json!(["gravity", "codex"])));
+        for mode in ["gravity", "codex", "follow"] {
+            assert!(valid("settings:update", &json!([{"trayQuotaMode": mode}])));
+        }
+        assert!(!valid(
+            "settings:update",
+            &json!([{"trayQuotaMode":"other"}])
+        ));
+        assert!(!valid(
+            "settings:update",
+            &json!([{"lastProvider":"gravity"}])
+        ));
         assert!(valid("gravity:open", &json!(["primary"])));
         assert!(!valid("gravity:open", &json!(["legacy-profile"])));
         assert!(!permitted("widget", "gravity:auth-login-start"));
