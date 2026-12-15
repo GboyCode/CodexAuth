@@ -67,7 +67,9 @@ pub struct GravityAuto {
     pub dismissed: Vec<String>,
     pub warning: Option<GravityWarning>,
     pub verifying: Option<(String, String, i64)>,
-    pub pending_refresh: Option<(Option<String>, Option<String>)>,
+    pub pending_refresh: Option<String>,
+    // Public identity only. No raw credential survives a quota job here.
+    pub current: Option<V>,
 }
 
 impl GravityAuto {
@@ -91,7 +93,12 @@ impl GravityAuto {
             warning: None,
             verifying: None,
             pending_refresh: None,
+            current: None,
         }
+    }
+
+    pub fn active_id(&self) -> Option<&str> {
+        self.current.as_ref()?["matchedAccountId"].as_str()
     }
 
     pub fn counting(&self) -> bool {
@@ -543,6 +550,7 @@ mod tests {
             tier: Some("Pro".to_owned()),
             digest: id.to_owned(),
             content_hash: None,
+            native_baseline: None,
             credentials_enc: String::new(),
             created_at: 1,
             updated_at: 1,

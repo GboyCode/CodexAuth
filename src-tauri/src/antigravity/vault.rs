@@ -47,6 +47,10 @@ pub struct VaultAccount {
     pub digest: String,
     #[serde(default)]
     pub content_hash: Option<String>,
+    // A quota probe may rotate tokens in its isolated profile. Remember the
+    // original native snapshot so a later observation cannot roll it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_baseline: Option<String>,
     pub credentials_enc: String,
     pub created_at: i64,
     pub updated_at: i64,
@@ -113,7 +117,10 @@ pub fn find_matching(vault: &AccountVault, cred: &NativeCredential) -> Option<us
             return Some(idx);
         }
     }
-    vault.accounts.iter().position(|a| a.digest == cred.digest)
+    vault.accounts.iter().position(|a| {
+        (a.digest == cred.digest || a.native_baseline.as_deref() == Some(&cred.content_hash))
+            && !matches!((a.subject.as_deref(), cred.subject()), (Some(x), Some(y)) if x != y)
+    })
 }
 
 pub fn validate_label(raw: &str) -> Result<String> {
@@ -171,9 +178,12 @@ pub fn upsert_account(
         if let Some(tier) = &cred.tier {
             account.tier = Some(tier.clone());
         }
-        account.digest = cred.digest.clone();
-        account.content_hash = Some(cred.content_hash.clone());
-        account.credentials_enc = encrypted;
+        if account.native_baseline.as_deref() != Some(&cred.content_hash) {
+            account.native_baseline = None;
+            account.digest = cred.digest.clone();
+            account.content_hash = Some(cred.content_hash.clone());
+            account.credentials_enc = encrypted;
+        }
         account.updated_at = now;
         if let Some(u) = usage {
             account.usage = Some(u);
@@ -195,6 +205,7 @@ pub fn upsert_account(
             tier: cred.tier.clone(),
             digest: cred.digest.clone(),
             content_hash: Some(cred.content_hash.clone()),
+            native_baseline: None,
             credentials_enc: encrypted,
             created_at: now,
             updated_at: now,
@@ -214,14 +225,16 @@ pub fn sync_credential(
     cipher: &Vault,
     cred: &NativeCredential,
 ) -> bool {
-    if account.digest == cred.digest
-        && account.content_hash.as_deref() == Some(cred.content_hash.as_str())
+    if account.native_baseline.as_deref() == Some(&cred.content_hash)
+        || account.digest == cred.digest
+            && account.content_hash.as_deref() == Some(cred.content_hash.as_str())
     {
         return false;
     }
     let Ok(enc) = cipher.protect(&cred.contents) else {
         return false;
     };
+    account.native_baseline = None;
     account.credentials_enc = enc;
     account.digest = cred.digest.clone();
     account.content_hash = Some(cred.content_hash.clone());
@@ -277,6 +290,9 @@ pub fn activate(
     save(root, vault)?;
     let result =
         super::cred::compare_and_write_native(home, &target.contents, previous).and_then(|_| {
+            if let Some(row) = vault.accounts.iter_mut().find(|a| a.id == id) {
+                row.native_baseline = None;
+            }
             vault.selected_account_id = Some(id.to_owned());
             vault.pending_selection = None;
             save(root, vault)

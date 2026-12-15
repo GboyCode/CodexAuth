@@ -5,10 +5,10 @@ import { createGravityShared } from "./gravity-shared.mjs";
 
 let shared;
 
-export async function refreshGravity(forceCli = false) {
+export async function refreshGravity(forceCli = false, checkLogin = true) {
   if (!["gravity", "gravityUsage"].includes(state.activePage) || document.hidden) return;
   if (state.activePage === "gravityUsage") shared?.repaintUsage();
-  await shared?.refresh(forceCli);
+  await shared?.refresh(forceCli, false, checkLogin);
 }
 
 export function wireGravity() {

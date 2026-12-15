@@ -71,7 +71,7 @@ api.onStateChanged(payload => {
     document.getElementById(payload.provider === "gravity" ? "gravityTab" : "codexTab").click();
     return;
   }
-  if (payload?.scope === "gravity") return refreshGravity();
+  if (payload?.scope === "gravity") return refreshGravity(false, false);
   if (document.hidden) {
     state.dirtyOnVisible = true;
     return;

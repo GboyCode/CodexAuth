@@ -1,0 +1,194 @@
+// Exercise the real scheduler, CLI boundary and result handler with a private
+// temporary vault and a synthetic CLI. Never use the developer's real login.
+use super::*;
+use crate::engine::{Event, Profile};
+use std::{
+    os::unix::fs::PermissionsExt,
+    sync::{atomic::AtomicU64, mpsc, Arc},
+};
+
+struct Fixture {
+    core: Core,
+    events: mpsc::Receiver<Event>,
+    root: PathBuf,
+    id: String,
+    cipher: Vault,
+    initial: cred::NativeCredential,
+    _tmp: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let cipher = Vault::from_secret(b"test-only-usage-cipher").unwrap();
+        let (tx, events) = mpsc::channel();
+        let mut core = Core::new(
+            None,
+            Profile {
+                app_data: tmp.path().join("app"),
+                home: tmp.path().join("home"),
+                isolated: false,
+                verify: false,
+                vault: Some(cipher.clone()),
+            },
+            tx,
+            Arc::new(AtomicU64::new(0)),
+        );
+        let root = core.gravity_root().unwrap();
+        assert!(root.starts_with(tmp.path()));
+        let initial = cred::parse_native_credential(r#"{"access_token":"test-old","refresh_token":"test-refresh","id_token_email":"test@example.com"}"#).unwrap();
+        let mut accounts = vault::AccountVault::default();
+        let (id, _) =
+            vault::upsert_account(&mut accounts, &cipher, &initial, None, None, None, true)
+                .unwrap();
+        vault::save(&root, &accounts).unwrap();
+        core.remember_gravity_login(&accounts, Some(&initial), None);
+        core.gravity_auto.watch_root_started = true;
+        core.gravity_auto.watch_conv_started = true;
+        core.gravity_auto.next_refresh = 0;
+        core.gravity_auto.next_backup_scan = 0;
+        core.store.index["settings"]["autoSwitchOnLimit"] = json!(true);
+        let exe = tmp.path().join("mock-agy");
+        fs::write(&exe, r#"#!/bin/sh
+set -eu
+test "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = 1
+test "$HOME" = "$USERPROFILE"
+test "$HOME" -ef .
+test "$*" = "usage --output-format json"
+file=.gemini/antigravity-cli/antigravity-oauth-token
+case "$(cat "$file")" in
+  *test-old*) printf '%s' '{"access_token":"test-new","refresh_token":"test-next","id_token_email":"test@example.com"}' > "$file";;
+  *test-new*) ;;
+  *) exit 1;;
+esac
+printf '%s' '{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.71}]}]}}}'
+"#).unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        core.gravity_cli = Some(cli::CliInfo {
+            installed: true,
+            supports_usage: true,
+            supports_silent_usage: true,
+            path: Some(exe.to_string_lossy().into_owned()),
+            ..Default::default()
+        });
+        Self {
+            core,
+            events,
+            root,
+            id,
+            cipher,
+            initial,
+            _tmp: tmp,
+        }
+    }
+
+    fn finish(&mut self) {
+        assert_eq!(self.core.gravity_usage_jobs, 1);
+        let Event::Gravity(event) = self.events.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("missing usage event")
+        };
+        self.core.on_gravity_event(*event);
+        assert_eq!(self.core.gravity_usage_jobs, 0);
+        assert!(!fs::read_dir(&self.root).unwrap().any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("usage-probe-")));
+    }
+}
+
+#[test]
+fn scheduled_and_manual_current_usage_are_isolated_and_preserve_rotation() {
+    let mut f = Fixture::new();
+    f.core.gravity_tick(0);
+    f.finish();
+    let mut accounts = vault::load(&f.root).unwrap();
+    let row = &mut accounts.accounts[0];
+    assert_eq!(
+        row.usage.as_ref().unwrap().buckets[0].remaining_percent,
+        71.
+    );
+    assert_eq!(
+        row.native_baseline.as_deref(),
+        Some(f.initial.content_hash.as_str())
+    );
+    assert!(!vault::sync_credential(row, &f.cipher, &f.initial));
+    vault::upsert_account(&mut accounts, &f.cipher, &f.initial, None, None, None, true).unwrap();
+    assert_eq!(
+        vault::decrypt_credentials(&accounts.accounts[0], &f.cipher)
+            .unwrap()
+            .access_token
+            .as_str(),
+        "test-new"
+    );
+    assert!(!fs::read_to_string(f.root.join("vault.json"))
+        .unwrap()
+        .contains("test-new"));
+    // The standby scan and UI repaint must not read back the native credential.
+    f.core.gravity_tick(0);
+    assert_eq!(f.core.gravity_usage_jobs, 0);
+    assert_eq!(f.core.gravity_menu().unwrap()[0]["isActive"], true);
+    let view = f.core.build_gravity_auth_state(false, false).unwrap();
+    assert_eq!(view["activeAccountId"], f.id);
+    assert!(!view.to_string().contains("test-new"));
+    for args in [json!([]), json!([f.id])] {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        f.core.gravity_usage_async(&args, Some(tx));
+        f.finish();
+        assert_eq!(rx.blocking_recv().unwrap().unwrap()["accountId"], f.id);
+    }
+}
+
+#[test]
+fn locked_or_failed_probe_keeps_quota_without_native_fallback() {
+    let mut f = Fixture::new();
+    f.core.gravity_tick(0);
+    f.finish();
+    let prior = fs::read(f.root.join("vault.json")).unwrap();
+    f.core.gravity_cli.as_mut().unwrap().path = Some("/usr/bin/false".into());
+    f.core.gravity_auto.next_refresh = 0;
+    f.core.gravity_tick(0);
+    f.finish();
+    assert!(f.core.gravity_auto.backoff_until > ms());
+    f.core.gravity_auto.reset_backoff();
+    f.core.gravity_auto.next_refresh = 0;
+    f.core.store.profile.vault = None;
+    f.core.gravity_tick(0);
+    assert_eq!(f.core.gravity_usage_jobs, 0);
+    assert!(f.core.gravity_auto.backoff_until > ms());
+    assert!(f.core.store.profile.vault.is_none());
+    assert_eq!(fs::read(f.root.join("vault.json")).unwrap(), prior);
+}
+
+#[test]
+fn stale_or_mismatched_quota_cannot_replace_an_account() {
+    let mut f = Fixture::new();
+    let prior = fs::read(f.root.join("vault.json")).unwrap();
+    let result = cli::IsolatedUsageResult {
+        usage: vault::UsageSnapshot {
+            checked_at: ms(),
+            buckets: vec![],
+            summary: None,
+        },
+        updated_raw: Some(zeroize::Zeroizing::new(
+            f.initial
+                .contents
+                .replace("test@example.com", "another@example.com"),
+        )),
+    };
+    assert!(f
+        .core
+        .record_gravity_usage(Some(&f.id), &f.initial.content_hash, true, &result)
+        .is_err());
+    assert!(f
+        .core
+        .record_gravity_usage(Some(&f.id), "obsolete", true, &result)
+        .is_err());
+    f.core.gravity_auto.current = None;
+    assert!(f
+        .core
+        .record_gravity_usage(Some(&f.id), &f.initial.content_hash, true, &result)
+        .is_err());
+    assert_eq!(fs::read(f.root.join("vault.json")).unwrap(), prior);
+}

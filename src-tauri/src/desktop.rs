@@ -320,7 +320,9 @@ fn valid(op: &str, a: &V) -> bool {
         return false;
     }
     match op {
-        "gravity:auth-state" => a[0].is_null() || a[0].is_boolean(),
+        "gravity:auth-state" => {
+            (a[0].is_null() || a[0].is_boolean()) && (a[1].is_null() || a[1].is_boolean())
+        }
         "gravity:auth-save-current" => a[0].is_null() || a[0].is_string(),
         "gravity:auth-login-start" => {
             (a[0].is_null() || a[0].is_string()) && (a[1].is_null() || a[1].is_string())

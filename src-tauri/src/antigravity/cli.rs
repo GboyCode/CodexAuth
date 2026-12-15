@@ -645,7 +645,7 @@ fn usage_cli_args(cli: &CliInfo) -> &'static [&'static str] {
     }
 }
 
-fn classify_usage_error(code: i32, out: &str, err: &str, isolated: bool) -> crate::Fail {
+fn classify_usage_error(code: i32, out: &str, err: &str) -> crate::Fail {
     let combined = format!("{out}\n{err}").to_ascii_lowercase();
     if combined.contains("not signed in")
         || combined.contains("sign in")
@@ -653,40 +653,12 @@ fn classify_usage_error(code: i32, out: &str, err: &str, isolated: bool) -> crat
         || combined.contains("unauthenticated")
         || combined.contains("invalid_grant")
     {
-        return if isolated {
-            "该账号登录凭证已失效，请重新登录。".into()
-        } else {
-            "当前 Antigravity 尚未登录或凭证已失效，请重新登录。".into()
-        };
+        return "该账号登录凭证已失效，请重新登录。".into();
     }
     if code != 0 {
         return "暂时无法读取 Antigravity 额度，请稍后重试。".into();
     }
     "未返回可用的 Antigravity 额度数据。".into()
-}
-
-pub fn fetch_usage(cli: &CliInfo) -> Result<UsageSnapshot> {
-    if !cli.installed {
-        return Err("尚未安装官方 Antigravity CLI (agy)。".into());
-    }
-    if !cli.supports_usage {
-        return Err("当前 Antigravity CLI 版本过旧，请更新到 1.1.11 及以上。".into());
-    }
-    let path = cli
-        .path
-        .as_deref()
-        .map(PathBuf::from)
-        .ok_or("未找到 Antigravity CLI 路径。")?;
-    let (code, out, err) = run_capture(
-        &path,
-        usage_cli_args(cli),
-        Duration::from_secs(25),
-        MAX_USAGE_BYTES,
-    )?;
-    if let Some(snapshot) = parse_usage_json(&out, ms()) {
-        return Ok(snapshot);
-    }
-    Err(classify_usage_error(code, &out, &err, false))
 }
 
 pub(super) fn isolated_home_env(sandbox: &Path) -> Vec<(&'static str, String)> {
@@ -704,7 +676,7 @@ pub(super) fn isolated_home_env(sandbox: &Path) -> Vec<(&'static str, String)> {
     vars
 }
 
-/// Queries live quota for a saved non-active Antigravity account by running official `agy usage`
+/// Queries quota for current and standby Antigravity accounts by running official `agy usage`
 /// inside an isolated temporary HOME with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, never touching
 /// Windows Credential Manager or the active desktop session.
 pub fn fetch_usage_for_credential(
@@ -768,7 +740,7 @@ pub fn fetch_usage_for_credential(
             updated_raw,
         });
     }
-    Err(classify_usage_error(code, &out, &err, true))
+    Err(classify_usage_error(code, &out, &err))
 }
 
 #[cfg(test)]

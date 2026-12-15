@@ -236,11 +236,11 @@ export function createGravityShared() {
     if (el("AuthAddDialog")?.open) syncAddDialogCli();
   }
 
-  async function refresh(forceCli = false, announceCli = false) {
+  async function refresh(forceCli = false, announceCli = false, checkLogin = false) {
     if (!api.gravityAuthState) return null;
     const current = ++revision;
     try {
-      const next = await api.gravityAuthState(forceCli);
+      const next = await api.gravityAuthState(forceCli, checkLogin);
       if (current !== revision) return snapshot;
       snapshot = next;
       paint();

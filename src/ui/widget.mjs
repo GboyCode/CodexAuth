@@ -126,7 +126,7 @@ const poll = createPoll(REFRESH_MS, () => refresh(true, false));
 function syncVisibility() {
   poll(!isMacPanel && !document.hidden && !widgetState.gravity);
   if (!document.hidden) {
-    if (widgetState.gravity) refreshGravityQuick();
+    if (widgetState.gravity) refreshGravityQuick(false, false, true);
     else refresh();
   }
 }

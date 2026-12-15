@@ -65,16 +65,9 @@ pub enum GravityEvent {
         flow_id: u64,
         result: std::result::Result<Box<CompletedLogin>, String>,
     },
-    UsageUpdated {
+    UsageCompleted {
         account_id: Option<String>,
-        digest: Option<String>,
-        is_active_probe: bool,
-        usage: Option<UsageSnapshot>,
-        updated_raw: Option<Zeroizing<String>>,
-    },
-    ManualUsageCompleted {
-        account_id: Option<String>,
-        digest: Option<String>,
+        fingerprint: String,
         is_active_probe: bool,
         result: Result<cli::IsolatedUsageResult>,
         reply: Option<Answer>,

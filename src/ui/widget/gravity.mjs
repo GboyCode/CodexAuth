@@ -121,7 +121,7 @@ export function clearGravityQuick() {
   els.refreshBtn.disabled = false;
 }
 
-export async function refreshGravityQuick(manual = false, announceCli = false) {
+export async function refreshGravityQuick(manual = false, announceCli = false, checkLogin = false) {
   if (!widgetState.gravity || document.hidden || switching) return;
   if (manual && usageRefreshing) return;
   const ticket = ++revision;
@@ -133,7 +133,7 @@ export async function refreshGravityQuick(manual = false, announceCli = false) {
       usageRefreshing = true;
       render(snapshot);
     }
-    let auth = await api.gravityAuthState(manual);
+    let auth = await api.gravityAuthState(manual, checkLogin);
     if (!current()) return;
     if (manual && auth.current?.signedIn && auth.cli?.supportsUsage && !auth.usageBusy) {
       const subject = auth.current.subject;
