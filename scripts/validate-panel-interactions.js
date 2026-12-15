@@ -312,7 +312,12 @@ async function checkBridge(init, output) {
     const bar = page.locator(".window-titlebar");
     assert.deepEqual(await bar.boundingBox(), { x: 0, y: 0, width: 722, height: 32 });
     assert.equal(await page.locator(".window-controls button:visible").count(), 3);
-    await page.screenshot({ path: path.join(output, "windows-titlebar.png"), clip: { x: 0, y: 0, width: 860, height: 100 } });
+    // Capturing the first frame can exceed the interaction timeout on macOS CI.
+    await page.screenshot({
+      path: path.join(output, "windows-titlebar.png"),
+      clip: { x: 0, y: 0, width: 860, height: 100 },
+      timeout: 30_000,
+    });
     await bar.dblclick();
     await page.click("#windowRestore");
     await page.click("#windowMaximize");
