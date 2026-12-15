@@ -4,6 +4,15 @@ import { queueAccountListOverflowUpdate } from "./layout.mjs";
 import { destroyAccountPopover, showAccountPopover, updateAccountPopover } from "./popover.mjs";
 import { suppressAccountClickUntil } from "./reorder.mjs";
 
+let armed;
+function disarm() {
+  if (!armed) return;
+  const { button, timer, label } = armed;
+  armed = null;
+  window.clearTimeout(timer);
+  button.textContent = label;
+}
+
 function createRow(id) {
   const row = node("div", "account-row");
   row.dataset.accountId = id;
@@ -44,7 +53,8 @@ function createRow(id) {
       button.disabled = account.isActive;
     }
     if (!reauth.hasAttribute("aria-busy")) {
-      setText(reauth, account.needsReauth ? t("登录") : t("重登"));
+      if (armed?.button === reauth && !account.isActive) disarm();
+      if (armed?.button !== reauth) setText(reauth, account.needsReauth ? t("登录") : t("重登"));
       reauth.className = account.needsReauth ? "primary" : "";
       reauth.disabled = false;
     }
@@ -104,12 +114,21 @@ export function wireRows(refresh) {
 
   async function reauthAccount(accountId, button) {
     destroyAccountPopover();
+    const active = widgetState.snapshot?.accounts.find(item => item.id === accountId)?.isActive === true;
+    if (active && armed?.button !== button) {
+      disarm();
+      armed = { button, label: button.textContent, timer: window.setTimeout(disarm, 5000) };
+      button.textContent = t("确认重登");
+      showToast(t("再次点击将清除当前登录并重启 Codex"));
+      return;
+    }
+    disarm();
     const previous = button.textContent;
     button.setAttribute("aria-busy", "true");
     button.textContent = t("打开中");
     button.disabled = true;
     try {
-      const result = await api.reauthAccount(accountId);
+      const result = await api.reauthAccount(accountId, active);
       button.removeAttribute("aria-busy");
       await refresh(true);
       const isolated = result?.accountLogin && ["starting", "waiting", "importing"].includes(result.accountLogin.state);
@@ -128,6 +147,12 @@ export function wireRows(refresh) {
     if (account) showAccountPopover(account, row);
   }
 
+  document.addEventListener("click", event => {
+    if (armed && !armed.button.contains(event.target)) disarm();
+  }, true);
+  window.addEventListener("blur", disarm);
+  document.addEventListener("visibilitychange", disarm);
+  document.addEventListener("keydown", event => { if (event.key === "Escape") disarm(); });
   els.accountList.addEventListener("click", event => {
     const row = event.target.closest(".account-row");
     if (!row || event.target.closest(".account-drag-handle")) return;

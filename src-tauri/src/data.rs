@@ -25,6 +25,91 @@ pub fn mkdir(p: &Path) -> Result<()> {
     d.recursive(true).create(p)?;
     Ok(())
 }
+pub fn private_tempdir(parent: &Path, prefix: &str) -> Result<tempfile::TempDir> {
+    mkdir(parent)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(prefix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let dir = builder.tempdir_in(parent)?;
+    #[cfg(windows)]
+    restrict_profile(dir.path())?;
+    Ok(dir)
+}
+
+// Set a protected, inheritable ACL on the empty scratch directory before
+// any credential is written. Fail closed on filesystems without ACL support.
+#[cfg(windows)]
+fn restrict_profile(path: &Path) -> Result<()> {
+    use std::{
+        os::windows::ffi::OsStrExt,
+        ptr::{null, null_mut},
+    };
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, LocalFree, ERROR_SUCCESS},
+        Security::{
+            Authorization::*, GetTokenInformation, TokenUser, CONTAINER_INHERIT_ACE,
+            DACL_SECURITY_INFORMATION, OBJECT_INHERIT_ACE, PROTECTED_DACL_SECURITY_INFORMATION,
+            TOKEN_QUERY, TOKEN_USER,
+        },
+        Storage::FileSystem::FILE_ALL_ACCESS,
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let denied = "无法设置临时目录权限。";
+    // SAFETY: TOKEN_USER plus the SID live in pointer-aligned storage until
+    // SetEntriesInAclW has copied the SID. Free its ACL with LocalFree.
+    unsafe {
+        let mut token = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return Err(denied.into());
+        }
+        let mut size = 0;
+        GetTokenInformation(token, TokenUser, null_mut(), 0, &mut size);
+        let mut data = vec![0usize; (size as usize).div_ceil(size_of::<usize>())];
+        let ok = size as usize >= size_of::<TOKEN_USER>()
+            && GetTokenInformation(token, TokenUser, data.as_mut_ptr().cast(), size, &mut size)
+                != 0;
+        CloseHandle(token);
+        if !ok {
+            return Err(denied.into());
+        }
+        let user = &*data.as_ptr().cast::<TOKEN_USER>();
+        let entry = EXPLICIT_ACCESS_W {
+            grfAccessPermissions: FILE_ALL_ACCESS,
+            grfAccessMode: SET_ACCESS,
+            grfInheritance: CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE,
+            Trustee: TRUSTEE_W {
+                TrusteeForm: TRUSTEE_IS_SID,
+                TrusteeType: TRUSTEE_IS_USER,
+                ptstrName: user.User.Sid.cast(),
+                ..Default::default()
+            },
+        };
+        let mut acl = null_mut();
+        if SetEntriesInAclW(1, &entry, null(), &mut acl) != ERROR_SUCCESS || acl.is_null() {
+            return Err(denied.into());
+        }
+        let status = SetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            acl,
+            null(),
+        );
+        LocalFree(acl.cast());
+        if status != ERROR_SUCCESS {
+            return Err(denied.into());
+        }
+    }
+    Ok(())
+}
+
 pub fn write(p: &Path, bytes: &[u8], new: bool) -> Result<()> {
     let mut o = OpenOptions::new();
     #[cfg(unix)]
@@ -42,6 +127,20 @@ pub fn write(p: &Path, bytes: &[u8], new: bool) -> Result<()> {
     file.sync_all()?;
     Ok(())
 }
+// Windows scanners sometimes hold a file briefly. Retry only transient
+// access/share/lock errors and never replay the transaction itself.
+pub fn retry_file_op(mut op: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    for delay in [25, 50, 100, 200] {
+        match op() {
+            Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+            }
+            result => return result,
+        }
+    }
+    op()
+}
+
 pub fn backup(root: &Path) -> Result<()> {
     let dest = root.join("before-tauri-v1");
     if dest.join("complete").is_file() {
@@ -50,9 +149,7 @@ pub fn backup(root: &Path) -> Result<()> {
     if dest.exists() {
         return Err("上次备份未完成，已保留原始文件。".into());
     }
-    let copy = tempfile::Builder::new()
-        .prefix("migration-")
-        .tempdir_in(root)?;
+    let copy = private_tempdir(root, "migration-")?;
     for item in fs::read_dir(root)? {
         let item = item?;
         let name = item.file_name();
@@ -84,7 +181,7 @@ pub fn backup(root: &Path) -> Result<()> {
         }
     }
     write(&copy.path().join("complete"), b"1", true)?;
-    fs::rename(copy.path(), dest)?;
+    retry_file_op(|| fs::rename(copy.path(), &dest))?;
     Ok(())
 }
 pub fn limited(reader: impl Read, limit: usize) -> Result<Vec<u8>> {
@@ -95,16 +192,33 @@ pub fn limited(reader: impl Read, limit: usize) -> Result<Vec<u8>> {
     }
     Ok(data)
 }
-pub fn rollout(p: &Path) -> Result<V> {
-    let f = File::open(p)?;
+pub fn rollout(p: &Path, remaining: &mut u64) -> Result<V> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = File::open(p)?;
+    let limit = (*remaining).min(64 * 1024 * 1024);
+    if limit == 0 {
+        return Err("文件过大。".into());
+    }
     let r: Box<dyn Read> = match p.extension().and_then(|s| s.to_str()) {
         Some("gz") => Box::new(flate2::read::MultiGzDecoder::new(f)),
         Some("zst") => Box::new(zstd::Decoder::new(f)?),
-        Some("jsonl") => Box::new(f),
+        Some("jsonl") => {
+            // Recent events are at the end. Skip any partial first line.
+            if f.metadata()?.len() > limit {
+                f.seek(SeekFrom::End(-(limit as i64)))?;
+                let mut tail = BufReader::new(f);
+                tail.skip_until(b'\n')?;
+                Box::new(tail)
+            } else {
+                Box::new(f)
+            }
+        }
         _ => return Err("会话文件格式不支持。".into()),
     };
     let mut rows = Vec::new();
-    let mut reader = BufReader::new(r);
+    // Count decompressed bytes including skipped lines. Never attribute
+    // the head of a truncated archive as the latest quota.
+    let mut reader = BufReader::new(r.take(limit + 1));
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -147,6 +261,11 @@ pub fn rollout(p: &Path) -> Result<V> {
         if payload != json!({}) {
             rows.push(json!({"timestamp":v["timestamp"],"payload":payload}));
         }
+    }
+    let consumed = limit + 1 - reader.get_ref().limit();
+    *remaining = remaining.saturating_sub(consumed);
+    if consumed > limit {
+        return Err("文件过大。".into());
     }
     Ok(V::Array(rows))
 }

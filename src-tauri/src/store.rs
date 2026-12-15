@@ -36,7 +36,7 @@ pub fn replace(path: &Path, s: Option<&str>) -> Result<()> {
     if let Some(s) = s {
         atomic(path, s)
     } else if path.try_exists()? {
-        Ok(fs::remove_file(path)?)
+        Ok(data::retry_file_op(|| fs::remove_file(path))?)
     } else {
         Ok(())
     }
@@ -128,12 +128,27 @@ impl Store {
             let mut required = existing
                 || self.profile.verify
                 || self.root.join("switch.pending").try_exists()?
+                || self
+                    .root
+                    .join("before-tauri-v1/switch.pending")
+                    .try_exists()?
                 || self.root.join("antigravity/vault.json").try_exists()?;
-            for dir in ["accounts", "backups", "before-tauri-v1/accounts"] {
+            for dir in [
+                "accounts",
+                "backups",
+                "before-tauri-v1/accounts",
+                "before-tauri-v1/backups",
+                "antigravity/backups",
+            ] {
                 let path = self.root.join(dir);
                 if !required && path.try_exists()? {
                     for f in fs::read_dir(path)? {
-                        if f?.path().extension().is_some_and(|v| v == EXT) {
+                        let ext = if dir == "antigravity/backups" {
+                            "json"
+                        } else {
+                            EXT
+                        };
+                        if f?.path().extension().is_some_and(|v| v == ext) {
                             required = true;
                             break;
                         }
@@ -368,12 +383,16 @@ impl Store {
             }
             if name.ends_with(".json") && name.starts_with("auth-") {
                 let raw = fs::read_to_string(f.path())?;
-                let sealed = self.seal(&raw)?;
-                data::write(
-                    &f.path().with_extension(format!("json.{EXT}")),
-                    sealed.as_bytes(),
-                    true,
-                )?;
+                // A crash can leave both files. Only remove the plaintext
+                // once we have a matching, decryptable copy.
+                let dest = f.path().with_extension(format!("json.{EXT}"));
+                if let Some(existing) = read(&dest)? {
+                    if self.unseal(&existing)? != raw {
+                        self.backup("migration", &raw)?;
+                    }
+                } else {
+                    data::write(&dest, self.seal(&raw)?.as_bytes(), true)?;
+                }
                 if fs::read_to_string(f.path())? == raw {
                     fs::remove_file(f.path())?
                 }
@@ -455,9 +474,13 @@ impl Store {
                 let id = text(&self.rows()[i]["id"]).to_string();
                 let path = self.blob(&id);
                 let old = read(&path)?;
-                let sealed = self.seal(&auth.raw)?;
-                if let Some(s) = &old {
-                    if s.trim() != sealed {
+                // DPAPI produces different ciphertext for the same session.
+                let unchanged = old
+                    .as_ref()
+                    .is_some_and(|s| self.unseal(s).is_ok_and(|raw| raw == auth.raw));
+                if !unchanged {
+                    let sealed = self.seal(&auth.raw)?;
+                    if let Some(s) = &old {
                         data::write(
                             &self
                                 .root
@@ -466,9 +489,9 @@ impl Store {
                             true,
                         )?;
                     }
+                    undo.push((path.clone(), old));
+                    atomic(&path, &sealed)?;
                 }
-                undo.push((path.clone(), old));
-                atomic(&path, &sealed)?;
                 let switched = active
                     && (self.index["activeAccountId"] != id
                         || self.rows()[i]["lastSwitchedAt"].is_null());

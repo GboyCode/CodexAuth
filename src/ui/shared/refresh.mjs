@@ -20,7 +20,11 @@ export function createRefreshQueue(read) {
   return function request({ force = false, queue = true } = {}) {
     if (!active) return start({ force });
     if (!queue && !force) return active;
-    pending ??= { ...Promise.withResolvers(), force: false };
+    if (!pending) {
+      let resolve;
+      const promise = new Promise(done => { resolve = done; });
+      pending = { promise, resolve, force: false };
+    }
     pending.force ||= force;
     return pending.promise;
   };

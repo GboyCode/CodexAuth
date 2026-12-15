@@ -83,13 +83,13 @@ printf '%s' '{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"
     }
 
     fn finish(&mut self) {
-        assert_eq!(self.core.gravity_usage_jobs, 1);
+        assert!(self.core.gravity_usage_job.is_some());
         let Event::Gravity(event) = self.events.recv_timeout(Duration::from_secs(5)).unwrap()
         else {
             panic!("missing usage event")
         };
         self.core.on_gravity_event(*event);
-        assert_eq!(self.core.gravity_usage_jobs, 0);
+        assert!(self.core.gravity_usage_job.is_none());
         assert!(!fs::read_dir(&self.root).unwrap().any(|entry| entry
             .unwrap()
             .file_name()
@@ -140,7 +140,12 @@ fn scheduled_and_manual_current_usage_are_isolated_and_preserve_rotation() {
         Some(f.initial.content_hash.as_str())
     );
     assert!(!vault::sync_credential(row, &f.cipher, &f.initial));
-    vault::upsert_account(&mut accounts, &f.cipher, &f.initial, None, None, None, true).unwrap();
+    // Desktop refreshed only its access token, retaining the superseded refresh token.
+    let desktop =
+        cred::parse_native_credential(&f.initial.contents.replace("test-old", "desktop-new"))
+            .unwrap();
+    assert!(!vault::sync_credential(row, &f.cipher, &desktop));
+    vault::upsert_account(&mut accounts, &f.cipher, &desktop, None, None, None, true).unwrap();
     assert_eq!(
         vault::decrypt_credentials(&accounts.accounts[0], &f.cipher)
             .unwrap()
@@ -153,7 +158,7 @@ fn scheduled_and_manual_current_usage_are_isolated_and_preserve_rotation() {
         .contains("test-new"));
     // The standby scan and UI repaint must not read back the native credential.
     f.core.gravity_tick(0);
-    assert_eq!(f.core.gravity_usage_jobs, 0);
+    assert!(f.core.gravity_usage_job.is_none());
     f.core.store.index["settings"]["lastProvider"] = json!("gravity");
     let tray = f.core.tray_data();
     assert_eq!(tray["gravity"][0]["isActive"], true);
@@ -163,7 +168,7 @@ fn scheduled_and_manual_current_usage_are_isolated_and_preserve_rotation() {
     assert!(!tray.to_string().contains("test-new"));
     f.core.store.index["settings"]["trayQuotaMode"] = json!("codex");
     assert!(f.core.tray_data()["status"]["quota"].is_null());
-    assert_eq!(f.core.gravity_usage_jobs, 0);
+    assert!(f.core.gravity_usage_job.is_none());
     let view = f.core.build_gravity_auth_state(false, false).unwrap();
     assert_eq!(view["activeAccountId"], f.id);
     assert!(!view.to_string().contains("test-new"));
@@ -198,7 +203,7 @@ fn locked_or_failed_probe_keeps_quota_without_native_fallback() {
     f.core.gravity_auto.next_refresh = 0;
     f.core.store.profile.vault = None;
     f.core.gravity_tick(0);
-    assert_eq!(f.core.gravity_usage_jobs, 0);
+    assert!(f.core.gravity_usage_job.is_none());
     assert!(f.core.gravity_auto.backoff_until > ms());
     assert!(f.core.store.profile.vault.is_none());
     assert_eq!(fs::read(f.root.join("vault.json")).unwrap(), prior);
@@ -227,7 +232,19 @@ fn failed_usage_still_commits_a_verified_rotation() {
             .as_str(),
         "test-new"
     );
-    assert!(auto::select_candidate(&accounts.accounts, "another", ms()).is_none());
+    assert!(auto::select_candidate(
+        &accounts.accounts,
+        &auto::Verification::new("another"),
+        ms()
+    )
+    .is_none());
+    f.core.gravity_auto.reset_backoff();
+    f.core.gravity_auto.next_refresh = 0;
+    f.core.gravity_tick(0);
+    assert!(
+        f.core.gravity_usage_job.is_none(),
+        "a revoked credential needs manual reauthentication"
+    );
 }
 
 #[test]
@@ -260,4 +277,55 @@ fn stale_or_mismatched_quota_cannot_replace_an_account() {
         .record_gravity_usage(Some(&f.id), &f.initial.content_hash, true, &result)
         .is_err());
     assert_eq!(fs::read(f.root.join("vault.json")).unwrap(), prior);
+}
+
+#[test]
+fn changed_active_account_preserves_only_the_verified_rotation() {
+    let mut f = Fixture::new();
+    f.core.gravity_tick(0);
+    f.core.gravity_auto.current = None;
+    f.finish();
+    let accounts = vault::load(&f.root).unwrap();
+    let row = &accounts.accounts[0];
+    assert!(row.usage.is_none());
+    assert_eq!(
+        vault::decrypt_credentials(row, &f.cipher)
+            .unwrap()
+            .access_token
+            .as_str(),
+        "test-new"
+    );
+    assert_eq!(f.core.gravity_auto.backoff_until, 0);
+}
+
+#[test]
+fn shutdown_cancels_a_stalled_probe_and_preserves_its_rotation() {
+    let mut f = Fixture::new();
+    let exe = f.core.gravity_cli.as_ref().unwrap().path.as_ref().unwrap();
+    let script = fs::read_to_string(exe).unwrap();
+    fs::write(exe, format!("{script}\ntouch ../started\nexec sleep 30\n")).unwrap();
+    f.core.gravity_tick(0);
+    let start = Instant::now();
+    while !f.root.join("started").exists() && start.elapsed() < Duration::from_secs(5) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let stopping = Instant::now();
+    f.core.stop_gravity_workers();
+    assert!(f.root.join("started").is_file());
+    assert!(stopping.elapsed() < Duration::from_secs(5));
+    assert!(f.core.gravity_usage_job.is_none());
+    assert!(!fs::read_dir(&f.root)
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().starts_with("usage-probe-")));
+    let accounts = vault::load(&f.root).unwrap();
+    let row = &accounts.accounts[0];
+    assert!(row.usage.is_none() && row.usage_error.is_none());
+    assert_eq!(
+        vault::decrypt_credentials(row, &f.cipher)
+            .unwrap()
+            .access_token
+            .as_str(),
+        "test-new"
+    );
 }

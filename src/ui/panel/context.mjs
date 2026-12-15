@@ -9,7 +9,6 @@ export const state = {
   snapshot: null,
   quotaDashboard: null,
   dirtyOnVisible: false,
-  pendingDelete: null,
   pendingRename: null,
   activePage: "accounts",
   expandedAccountId: null,

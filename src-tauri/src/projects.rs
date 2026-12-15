@@ -53,8 +53,18 @@ fn local(p: &V, id: &str) -> bool {
         && p["connectionId"].is_null()
         && p["remoteConnectionId"].is_null()
 }
+// Without a client restart the desktop owner still refers to the last
+// session it opened. Trust the inactive slot only when both the complete
+// state and the source match our previous committed switch.
+pub fn receipt(raw: &str, target: &V) -> V {
+    match owner(target) {
+        Ok(key) => json!(hash(&format!("{key}:{raw}"))),
+        Err(_) => V::Null,
+    }
+}
+
 // Only local project metadata crosses workspace boundaries.
-pub fn change(raw: &str, source: &V, target: &V) -> Result<Option<String>> {
+pub fn change(raw: &str, source: &V, target: &V, prior: &V) -> Result<Option<String>> {
     let mut state: V = serde_json::from_str(raw)?;
     let root = state.as_object().ok_or(BAD)?;
     let Some(scoped) = root.get(STATE) else {
@@ -75,10 +85,14 @@ pub fn change(raw: &str, source: &V, target: &V) -> Result<Option<String>> {
     if from == to {
         return Ok(None);
     }
+    let unchanged = prior.is_string() && *prior == receipt(raw, source);
+    if unchanged && scoped["owner"] == to {
+        return Ok(None);
+    }
     let empty = json!({});
     let (g, a) = if scoped["owner"] == from {
         (&state, state.get(ATOMS).unwrap_or(&empty))
-    } else if scoped.get("owner") == Some(&V::Null) {
+    } else if scoped.get("owner") == Some(&V::Null) || unchanged {
         let Some(src) = inactive.get(&from) else {
             return Ok(None);
         };

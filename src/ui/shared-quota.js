@@ -94,7 +94,8 @@
   }
 
   function windowTitle(kind, quotaWindow) {
-    return quotaWindowLabel(kind, quotaWindow);
+    const title = quotaWindowLabel(kind, quotaWindow);
+    return quotaWindow?.label ? quotaWindow.label + " · " + title : title;
   }
 
   function quotaConfidenceLabel(quota) {

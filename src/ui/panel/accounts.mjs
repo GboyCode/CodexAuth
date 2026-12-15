@@ -1,3 +1,4 @@
+import { menuOpen } from "./menus.mjs";
 import { createAccountList, identityLabel, node, q, setText, t } from "../shared/ui.mjs";
 import { createQuotaPreview } from "../shared/meters.mjs";
 import { els, state } from "./context.mjs";
@@ -85,7 +86,7 @@ function createCard(id) {
 const updateList = createAccountList(els.accountList, createCard);
 
 export function patchAccount({ id, patch }) {
-  if (els.accountMenu.matches(":popover-open")) {
+  if (menuOpen(els.accountMenu)) {
     state.accountsRenderDeferred = true;
     const account = state.snapshot?.accounts.find(item => item.id === id);
     if (account) Object.assign(account, patch);
@@ -96,7 +97,7 @@ export function patchAccount({ id, patch }) {
 
 export function renderAccounts(snapshot) {
   // Background quota events must not dismiss a menu or drop keyboard focus.
-  if (els.accountMenu.matches(":popover-open")) {
+  if (menuOpen(els.accountMenu)) {
     state.accountsRenderDeferred = true;
     return;
   }

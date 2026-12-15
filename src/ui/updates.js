@@ -16,7 +16,11 @@
     });
     if (status) status.textContent = statusMessage.length ? t(...statusMessage) : "";
   }
-  function setStatus(...message) { statusMessage = message; render(); }
+  function setStatus(...message) {
+    statusMessage = message;
+    render();
+    if (!status) document.dispatchEvent(new CustomEvent("update-status", { detail: t(...message) }));
+  }
   document.addEventListener("languagechange", render);
   api.getVersion().then((value) => { version = value; render(); }).catch(render);
   async function check() {

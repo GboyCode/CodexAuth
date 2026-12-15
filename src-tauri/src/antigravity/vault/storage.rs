@@ -109,6 +109,7 @@ pub fn save(root: &Path, vault: &AccountVault) -> Result<()> {
                     || a.credentials_enc != b.credentials_enc
                     || a.display_name != b.display_name
                     || a.native_baseline != b.native_baseline
+                    || a.native_digest != b.native_digest
             })
     });
     let latest = backups.join(COPIES[0]);
@@ -129,15 +130,18 @@ pub fn save(root: &Path, vault: &AccountVault) -> Result<()> {
         }
     }
     if removed {
-        // A damaged primary after a deliberate deletion must not undo it.
-        for file in COPIES {
+        // Prepare a recoverable copy without the deleted accounts before
+        // pruning older generations. The previous primary is authoritative
+        // until the final atomic replace, even if pruning fails.
+        store::atomic(&latest, &encoded)?;
+        for file in &COPIES[1..] {
             store::replace(&backups.join(file), None)?;
         }
     }
     store::atomic(&path, &encoded)?;
     // The primary is committed. Never report it as failed to the native
     // switch rollback code just because its redundant copy could not be made.
-    if store::atomic(&latest, &encoded).is_err() {
+    if !removed && store::atomic(&latest, &encoded).is_err() {
         eprintln!("Could not update Antigravity recovery copy");
     }
     Ok(())
@@ -151,10 +155,25 @@ pub fn migrate(root: &Path, legacy: &Path) -> Result<()> {
     if marker.try_exists()? {
         return Ok(());
     }
-    let Some(bytes) = read(&legacy.join(FILE))? else {
-        return Ok(());
+    // Read-only fallback. Never repair, remove or overwrite the old layout.
+    let mut source = None;
+    let mut damaged = false;
+    for path in
+        std::iter::once(legacy.join(FILE)).chain(COPIES.map(|f| legacy.join("backups").join(f)))
+    {
+        let Some(bytes) = read(&path)? else { continue };
+        match parse(&bytes) {
+            Ok(vault) => {
+                source = Some(vault);
+                break;
+            }
+            Err(e) if e.code == "NEW_VAULT" => return Err(e),
+            Err(_) => damaged = true,
+        }
+    }
+    let Some(old) = source else {
+        return if damaged { Err(CORRUPT.into()) } else { Ok(()) };
     };
-    let old = parse(&bytes)?;
     let mut merged = load(root)?;
     if merged.accounts.is_empty() {
         merged = old;

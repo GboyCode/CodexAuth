@@ -188,6 +188,37 @@ fn autostart(enabled: Option<bool>) -> Result<V> {
         Ok(json!({"status":status,"openAtLogin":status=="enabled"}))
     }
 }
+#[cfg(windows)]
+fn set_current_user_startup(name: &str, enabled: bool) -> Result<()> {
+    use winreg::{
+        enums::{HKEY_CURRENT_USER, KEY_SET_VALUE},
+        RegKey,
+    };
+    const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    const APPROVED: &str =
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+    let user = RegKey::predef(HKEY_CURRENT_USER);
+    let remove = |path: &str| -> Result<()> {
+        match user
+            .open_subkey_with_flags(path, KEY_SET_VALUE)
+            .and_then(|key| key.delete_value(name))
+        {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err.into()),
+        }
+    };
+    if !enabled {
+        return remove(RUN);
+    }
+    // Only an explicit opt-in may undo a Task Manager override. The plugin's
+    // dynamic write mode also targets the machine hive when elevated.
+    let exe = std::env::current_exe()?;
+    let cmd = format!(r#""{}" --capyswitch-startup"#, exe.display());
+    user.create_subkey(RUN)?.0.set_value(name, &cmd)?;
+    remove(APPROVED)
+}
+
 pub fn foreground(app: &AppHandle, op: &str, a: &V) -> Result<V> {
     match op {
         "tray" => tray::update(app, a)?,
@@ -209,14 +240,11 @@ pub fn foreground(app: &AppHandle, op: &str, a: &V) -> Result<V> {
                 use tauri_plugin_autostart::ManagerExt;
                 let startup = app.autolaunch();
                 if let Some(set) = a[0].as_bool() {
-                    (if set {
-                        startup.enable()
-                    } else {
-                        startup.disable()
-                    })
-                    .map_err(|_| "无法设置启动项。")?;
+                    set_current_user_startup(&app.package_info().name, set)
+                        .map_err(|_| "无法设置启动项。")?;
                 }
-                return Ok(json!({"openAtLogin":startup.is_enabled().unwrap_or(false)}));
+                let enabled = startup.is_enabled().map_err(|_| "无法设置启动项。")?;
+                return Ok(json!({"openAtLogin":enabled}));
             }
         }
         "visible" => {
@@ -275,6 +303,7 @@ fn permitted(label: &str, op: &str) -> bool {
         | "gravity:auth-delete" => label == "main",
         "gravity:open" => true,
         "app:version"
+        | "updates:check"
         | "app:open-link"
         | "state:get"
         | "quota:get"
@@ -301,7 +330,6 @@ fn permitted(label: &str, op: &str) -> bool {
         | "window:widget-pointer-enter"
         | "window:widget-pointer-leave" => label == "widget",
         "path:open"
-        | "updates:check"
         | "settings:update"
         | "account:import-current"
         | "account:login-start"
@@ -324,6 +352,7 @@ fn valid(op: &str, a: &V) -> bool {
         return false;
     }
     match op {
+        "updates:check" => a.as_array().is_some_and(Vec::is_empty),
         "provider:select" => matches!(a[0].as_str(), Some("codex" | "gravity")) && a[1].is_null(),
         "gravity:auth-state" => {
             (a[0].is_null() || a[0].is_boolean()) && (a[1].is_null() || a[1].is_boolean())
@@ -364,11 +393,8 @@ fn valid(op: &str, a: &V) -> bool {
                     .is_some_and(|p| p.len() == 1 && a[1]["displayName"].is_string())
         }
         "account:reorder" => a[0].as_array().is_some_and(|p| p.iter().all(V::is_string)),
-        "account:delete"
-        | "account:reauth"
-        | "account:switch"
-        | "account:check-quota"
-        | "account:import-portable" => a[0].is_string(),
+        "account:delete" | "account:reauth" => a[0].is_string() && a[1].is_boolean(),
+        "account:switch" | "account:check-quota" | "account:import-portable" => a[0].is_string(),
         "account:export-portable" => {
             a[0].is_string()
                 && matches!(a[1].as_str(), Some("current" | "all" | "codex" | "gravity"))
@@ -671,8 +697,10 @@ pub fn launch() {
                     .is_some_and(|event| {
                         event.eventID() == u32::from_be_bytes(*b"oapp")
                             && event
-                                .paramDescriptorForKeyword(u32::from_be_bytes(*b"lgit"))
-                                .is_some()
+                                .paramDescriptorForKeyword(u32::from_be_bytes(*b"prdt"))
+                                .is_some_and(|value| {
+                                    value.enumCodeValue() == u32::from_be_bytes(*b"lgit")
+                                })
                     });
             let root = profile.root();
             let app_data = profile.app_data.clone();
@@ -725,7 +753,7 @@ pub fn launch() {
                         }
                     }
                 }
-                match app.state::<Engine>().call("start", json!([])).await {
+                match app.state::<Engine>().call("start", json!([quiet])).await {
                     Ok(_) => {
                         app.state::<Shell>().ready.store(true, Ordering::SeqCst);
                         if quiet && !smoke && cfg!(target_os = "macos") {
@@ -826,7 +854,11 @@ mod tests {
         }
         for w in ["main", "widget"] {
             assert!(permitted(w, "provider:select"));
+            assert!(permitted(w, "updates:check"));
         }
+        assert!(!permitted("countdown", "updates:check"));
+        assert!(valid("updates:check", &json!([])));
+        assert!(!valid("updates:check", &json!(["url"])));
         assert!(!permitted("countdown", "provider:select"));
         assert!(!permitted("widget", "settings:update"));
         assert!(valid("provider:select", &json!(["gravity"])));
@@ -852,6 +884,12 @@ mod tests {
         assert!(!permitted("countdown", "gravity:auth-switch"));
         assert!(!permitted("countdown", "gravity:open"));
         assert!(!permitted("widget", "account:delete"));
+        for op in ["account:reauth", "account:delete"] {
+            assert!(valid(op, &json!(["id", true])));
+            assert!(valid(op, &json!(["id", false])));
+            assert!(!valid(op, &json!(["id"])));
+            assert!(!valid(op, &json!(["id", "true"])));
+        }
         assert!(!permitted("message-foo", "account:switch"));
         assert!(!valid("settings:update", &json!([{"__proto__":{}}])));
         assert!(!valid(

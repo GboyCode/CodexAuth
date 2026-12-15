@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     auth::ms,
-    engine::{Answer, Event, Sender},
+    engine::{Event, Sender},
     Result,
 };
 #[cfg(windows)]
@@ -65,13 +65,7 @@ pub enum GravityEvent {
         flow_id: u64,
         result: std::result::Result<Box<CompletedLogin>, String>,
     },
-    UsageCompleted {
-        account_id: Option<String>,
-        fingerprint: String,
-        is_active_probe: bool,
-        result: Result<cli::IsolatedUsageResult>,
-        reply: Option<Answer>,
-    },
+    UsageReady,
 }
 
 struct ActiveChild {
@@ -108,6 +102,7 @@ pub struct AuthFlow {
     pub deadline: i64,
     answered: bool,
     active: Option<Arc<ActiveChild>>,
+    worker: Option<thread::JoinHandle<()>>,
 }
 
 impl Default for AuthFlow {
@@ -125,6 +120,7 @@ impl Default for AuthFlow {
             deadline: 0,
             answered: false,
             active: None,
+            worker: None,
         }
     }
 }
@@ -218,6 +214,7 @@ impl AuthFlow {
             deadline: ms() + FLOW_TIMEOUT_MS,
             answered: false,
             active: Some(handle.clone()),
+            worker: None,
         };
 
         let tail = Arc::new(Mutex::new(String::new()));
@@ -253,7 +250,7 @@ impl AuthFlow {
         let out_t = spawn_reader(Box::new(stdout), tx.clone(), tail.clone());
         let err_t = spawn_reader(Box::new(stderr), tx.clone(), tail.clone());
 
-        thread::spawn(move || {
+        self.worker = Some(thread::spawn(move || {
             let status = loop {
                 let exited = {
                     let mut guard = handle.child.lock().unwrap();
@@ -277,11 +274,22 @@ impl AuthFlow {
                 }
                 thread::sleep(Duration::from_millis(80));
             };
-            if handle.cancelled.load(Ordering::SeqCst) {
-                return;
+            // Descendants may inherit the pipe. Never hold up cancellation or
+            // leave the temporary login directory alive for a missing EOF.
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while !out_t.is_finished() || !err_t.is_finished() {
+                if handle.cancelled.load(Ordering::SeqCst) || std::time::Instant::now() >= deadline
+                {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
             }
-            let _ = out_t.join();
-            let _ = err_t.join();
+            if out_t.is_finished() {
+                let _ = out_t.join();
+            }
+            if err_t.is_finished() {
+                let _ = err_t.join();
+            }
 
             if handle.cancelled.load(Ordering::SeqCst) {
                 return;
@@ -295,8 +303,8 @@ impl AuthFlow {
                         .map(|t| t.to_ascii_lowercase())
                         .unwrap_or_default();
                     if text.contains("invalid_grant")
-                        || text.contains("invalid")
-                        || text.contains("code")
+                        || text.contains("invalid code")
+                        || text.contains("code expired")
                     {
                         Err("授权码无效或已过期，请重新发起登录并粘贴最新授权码。".to_owned())
                     } else if text.contains("network")
@@ -315,11 +323,12 @@ impl AuthFlow {
                 return;
             }
 
+            drop(sandbox);
             let _ = tx.send(Event::Gravity(Box::new(GravityEvent::LoginCompleted {
                 flow_id,
                 result: outcome.map(Box::new),
             })));
-        });
+        }));
 
         Ok(self.view())
     }
@@ -362,6 +371,9 @@ impl AuthFlow {
     pub fn cancel(&mut self, state: &str, message: &str) -> V {
         if let Some(active) = self.active.take() {
             active.kill();
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
         }
         self.state = state.to_owned();
         self.url = None;
@@ -518,9 +530,15 @@ pub fn stop_primary_antigravity(root: &Path, spaces: &[Space], exe: &Path) -> Re
         .map(|(pid, _)| pid)
         .collect();
 
-    for pid in primary_roots {
-        co::stop_space_gracefully(pid)
-            .map_err(|_| "无法关闭 Antigravity 主窗口，请手动退出后重试。")?;
+    // Do not stop every matching executable when independent profiles
+    // make the primary ambiguous. Confirm shutdown before changing login.
+    let failed = "无法关闭 Antigravity 主窗口，请手动退出后重试。";
+    let [pid] = primary_roots.as_slice() else {
+        return Err(failed.into());
+    };
+    co::stop_space_gracefully(*pid).map_err(|_| failed)?;
+    if co::scan_antigravity_processes(root, &profiles, Some(exe)).main_running {
+        return Err(failed.into());
     }
     Ok(())
 }

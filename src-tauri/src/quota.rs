@@ -219,6 +219,25 @@ struct Collected {
     buckets: BTreeMap<String, V>,
     reset: V,
 }
+fn log_identity(body: &str, ident: &V) -> Option<bool> {
+    static TAG: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"user\.(account_id|email)="?([^"\s]+)"#).unwrap());
+    let mut matched = None;
+    for cap in TAG.captures_iter(body) {
+        // A shared email cannot override a different workspace tag.
+        let field = if &cap[1] == "email" {
+            "email"
+        } else {
+            "userId"
+        };
+        if !text(&ident[field]).eq_ignore_ascii_case(&cap[2]) {
+            return Some(false);
+        }
+        matched = Some(true);
+    }
+    matched
+}
+
 impl Collected {
     fn add(&mut self, p: &V, t: i64) {
         let mut rows = vec![];
@@ -269,28 +288,13 @@ impl Collected {
         let db = data::readonly(&data::database(home, "logs")?)?;
         let mut stmt=db.prepare("SELECT ts,feedback_log_body FROM logs WHERE ts>=? AND (feedback_log_body LIKE '%codex.rate_limits%' OR feedback_log_body LIKE '%usage_limit_reached%' OR feedback_log_body LIKE '%rateLimitResetCredits%' OR feedback_log_body LIKE '%rate_limit_reset_credits%') ORDER BY ts DESC,id DESC LIMIT 1000")?;
         let mut rows = stmt.query([since / 1000])?;
-        static TAG: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r#"user\.(account_id|email)="?([^"\s]+)"#).unwrap());
         let mut tagged = false;
         let mut valid = vec![];
         while let Some(row) = rows.next()? {
             let t = row.get::<_, i64>(0)?.saturating_mul(1000);
             let body: String = row.get(1)?;
-            let mut matched = None;
-            for cap in TAG.captures_iter(&body) {
-                tagged = true;
-                let fields: &[&str] = if &cap[1] == "email" {
-                    &["email"]
-                } else {
-                    &["userId", "accountUserId", "chatgptUserId", "subject"]
-                };
-                matched = Some(
-                    matched.unwrap_or(false)
-                        || fields
-                            .iter()
-                            .any(|k| text(&ident[*k]).eq_ignore_ascii_case(&cap[2])),
-                )
-            }
+            let matched = log_identity(&body, ident);
+            tagged |= matched.is_some();
             let Some((_, s)) = body
                 .split_once("Received message ")
                 .or_else(|| body.split_once("websocket event: "))
@@ -399,11 +403,12 @@ impl Core {
                     walk(&self.store.home.join(dir), &mut files, since, 8)
                 }
                 files.sort_by_key(|a| std::cmp::Reverse(a.0));
-                for (_, path) in files
-                    .into_iter()
-                    .take(if cfg!(windows) { usize::MAX } else { 5 })
-                {
-                    if let Ok(V::Array(rows)) = data::rollout(&path) {
+                let mut remaining = 128 * 1024 * 1024;
+                for (_, path) in files.into_iter().take(if cfg!(windows) { 16 } else { 5 }) {
+                    if remaining == 0 {
+                        break;
+                    }
+                    if let Ok(V::Array(rows)) = data::rollout(&path, &mut remaining) {
                         for r in rows {
                             let t = time(&r["timestamp"]);
                             if t >= since {
@@ -469,5 +474,28 @@ impl Core {
         let result = json!({"quota":q,"scope":{"since":row["lastSwitchedAt"]}});
         self.cache = Some((cache_key, ms(), result.clone()));
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod attribution_tests {
+    use super::*;
+    #[test]
+    fn matching_email_never_overrides_a_different_workspace() {
+        let identity = json!({"email":"shared@example.com","userId":"workspace-a"});
+        for line in [
+            r#"user.account_id="workspace-b" user.email="shared@example.com""#,
+            r#"user.email="shared@example.com" user.account_id="workspace-b""#,
+        ] {
+            assert_eq!(log_identity(line, &identity), Some(false));
+        }
+        assert_eq!(
+            log_identity(
+                "user.account_id=workspace-a user.email=shared@example.com",
+                &identity
+            ),
+            Some(true)
+        );
+        assert_eq!(log_identity("untagged", &identity), None);
     }
 }

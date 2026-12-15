@@ -1,18 +1,13 @@
+import { closeMenu, menuOpen, wireMenus } from "./menus.mjs";
 import { api, t } from "../shared/ui.mjs";
 import { renderAccounts, toggleAccountDetails } from "./accounts.mjs";
 import { els, state } from "./context.mjs";
 import { loadDashboard } from "./dashboard.mjs";
 import { showToast, withAction } from "./feedback.mjs";
 
-function positionActionMenu(menu, trigger) {
-  const rect = trigger.getBoundingClientRect();
-  menu.style.left = `${Math.max(8, Math.min(rect.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8))}px`;
-  menu.style.top = `${Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - menu.offsetHeight - 8))}px`;
-}
-
 function withMenuAccount(action) {
   const account = state.snapshot?.accounts.find((item) => item.id === state.menuAccountId);
-  els.accountMenu.hidePopover();
+  closeMenu(els.accountMenu);
   if (account) action(account);
 }
 
@@ -29,14 +24,28 @@ export function wireAccountActions({ render, refresh }) {
     });
   }
 
+  function confirmAccount(title, message, action, destructive = false) {
+    const ok = document.getElementById("confirmOk");
+    ok.className = destructive ? "danger-btn" : "primary-btn";
+    ok.dataset.i18n = action;
+    ok.textContent = t(action);
+    els.confirmTitle.textContent = t(title);
+    els.confirmBody.textContent = message;
+    els.confirmDialog.returnValue = "";
+    els.confirmDialog.showModal();
+    els.confirmDialog.querySelector('[value="cancel"]').focus();
+    return new Promise(resolve => {
+      els.confirmDialog.addEventListener("close", () => resolve(els.confirmDialog.returnValue === "ok"), { once: true });
+    });
+  }
+
   async function reauthAccount(account, button) {
     const confirmText = account.isActive
       ? t("重新登录 {0}？\n\n会备份并清除当前 Codex 登录，然后重启 Codex。", account.displayName)
       : t("重新登录 {0}？\n\n会在浏览器打开官方登录页，完成后自动更新凭证，不会中断当前 Codex。", account.displayName);
-    const ok = window.confirm(confirmText);
-    if (!ok) return;
+    if (!await confirmAccount("重新登录", confirmText, "重新登录")) return;
     await withAction(button, t("打开中"), async () => {
-      const snapshot = await api.reauthAccount(account.id);
+      const snapshot = await api.reauthAccount(account.id, account.isActive === true);
       render(snapshot);
       showToast(account.isActive ? t("已打开 Codex 官方登录流程") : t("已在浏览器打开官方登录，当前 Codex 不受影响"));
     });
@@ -66,22 +75,12 @@ export function wireAccountActions({ render, refresh }) {
     });
   }
 
-  function confirmDelete(account) {
-    state.pendingDelete = account;
-    els.confirmTitle.textContent = t("删除账号");
-    els.confirmBody.textContent = account.isActive
+  async function confirmDelete(account) {
+    const message = account.isActive
       ? t("删除 {0} 的本地凭证，并退出当前登录、重启 Codex。再次使用需重新登录。", account.displayName)
       : t("删除 {0} 的本地凭证。再次使用需重新登录。", account.displayName);
-    els.confirmDialog.returnValue = "";
-    els.confirmDialog.showModal();
-    els.confirmDialog.querySelector('[value="cancel"]').focus();
-  }
-
-  async function deletePendingAccount() {
-    if (!state.pendingDelete) return;
-    const account = state.pendingDelete;
-    state.pendingDelete = null;
-    const snapshot = await api.deleteAccount(account.id);
+    if (!await confirmAccount("删除账号", message, "删除", true)) return;
+    const snapshot = await api.deleteAccount(account.id, account.isActive === true);
     render(snapshot);
     showToast(t("已删除本地账号"));
   }
@@ -127,34 +126,22 @@ export function wireAccountActions({ render, refresh }) {
         break;
     }
   });
-  for (const menu of [els.accountMenu, els.transferMenu]) {
-    let trigger;
-    menu.addEventListener("beforetoggle", (event) => {
-      if (event.newState === "open") trigger = document.activeElement;
-    });
-    menu.addEventListener("toggle", (event) => {
-      if (event.newState === "closed" && menu === els.accountMenu && state.accountsRenderDeferred && state.snapshot) renderAccounts(state.snapshot);
-      if (event.newState !== "open" || !trigger?.isConnected) return;
-      positionActionMenu(menu, trigger);
-      menu.querySelector("button:not([hidden])")?.focus();
-    });
-  }
-  els.accountList.addEventListener("scroll", () => {
-    if (els.accountMenu.matches(":popover-open")) els.accountMenu.hidePopover();
+  wireMenus();
+  els.accountMenu.addEventListener("toggle", () => {
+    if (!menuOpen(els.accountMenu) && state.accountsRenderDeferred && state.snapshot) renderAccounts(state.snapshot);
   });
+  els.accountList.addEventListener("scroll", () => closeMenu(els.accountMenu));
   els.accountDetailsBtn.addEventListener("click", () => withMenuAccount((account) => {
     toggleAccountDetails(account.id);
     [...els.accountList.children].find((item) => item.dataset.accountId === account.id)?.querySelector(".account-expand-cue")?.focus();
   }));
   els.renameAccountBtn.addEventListener("click", () => withMenuAccount(renameAccount));
-  els.reauthAccountBtn.addEventListener("click", () => withMenuAccount((account) => reauthAccount(account, els.reauthAccountBtn)));
-  els.deleteAccountBtn.addEventListener("click", () => withMenuAccount(confirmDelete));
+  els.reauthAccountBtn.addEventListener("click", () => withMenuAccount(account => {
+    const row = [...els.accountList.children].find(item => item.dataset.accountId === account.id);
+    reauthAccount(account, row?.querySelector(".account-more") || els.reauthAccountBtn);
+  }));
+  els.deleteAccountBtn.addEventListener("click", () => withMenuAccount(account => confirmDelete(account).catch(error => showToast(error.message))));
   els.restartBtn.addEventListener("click", () => restartAgent());
-  els.confirmDialog.addEventListener("close", () => {
-    if (els.confirmDialog.returnValue === "ok") {
-      deletePendingAccount().catch((error) => showToast(error.message));
-    }
-  });
   els.renameDialog.addEventListener("close", () => {
     if (els.renameDialog.returnValue === "ok") {
       commitRename().catch((error) => showToast(error.message));

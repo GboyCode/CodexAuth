@@ -54,6 +54,10 @@ pub struct VaultAccount {
     // original native snapshot so a later observation cannot roll it back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_baseline: Option<String>,
+    // Unlike content_hash, this stays stable across desktop access-token
+    // refreshes using the same (now superseded) refresh token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_digest: Option<String>,
     pub credentials_enc: String,
     pub created_at: i64,
     pub updated_at: i64,
@@ -106,9 +110,15 @@ pub fn find_matching(vault: &AccountVault, cred: &NativeCredential) -> Option<us
         }
     }
     vault.accounts.iter().position(|a| {
-        (a.digest == cred.digest || a.native_baseline.as_deref() == Some(&cred.content_hash))
+        (a.digest == cred.digest || is_superseded(a, cred))
             && !matches!((a.subject.as_deref(), cred.subject()), (Some(x), Some(y)) if x != y)
+            && !matches!((a.email.as_deref(), cred.best_email()), (Some(x), Some(y)) if !x.eq_ignore_ascii_case(y))
     })
+}
+
+fn is_superseded(account: &VaultAccount, cred: &NativeCredential) -> bool {
+    account.native_baseline.as_ref() == Some(&cred.content_hash)
+        || (account.native_digest.as_ref() == Some(&cred.digest) && account.digest != cred.digest)
 }
 
 pub fn validate_label(raw: &str) -> Result<String> {
@@ -166,8 +176,9 @@ pub fn upsert_account(
         if let Some(tier) = &cred.tier {
             account.tier = Some(tier.clone());
         }
-        if account.native_baseline.as_deref() != Some(&cred.content_hash) {
+        if !is_superseded(account, cred) {
             account.native_baseline = None;
+            account.native_digest = None;
             account.digest = cred.digest.clone();
             account.content_hash = Some(cred.content_hash.clone());
             account.credentials_enc = encrypted;
@@ -195,6 +206,7 @@ pub fn upsert_account(
             digest: cred.digest.clone(),
             content_hash: Some(cred.content_hash.clone()),
             native_baseline: None,
+            native_digest: None,
             credentials_enc: encrypted,
             created_at: now,
             updated_at: now,
@@ -215,7 +227,7 @@ pub fn sync_credential(
     cipher: &Vault,
     cred: &NativeCredential,
 ) -> bool {
-    if account.native_baseline.as_deref() == Some(&cred.content_hash)
+    if is_superseded(account, cred)
         || account.digest == cred.digest
             && account.content_hash.as_deref() == Some(cred.content_hash.as_str())
     {
@@ -225,6 +237,7 @@ pub fn sync_credential(
         return false;
     };
     account.native_baseline = None;
+    account.native_digest = None;
     account.credentials_enc = enc;
     account.usage_error = None;
     account.digest = cred.digest.clone();
@@ -283,6 +296,7 @@ pub fn activate(
         super::cred::compare_and_write_native(home, &target.contents, previous).and_then(|_| {
             if let Some(row) = vault.accounts.iter_mut().find(|a| a.id == id) {
                 row.native_baseline = None;
+                row.native_digest = None;
             }
             vault.selected_account_id = Some(id.to_owned());
             vault.pending_selection = None;
@@ -292,15 +306,20 @@ pub fn activate(
         // Never undo an external switch or a fresh token rotation.
         if e.message != super::cred::CREDENTIAL_CONFLICT {
             if let Some(before) = previous {
-                if super::cred::read_native_raw(home)?.is_some_and(|(s, _)| *s == *target.contents)
+                if super::cred::read_native_raw(home)
+                    .is_ok_and(|live| live.is_some_and(|(s, _)| *s == *target.contents))
                 {
-                    super::cred::compare_and_write_native(home, before, Some(&target.contents))?;
+                    let _ =
+                        super::cred::compare_and_write_native(home, before, Some(&target.contents));
                 }
             }
         }
-        let live = super::cred::read_native_credential(home)?;
-        reconcile(vault, live.as_ref());
-        save(root, vault)?;
+        // Leave the durable pending marker for startup reconciliation if
+        // reading the live identity or writing the index fails.
+        if let Ok(live) = super::cred::read_native_credential(home) {
+            reconcile(vault, live.as_ref());
+            let _ = save(root, vault);
+        }
         return Err(e);
     }
     Ok(())
@@ -446,7 +465,14 @@ mod tests {
         save(&root, &merged).unwrap();
         migrate(&root, &old).unwrap();
         assert_eq!(load(&root).unwrap().accounts.len(), 1);
-        assert_eq!(std::fs::read(path).unwrap(), bytes);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        crate::data::mkdir(&old.join("backups")).unwrap();
+        std::fs::write(old.join("backups/latest.json"), &bytes).unwrap();
+        std::fs::write(&path, b"damaged").unwrap();
+        let recovered = tmp.path().join("recovered");
+        migrate(&recovered, &old).unwrap();
+        assert_eq!(load(&recovered).unwrap().accounts.len(), 2);
+        assert_eq!(std::fs::read(path).unwrap(), b"damaged");
     }
 
     #[test]

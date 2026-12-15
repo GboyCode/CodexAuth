@@ -122,13 +122,27 @@ impl Core {
     })?;
         let mut h = headers(&a);
         h["Content-Type"] = json!("application/json");
-        self.assert_active(source)?;
-        http(&json!([
+        if let Err(err) = self.assert_active(source) {
+            // No request left this process. Once sent, a timeout or non-2xx
+            // is ambiguous and must never trigger an automatic second spend.
+            self.store.edit(|idx| {
+                idx["accounts"][i]["autoResetAttempt"]["status"] = json!("not-sent");
+                Ok(())
+            })?;
+            return Err(err);
+        }
+        let response = http(&json!([
             format!("{RESET}/consume"),
             "POST",
             h,
             json!({"credit_id":credit["id"],"redeem_request_id":request}).to_string()
         ]))?;
+        if !response["status"]
+            .as_u64()
+            .is_some_and(|s| (200..300).contains(&s))
+        {
+            return Err("重置卡状态未确认。".into());
+        }
         Ok(())
     }
 }

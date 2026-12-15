@@ -44,14 +44,14 @@ const readWidget = createRefreshQueue(async force => {
   try {
     const snapshot = await readAccountSnapshot(async () => {
       const [state, dashboard] = await Promise.all([
-        api.getState(true), api.getQuota(force ? { force: true, online: !isMacPanel } : undefined),
+        api.getState(true), api.getQuota(force ? { force: true, online: true } : undefined),
       ]);
       return { ...state, dashboard };
     });
     if (ticket !== revision || deferWhileDragging(force)) return;
     render(snapshot, snapshot.dashboard);
     if (force) showToast(snapshot.dashboard?.refreshError || snapshot.dashboard?.quota?.error ||
-      (isMacPanel ? t("已刷新本地数据") : t("额度已刷新")));
+      t("额度已刷新"));
   } catch (error) {
     if (ticket === revision) {
       if (els.currentIdentity.textContent === t("读取中")) els.currentIdentity.textContent = t("暂无数据");
@@ -105,6 +105,7 @@ window.addEventListener("storage", event => {
     syncVisibility();
   }
 });
+document.addEventListener("update-status", event => showToast(event.detail));
 wirePanelFocus();
 wireControls(refreshGravityQuick);
 wirePopover(refresh);

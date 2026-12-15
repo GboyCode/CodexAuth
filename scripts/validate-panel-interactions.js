@@ -227,7 +227,7 @@ function installFixture(appVersion, platform = "win32") {
     resizeWidget: async rows => { fixture.calls.push(["resize-widget", rows]); },
     hideWidget: async () => { fixture.calls.push(["hide"]); },
   };
-  window.confirm = (message) => { fixture.confirmMessage = message; return false; };
+  window.confirm = () => { throw Error("Use in-app confirmation"); };
 }
 
 // Exercise the real renderer with in-memory IPC. No account files or network.
@@ -303,6 +303,7 @@ async function checkBridge(init, output) {
     assert.equal(await page.evaluate(() => document.documentElement.lang), "en");
     await page.waitForSelector("#settingsDialog[open]");
     assert.equal(await page.evaluate(() => localStorage.getItem("__openSettings")), null);
+    assert.equal(await page.isVisible("#launchAtLogin"), true, "Windows must expose the login item in settings");
     assert.equal(await page.evaluate(() => panelFixture.calls.some(c => c[0] === "provider-select")), false, "restoring a platform must not publish a selection");
     // Exercise the close control without depending on a pointer hit target
     // staying still across animation frames on slower CI runners.
@@ -335,8 +336,36 @@ async function checkBridge(init, output) {
     await page.evaluate(() => localStorage.setItem("codex-auth-widget-opacity", "90"));
     await page.reload();
     await page.waitForFunction(() => document.querySelector("#opacityRange")?.value === "90");
+    await page.click("#checkUpdatesBtn");
+    await page.waitForFunction(() => document.querySelector("#toast")?.textContent === "You're up to date");
+
+    // Exercise an older WebKit feature set, including a click that does not
+    // focus its button. The menu must anchor to the actual invoker.
+    await page.addInitScript(() => {
+      Object.defineProperty(HTMLElement.prototype, "showPopover", { value: undefined, configurable: true });
+      Promise.withResolvers = undefined;
+    });
+    await page.goto("https://ui.test/index.html");
+    await page.waitForSelector("#settingsDialog[open]");
+    await page.locator('[data-close-dialog="settingsDialog"]').press("Enter");
+    await page.waitForSelector("#settingsDialog", { state: "hidden" });
+    await page.click("#codexTab");
+    const more = page.locator('.account-more[popovertarget="accountMenu"]').first();
+    await more.waitFor({ state: "visible" });
+    await more.evaluate(el => el.click());
+    await page.waitForSelector("#accountMenu");
+    const menu = await page.locator("#accountMenu").boundingBox();
+    const trigger = await more.boundingBox();
+    assert.ok(Math.abs(menu.x + menu.width - trigger.x - trigger.width) < 2);
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#accountMenu", { state: "hidden" });
+    assert.equal(await more.getAttribute("aria-expanded"), "false");
+    await page.click('[popovertarget="transferMenu"]:visible');
+    await page.waitForSelector("#transferMenu");
+    await page.click("#accountsTab");
+    await page.waitForSelector("#transferMenu", { state: "hidden" });
     assert.deepEqual(errors, []);
-    console.log("Bridge validation passed for Windows window controls and preference migration.");
+    console.log("Bridge validation passed for window controls, preferences, widget updates and legacy WebKit menu fallback.");
   } finally {
     await close();
   }
@@ -458,10 +487,16 @@ async function run() {
     await click('#confirmDialog [value="cancel"]');
     assert.equal(await evaluate("panelFixture.calls.some(call => call[0] === 'delete')"), false);
     await click('[data-account-id="reauth"] .account-action.primary');
-    assert.match(await evaluate("panelFixture.confirmMessage"), /不会中断当前 Codex/);
+    assert.match(await page.textContent("#confirmBody"), /不会中断当前 Codex/);
+    assert.equal(await page.textContent("#confirmOk"), "重新登录");
+    await page.keyboard.press("Escape");
+    await settle();
+    assert.equal(await evaluate("panelFixture.calls.some(c=>c[0]==='reauth')"),false);
     await click('[data-account-id="current"] .account-more');
     await click('#reauthAccountBtn');
-    assert.match(await evaluate("panelFixture.confirmMessage"), /清除当前 Codex 登录/);
+    assert.match(await page.textContent("#confirmBody"), /清除当前 Codex 登录/);
+    await click("#confirmOk");
+    assert.deepEqual(await evaluate("panelFixture.calls.filter(c=>c[0]==='reauth')"), [["reauth","current"]]);
 
     await click('#addAccountBtn');
     await evaluate("document.querySelector('#displayNameInput').value = '新备注'");
@@ -797,6 +832,10 @@ async function run() {
       assert.deepEqual(await evaluate("panelFixture.calls.filter(c => c[0] === 'portable-export').at(-1)"), ["portable-export", scope]);
       assert.equal(await evaluate("document.querySelector('#transferPassword').value"), "");
     }
+    await evaluate("panelFixture.gravityAuth.desktop.statusUnknown = true; panelFixture.notify({scope:'gravity'})");
+    await page.waitForFunction(() => document.querySelector("#gravityPrimaryOpen")?.disabled);
+    assert.equal(await page.isVisible("#gravityUsageBtn"), true);
+    await evaluate("panelFixture.gravityAuth.desktop.statusUnknown = false");
     await evaluate("panelFixture.gravityAuth.current.error='locked'; panelFixture.gravityAuth.accounts[0].usageError='reauth'; panelFixture.notify({scope:'gravity'})");
     await settle();
     assert.equal(await page.isVisible("#gravityRetryBtn"), true);
@@ -955,7 +994,14 @@ async function run() {
     assert.deepEqual(await evaluate("panelFixture.calls.at(-1)"), ["main", "gravity"]);
     await verifyProviderSync("Quick");
     const codexReads = await evaluate("panelFixture.calls.filter(c => c[0] === 'current-quota').length");
+    await evaluate(`window.originalManual = codexAuth.gravityAuthUsage;
+      codexAuth.gravityAuthUsage = async (...args) => {
+        const result = await originalManual(...args);
+        panelFixture.notify({scope:"gravity"});
+        return result;
+      }`);
     await click("#refreshBtn");
+    assert.equal(await page.textContent("#toast"), "Antigravity 额度已刷新");
     assert.equal(await evaluate("panelFixture.calls.filter(c => c[0] === 'gravity-auth-usage').length"), 1);
     assert.equal(await evaluate("panelFixture.calls.filter(c => c[0] === 'current-quota').length"), codexReads, "refreshing Antigravity must not read Codex quota");
     await click("#restartBtn");
@@ -1158,6 +1204,14 @@ async function run() {
     await evaluate("window.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}))"); await settle();
     await click('[data-account-id=backup] [data-action=switch]');
     assert.deepEqual(await evaluate("panelFixture.calls.find(c => c[0] === 'switch')"), ['switch', 'backup', {restartCodex: true}]);
+    await evaluate("codexAuth.checkForUpdates = async () => { throw new Error('offline') }");
+    await click("#checkUpdatesBtn");
+    assert.equal(await page.textContent("#toast"), "检查失败，可点击重试");
+    await click('[data-account-id=current] [data-action=reauth]');
+    assert.equal(await page.textContent('[data-account-id=current] [data-action=reauth]'), "确认重登");
+    assert.equal(await evaluate("panelFixture.calls.some(c => c[0] === 'reauth')"), false);
+    await click('[data-account-id=current] [data-action=reauth]');
+    assert.equal(await evaluate("panelFixture.calls.filter(c => c[0] === 'reauth' && c[1] === 'current').length"), 1);
     await click('[data-account-id=reauth] [data-action=reauth]');
     assert.equal(await evaluate("panelFixture.calls.some(c => c[0] === 'reauth' && c[1] === 'reauth')"), true);
     await click('#settingsBtn');

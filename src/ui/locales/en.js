@@ -1,5 +1,14 @@
 (function (root) {
   const messages = {
+    "确认重登": "Confirm",
+    "无法确认桌面端运行状态": "Could not determine desktop app status",
+    "同名凭证文件已存在，请选择其他文件名。": "A credential file with this name already exists. Choose another name.",
+    "已取消额度查询。": "Quota check cancelled.",
+    "额度查询失败。": "Quota check failed.",
+    "无法设置临时目录权限。": "Could not secure the temporary folder.",
+    "无法设置启动项。": "Could not change the login item.",
+    "再次点击将清除当前登录并重启 Codex": "Click again to sign out and restart Codex",
+    "当前登录已改变，已停止操作。": "The active account changed. The operation was cancelled.",
     "跟随面板": "Follow panel",
     "菜单栏额度": "Menu bar quota",
     "托盘额度": "Tray quota",
@@ -624,7 +633,7 @@
     "仅 Codex": "Codex only",
     "Codex 与 Antigravity 均支持全账号错时刷新；Antigravity 活跃对话自动加速，到点自动复核": "Both Codex and Antigravity refresh all accounts staggered; Antigravity speeds up during active chats and rechecks on reset",
     "Codex 自动切号并续任务；Antigravity 额度归零时核验备用账号，倒计时后切换（不续任务）": "Codex switches and resumes tasks; Antigravity shows a countdown on 0% quota and verifies a standby account before switching (no task resume)",
-    "倒计时内可取消。Codex 切换后重启并继续原任务；Antigravity 仅按上次缓存额度选号切换，不自动续任务。": "Cancelable during the countdown. Codex restarts and resumes tasks; Antigravity switches by cached quota without resuming tasks.",
+    "倒计时内可取消。Codex 切换后重启并继续原任务。Antigravity 切换前会核验备用账号的额度，切换后需手动继续任务。": "You can cancel during the countdown. Codex restarts and resumes your tasks. Antigravity checks quota before switching. Resume its tasks manually.",
     "Codex 优先顺序：Plus → 有五小时限制的 Business → 仅周额度的 Business → 限制不明确的 Business → 其他套餐。同类优先重置更近、剩余额度更多的账号；无记录账号在同类有重置记录的账号之后尝试。": "Codex priority: Plus → 5-hour-limited Business → weekly-only Business → unspecified Business → other plans. Within a tier, prefer sooner resets and higher remaining quota; accounts without reset history are tried after ones with history.",
     "Antigravity 优先顺序：跳过缓存已耗尽的账号，优先选择有可用额度缓存且剩余更高的备用号，其次尝试尚无缓存的备用号。": "Antigravity priority: skip accounts cached as depleted, prefer backups with higher cached remaining quota, then fall back to unchecked accounts.",
     "未重置且剩余不超过 2%，或已确认耗尽的账号会跳过；Codex 切换后会核验实际额度，其他本地任务运行时暂缓切换。手动暂停、目标预算用完或任务完成后不自动继续；取消后不重试同一次中断。": "Accounts at or below 2% remaining before reset or confirmed depleted are skipped. Codex verifies live quota after switching and waits while other local tasks run. Manually paused, budget-limited, or completed tasks are not resumed; canceling does not retry the same interruption.",

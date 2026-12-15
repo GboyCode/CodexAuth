@@ -27,6 +27,37 @@ enum Job {
     Keep,
     Subscription,
 }
+fn permanent_login_failure(target: &str, msg: &str) -> bool {
+    let reasons = [
+        "token_revoked",
+        "refresh_token_invalidated",
+        "refresh_token_expired",
+        "refresh_token_reused",
+        "invalid_grant",
+    ];
+    if target == "feedback_tags" {
+        return msg.contains("auth_recovery_outcome=\"recovery_failed_permanent\"")
+            || msg.contains("auth_recovery_followup_success=\"false\"")
+                && reasons
+                    .iter()
+                    .any(|k| msg.contains(&format!("auth_error_code=\"{k}\"")));
+    }
+    if target.starts_with("codex_login")
+        && msg.contains("Failed to refresh token")
+        && reasons.iter().any(|k| msg.contains(k))
+    {
+        return true;
+    }
+    (target.starts_with("codex_login") || target.starts_with("codex_core"))
+        && ["was revoked", "was already used", "has expired"]
+            .iter()
+            .any(|reason| {
+                msg.contains(&format!(
+                    "Your access token could not be refreshed because your refresh token {reason}"
+                ))
+            })
+}
+
 fn jitter(range: i64) -> i64 {
     (uuid::Uuid::new_v4().as_u128() % range as u128) as i64
 }
@@ -156,9 +187,9 @@ impl Core {
             {
                 break;
             }
-            if target=="feedback_tags"&&(msg.contains("auth_recovery_outcome=\"recovery_failed_permanent\"")||msg.contains("auth_recovery_followup_success=\"false\"")&&["token_revoked","refresh_token_invalidated","refresh_token_expired","refresh_token_reused","invalid_grant"].iter().any(|k|msg.contains(&format!("auth_error_code=\"{k}\""))))||
-        target.starts_with("codex_login")&&msg.contains("Failed to refresh token")&&["status=400","status=401","status=403"].iter().any(|s|msg.contains(s))||
-        (target.starts_with("codex_login")||target.starts_with("codex_core"))&&["was revoked","was already used","has expired"].iter().any(|reason|msg.contains(&format!("Your access token could not be refreshed because your refresh token {reason}"))){failed=t}
+            if permanent_login_failure(&target, &msg) {
+                failed = t;
+            }
         }
         if failed > 0 && self.store.current()?.raw == a.raw {
             self.store.edit(|idx| {
@@ -240,7 +271,8 @@ impl Core {
         let active = text(&self.store.index["activeAccountId"]);
         let auto = self.store.setting("autoRefreshQuota") != false;
         let keep = self.store.setting("tokenKeepAlive") != false;
-        if cfg!(windows) && t >= s.desktop && !active.is_empty() {
+        let desktop_due = cfg!(windows) && t >= s.desktop && !active.is_empty();
+        if desktop_due {
             s.desktop = t + 30000;
             s.push(active, Job::Desktop)
         }
@@ -277,7 +309,17 @@ impl Core {
                 s.automatic = t + 15000
             }
         }
-        if t < s.space || t < s.backoff {
+        if t < s.space {
+            return;
+        }
+        if t < s.backoff {
+            // HTTP throttling does not apply to the read-only desktop pipe.
+            // Leave any scheduled online check in the queue for later.
+            if desktop_due {
+                let id = active.to_owned();
+                s.queue.retain(|(_, job)| *job != Job::Desktop);
+                let _ = self.check(&id, Query::DesktopPoll);
+            }
             return;
         }
         if let Some((id, job)) = s.queue.pop_front() {
@@ -287,10 +329,10 @@ impl Core {
                     let _ = self.check(&id, Query::DesktopPoll);
                 }
                 Job::Check if auto => {
-                    if let Ok(i) = self.store.pos(&id) {
-                        s.schedule(&self.store.rows()[i], false);
-                    }
                     let _ = self.check(&id, Query::Scheduled);
+                    if let Ok(i) = self.store.pos(&id) {
+                        self.schedule.schedule(&self.store.rows()[i], false);
+                    }
                 }
                 Job::Keep if keep => {
                     let _ = self.online(&id, Query::KeepAlive);
@@ -307,6 +349,22 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn generic_http_denial_is_not_proof_of_revocation() {
+        assert!(!permanent_login_failure(
+            "codex_login",
+            "Failed to refresh token status=403"
+        ));
+        assert!(!permanent_login_failure(
+            "codex_login",
+            "Failed to refresh token status=400"
+        ));
+        assert!(permanent_login_failure(
+            "codex_login",
+            "Failed to refresh token status=400 invalid_grant"
+        ));
+    }
+
     #[test]
     fn online_checks_supersede_desktop_polls_in_either_order() {
         for order in [[Job::Desktop, Job::Check], [Job::Check, Job::Desktop]] {

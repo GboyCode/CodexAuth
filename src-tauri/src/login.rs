@@ -94,9 +94,7 @@ impl Core {
             return Err("已有正在进行的官方登录，或正在使用隔离环境。".into());
         }
         let exe = executable()?;
-        let dir = tempfile::Builder::new()
-            .prefix("login-")
-            .tempdir_in(self.store.root.join("login-sessions"))?;
+        let dir = crate::data::private_tempdir(&self.store.root.join("login-sessions"), "login-")?;
         crate::data::write(
             &dir.path().join("config.toml"),
             b"cli_auth_credentials_store = \"file\"\n[analytics]\nenabled = false\n",

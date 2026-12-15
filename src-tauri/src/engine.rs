@@ -50,8 +50,15 @@ impl Engine {
                 | "account:import-codexauth"
                 | "codex:restart"
                 | "recovery-countdown:cancel"
-                | "settings:update"
-        ) {
+        ) || (op == "settings:update"
+            && [
+                "autoSwitchOnLimit",
+                "autoResetOnWeeklyLimit",
+                "restartAfterSwitch",
+            ]
+            .iter()
+            .any(|key| args[0].get(*key).is_some()))
+        {
             self.1.fetch_add(1, Ordering::SeqCst);
         }
         let (tx, rx) = oneshot::channel();
@@ -97,7 +104,7 @@ pub struct Core {
     pub client: Option<String>,
     pub gravity_flow: crate::antigravity::AuthFlow,
     pub gravity_cli: Option<crate::antigravity::cli::CliInfo>,
-    pub gravity_usage_jobs: u32,
+    pub gravity_usage_job: Option<crate::antigravity::UsageJob>,
     pub gravity_auto: crate::antigravity::GravityAuto,
     pub client_version: V,
     pub cache: Option<(String, i64, V)>,
@@ -132,7 +139,7 @@ impl Core {
             client: None,
             gravity_flow: crate::antigravity::AuthFlow::default(),
             gravity_cli: None,
-            gravity_usage_jobs: 0,
+            gravity_usage_job: None,
             gravity_auto: crate::antigravity::GravityAuto::new(),
         }
     }
@@ -171,7 +178,7 @@ impl Core {
     pub fn confirm(&self, message: &str, detail: &str, action: &str) -> Result<bool> {
         Ok(self.dialog("message",json!([{"language":self.store.setting("language"),"title":"CapySwitch","message":message,"detail":detail,"buttons":[self.tr("取消","Cancel"),action],"primaryId":1,"cancelId":0,"defaultId":0}]))?["response"]==1)
     }
-    fn start(&mut self) -> Result<V> {
+    fn start(&mut self, quiet: bool) -> Result<V> {
         self.store.open()?;
         if self.store.profile.verify {
             return Ok(json!({"count":self.store.rows().len()}));
@@ -184,7 +191,6 @@ impl Core {
             #[cfg(windows)]
             {
                 self.apply_setup_language()?;
-                self.ui("autostart", json!([self.store.setting("launchAtLogin")]))?;
                 self.client_version = json!(crate::win_client::version());
             }
             self.load_recovery()?;
@@ -194,7 +200,7 @@ impl Core {
                 let _ = self.worker("watch", json!([2, self.store.home.join("sessions"), true]));
             }
             // A broken optional provider must not lock users out of Codex.
-            let _ = self.recover_gravity_selection();
+            let _ = self.recover_gravity_selection(!quiet);
             self.start_gravity_watchers();
         }
         self.menu()?;
@@ -203,7 +209,7 @@ impl Core {
     fn command(&mut self, op: &str, a: V) -> Result<V> {
         let id = text(&a[0]);
         if op == "start" {
-            return self.start();
+            return self.start(a[0] == true);
         }
         if self.store.profile.verify {
             return Err("只读核验禁止其他操作。".into());
@@ -215,9 +221,7 @@ impl Core {
                     self.end_login("cancelled", "已取消登录。")
                 }
                 let _ = self.cancel_gravity_countdown(false);
-                if self.gravity_flow.busy() {
-                    self.gravity_flow.cancel("cancelled", "已取消登录。");
-                }
+                self.stop_gravity_workers();
                 return Ok(V::Null);
             }
             "gravity:auth-state"
@@ -282,7 +286,7 @@ impl Core {
                         self.stop_client(false)?;
                         return self.start_client();
                     }
-                    _ => self.remove_or_reauth(id, op == "account:reauth")?,
+                    _ => self.remove_or_reauth(id, op == "account:reauth", a[1] == true)?,
                 }
             }
             "account:update" => {
@@ -433,7 +437,7 @@ fn run(
 ) -> Result<()> {
     let mut core = Core::new(app, profile, tx, signal);
     let mut active = false;
-    let mut last = ms();
+    let mut last = std::time::Instant::now();
     loop {
         match rx.recv_timeout(Duration::from_millis(if active { 500 } else { 60000 })) {
             Ok(Event::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -471,11 +475,12 @@ fn run(
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        if active && !core.store.profile.isolated && ms() - last >= 450 {
-            let elapsed = ms() - last;
-            last = ms();
-            core.tick(elapsed)
+        if active && !core.store.profile.isolated && last.elapsed() >= Duration::from_millis(450) {
+            let elapsed = last.elapsed();
+            last = std::time::Instant::now();
+            core.tick(elapsed.as_millis() as i64)
         }
     }
+    core.stop_gravity_workers();
     Ok(())
 }

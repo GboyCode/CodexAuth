@@ -1,3 +1,4 @@
+import { closeMenu } from "./menus.mjs";
 import { api, createAccountList, node, setText, t } from "../shared/ui.mjs";
 import { createQuotaPreview, gravityUsageStatus, geminiQuota } from "../shared/meters.mjs";
 import { state } from "./context.mjs";
@@ -5,17 +6,6 @@ import { createGravityUsage, renderGeminiDetails } from "./gravity-usage.mjs";
 import { formatDate, showToast, withAction } from "./feedback.mjs";
 
 const el = suffix => document.getElementById("gravity" + suffix);
-
-function positionPopover(menu, trigger) {
-  if (!menu || !trigger) return;
-  const rect = trigger.getBoundingClientRect();
-  requestAnimationFrame(() => {
-    const width = menu.offsetWidth || 170;
-    const height = menu.offsetHeight || 160;
-    menu.style.left = `${Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8))}px`;
-    menu.style.top = `${Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - height - 8))}px`;
-  });
-}
 
 export function createGravityShared() {
   const quotaView = createGravityUsage(refresh);
@@ -52,7 +42,6 @@ export function createGravityShared() {
     more.onclick = () => {
       selectedId = id;
       syncMenuState();
-      positionPopover(el("AuthMenu"), more);
     };
     const toggle = node("button", "account-expand-cue");
     const details = node("div", "account-quota-details");
@@ -135,6 +124,7 @@ export function createGravityShared() {
     const panel = el("LoginPanel");
     const state = login?.state || "idle";
     const flowId = login?.flowId || 0;
+    if (state !== "waiting") el("LoginCodeInput").value = "";
 
     if (state === "done" && flowId && flowId !== lastNotifiedDoneFlow) {
       lastNotifiedDoneFlow = flowId;
@@ -197,7 +187,8 @@ export function createGravityShared() {
     if (active?.email && active.email !== active.displayName) metaParts.push(active.email);
     if (active?.tier || current?.tier) metaParts.push(active?.tier || current?.tier);
     if (cli?.installed) metaParts.push(cli.version ? `agy v${cli.version}` : "agy");
-    if (desktop?.installed) metaParts.push(desktop.running ? t("桌面端运行中") : t("桌面端未运行"));
+    if (desktop?.statusUnknown) metaParts.push(t("无法确认桌面端运行状态"));
+    else if (desktop?.installed) metaParts.push(desktop.running ? t("桌面端运行中") : t("桌面端未运行"));
     else metaParts.push(t("未安装桌面端"));
     setText(el("CurrentMeta"), metaParts.join(" · "));
 
@@ -210,7 +201,7 @@ export function createGravityShared() {
 
     const primaryBtn = el("PrimaryOpen");
     if (!primaryBtn.hasAttribute("aria-busy")) {
-      primaryBtn.disabled = !desktop?.installed || busyLogin;
+      primaryBtn.disabled = !desktop?.installed || desktop.statusUnknown || busyLogin;
       setText(primaryBtn, desktop?.running ? t("重启 Antigravity") : t("打开 Antigravity"));
     }
 
@@ -354,6 +345,7 @@ export function createGravityShared() {
       event.preventDefault();
       const pasted = el("LoginCodeInput").value.trim();
       if (!pasted || el("LoginSubmitBtn").disabled) return;
+      el("LoginCodeInput").value = "";
       await withAction(el("LoginSubmitBtn"), t("校验中"), async () => {
         const flow = await api.gravityAuthLoginSubmit(pasted);
         if (flow?.state === "done") {
@@ -384,11 +376,11 @@ export function createGravityShared() {
     };
 
     el("SharedList").onscroll = () => {
-      if (el("AuthMenu").matches(":popover-open")) el("AuthMenu").hidePopover();
+      closeMenu(el("AuthMenu"));
     };
 
     el("AuthMenuUsage").onclick = async () => {
-      el("AuthMenu").hidePopover();
+      closeMenu(el("AuthMenu"));
       const account = snapshot?.accounts?.find(a => a.id === selectedId);
       if (!account) return;
       if (account.isActive) {
@@ -400,7 +392,7 @@ export function createGravityShared() {
       paint();
     };
     el("AuthMenuRename").onclick = () => {
-      el("AuthMenu").hidePopover();
+      closeMenu(el("AuthMenu"));
       const account = snapshot?.accounts?.find(a => a.id === selectedId);
       if (!account) return;
       renamingAccount = account;
@@ -422,13 +414,13 @@ export function createGravityShared() {
       });
     };
     el("AuthMenuReauth").onclick = () => {
-      el("AuthMenu").hidePopover();
+      closeMenu(el("AuthMenu"));
       const account = snapshot?.accounts?.find(a => a.id === selectedId);
       if (!account) return;
       startLogin(account.displayName, account.id).catch(e => showToast(e.message));
     };
     el("AuthMenuDelete").onclick = () => {
-      el("AuthMenu").hidePopover();
+      closeMenu(el("AuthMenu"));
       const account = snapshot?.accounts?.find(a => a.id === selectedId);
       if (!account) return;
       deletingAccount = account;

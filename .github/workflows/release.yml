@@ -6,7 +6,7 @@ on:
       - "[0-9]*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release-config:
@@ -18,7 +18,17 @@ jobs:
           fetch-depth: 0
       - shell: bash
         run: |
-          node -e "const v = process.env.GITHUB_REF_NAME; if (!/^\d+\.\d+\.\d+$/.test(v) || v !== require('./package.json').version) process.exit(1)"
+          python3 - <<'PYTHON'
+          import json, os, pathlib, re, tomllib
+          tag = os.environ["GITHUB_REF_NAME"]
+          versions = {
+              "package.json": json.loads(pathlib.Path("package.json").read_text())["version"],
+              "tauri.conf.json": json.loads(pathlib.Path("src-tauri/tauri.conf.json").read_text())["version"],
+              "Cargo.toml": tomllib.loads(pathlib.Path("src-tauri/Cargo.toml").read_text())["package"]["version"],
+          }
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", tag) or set(versions.values()) != {tag}:
+              raise SystemExit(f"Version mismatch for {tag}: {versions}")
+          PYTHON
           git merge-base --is-ancestor HEAD origin/main
           test -f "docs/releases/$GITHUB_REF_NAME.md"
 
@@ -99,6 +109,8 @@ jobs:
             release/CapySwitch-*.dmg.sha256
 
   publish-release:
+    permissions:
+      contents: write
     name: Publish GitHub Release
     needs: [build-windows, build-macos]
     runs-on: ubuntu-latest

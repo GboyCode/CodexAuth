@@ -1,3 +1,4 @@
+import { closeMenu } from "./menus.mjs";
 import { api, t } from "../shared/ui.mjs";
 import { els, state } from "./context.mjs";
 import { showToast, withAction } from "./feedback.mjs";
@@ -203,7 +204,7 @@ export function wireTransfer(render) {
   }
 
   els.exportCredentialsBtn.addEventListener("click", () => {
-    els.transferMenu.hidePopover();
+    closeMenu(els.transferMenu);
     els.exportScopeDialog.returnValue = "";
     els.exportScopeDialog.showModal();
   });
@@ -212,11 +213,11 @@ export function wireTransfer(render) {
     if (["current", "all", "gravity", "codex"].includes(scope)) openCredentialTransfer(scope);
   });
   els.importCodexAuthBtn?.addEventListener("click", () => {
-    els.transferMenu.hidePopover();
+    closeMenu(els.transferMenu);
     reviewImport();
   });
   els.importCodexAuthBannerBtn?.addEventListener("click", reviewImport);
-  els.importCredentialsBtn.addEventListener("click", () => { els.transferMenu.hidePopover(); startCredentialImport(); });
+  els.importCredentialsBtn.addEventListener("click", () => { closeMenu(els.transferMenu); startCredentialImport(); });
   els.transferForm.addEventListener("submit", submitCredentialTransfer);
   els.transferCancel.addEventListener("click", () => els.transferDialog.close());
   els.transferDialog.addEventListener("cancel", (event) => { if (transferBusy) event.preventDefault(); });

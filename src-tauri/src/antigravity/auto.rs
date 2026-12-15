@@ -50,6 +50,26 @@ pub struct GravityWarning {
     pub last: i64,
 }
 
+pub struct Verification {
+    pub source: String,
+    pub tried: HashSet<String>,
+    started: Instant,
+}
+
+impl Verification {
+    pub fn new(source: &str) -> Self {
+        Self {
+            source: source.to_owned(),
+            tried: HashSet::new(),
+            started: Instant::now(),
+        }
+    }
+
+    pub fn expired(&self) -> bool {
+        self.started.elapsed().as_secs() >= 45
+    }
+}
+
 pub struct GravityAuto {
     pub next_refresh: i64,
     pub next_identity_check: i64,
@@ -67,7 +87,7 @@ pub struct GravityAuto {
     pub cached_usage: Option<UsageSnapshot>,
     pub dismissed: Vec<String>,
     pub warning: Option<GravityWarning>,
-    pub verifying: Option<(String, String, i64)>,
+    pub verifying: Option<Verification>,
     pub pending_refresh: Option<String>,
     // Public identity only. No raw credential survives a quota job here.
     pub current: Option<V>,
@@ -242,7 +262,9 @@ impl GravityAuto {
         }
         accounts
             .iter()
-            .filter(|a| Some(a.id.as_str()) != active_id)
+            .filter(|a| {
+                Some(a.id.as_str()) != active_id && a.usage_error.as_deref() != Some("reauth")
+            })
             .filter_map(|a| {
                 self.backup_due
                     .get(&a.id)
@@ -463,7 +485,7 @@ pub fn verified_candidate(account: &VaultAccount, now: i64, max_age: i64) -> boo
 fn effective_remaining(bucket: Option<&UsageBucket>, now_ms: i64) -> Option<f64> {
     let b = bucket?;
     if b.resets_at.is_some_and(|r| r <= now_ms) {
-        Some(100.0)
+        None
     } else {
         Some(b.remaining_percent.clamp(0.0, 100.0))
     }
@@ -476,12 +498,13 @@ fn effective_remaining(bucket: Option<&UsageBucket>, now_ms: i64) -> Option<f64>
 ///    5h remaining quota, then earlier upcoming reset time.
 pub fn select_candidate<'a>(
     accounts: &'a [VaultAccount],
-    source_id: &str,
+    round: &Verification,
     now_ms: i64,
 ) -> Option<&'a VaultAccount> {
-    let mut ranked: Vec<(bool, i64, i64, i64, usize, &'a VaultAccount)> = Vec::new();
+    let mut ranked = Vec::new();
     for (index, account) in accounts.iter().enumerate() {
-        if account.id == source_id
+        if account.id == round.source
+            || round.tried.contains(&account.id)
             || account.usage_error.as_deref() == Some("reauth")
             || is_candidate_depleted(account, now_ms)
         {
@@ -514,7 +537,7 @@ pub fn select_candidate<'a>(
             None => (false, -1, -1, i64::MAX),
         };
         ranked.push((
-            has_known,
+            (account.usage_error.is_none(), has_known),
             min_rem,
             session_rem,
             soonest_reset,
@@ -582,6 +605,7 @@ mod tests {
             digest: id.to_owned(),
             content_hash: None,
             native_baseline: None,
+            native_digest: None,
             credentials_enc: String::new(),
             created_at: 1,
             updated_at: 1,
@@ -694,12 +718,29 @@ mod tests {
         assert!(!verified_candidate(&all[2], now, 60000));
         assert!(verified_candidate(&all[4], now, 60000));
         assert!(!verified_candidate(&all[4], now + 60001, 60000));
-        let picked = select_candidate(&all, "src", now);
+        let mut round = Verification::new("src");
+        let picked = select_candidate(&all, &round, now);
         assert_eq!(picked.map(|a| a.id.as_str()), Some("higher"));
+
+        round.tried.insert("higher".into());
+        assert_eq!(select_candidate(&all, &round, now).unwrap().id, "lower");
+        let mut stale = all.clone();
+        stale[4].usage_error = Some("stale".into());
+        assert_eq!(
+            select_candidate(&stale, &Verification::new("src"), now)
+                .unwrap()
+                .id,
+            "lower"
+        );
+        stale[3].usage_error = Some("reauth".into());
+        assert_eq!(
+            select_candidate(&stale, &round, now).unwrap().id,
+            "unchecked"
+        );
 
         // Falls back to unchecked when only depleted + unchecked remain.
         let remaining = [src, depleted, unchecked];
-        let fallback = select_candidate(&remaining, "src", now);
+        let fallback = select_candidate(&remaining, &round, now);
         assert_eq!(fallback.map(|a| a.id.as_str()), Some("unchecked"));
     }
 

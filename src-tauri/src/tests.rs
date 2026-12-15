@@ -294,7 +294,14 @@ fn read_only_quota_sources() {
     ] {
         let path = dir.path().join(format!("sample.{ext}"));
         fs::write(&path, bytes).unwrap();
-        let rows = crate::data::rollout(&path).unwrap();
+        let mut budget = 1024 * 1024;
+        let rows = crate::data::rollout(&path, &mut budget).unwrap();
+        assert_eq!(budget, 1024 * 1024 - record.len() as u64);
+        if ext != "jsonl" {
+            let mut too_small = 8;
+            assert!(crate::data::rollout(&path, &mut too_small).is_err());
+            assert_eq!(too_small, 0);
+        }
         assert_eq!(rows.as_array().unwrap().len(), 1);
         assert_eq!(
             rows[0]["payload"]["rate_limits"]["primary"]["used_percent"],
@@ -416,12 +423,27 @@ fn local_project_recovery_keeps_remote_projects_private() {
     let key = |s: &str| auth::hash(&json!([s, "workspace"]).to_string());
     let state = "electron-account-renderer-state-v1";
     let src = json!({state:{"owner":key("a"),"inactive":{}},"local-projects":{"project":{"id":"project","name":"local","rootPaths":["/tmp/test"]},"remote":{"id":"remote","name":"remote","rootPaths":["/tmp/test"],"hostId":"ssh"}},"project-order":["project","remote"]});
-    let next = projects::change(&src.to_string(), &user("a"), &user("b"))
+    let next = projects::change(&src.to_string(), &user("a"), &user("b"), &Value::Null)
         .unwrap()
         .unwrap();
     let data: Value = serde_json::from_str(&next).unwrap();
     let target = &data[state]["inactive"][key("b")]["globals"];
     assert_eq!(target["project-order"], json!(["project"]));
     assert!(target["local-projects"]["remote"].is_null());
-    assert!(projects::change(&src.to_string(), &user("c"), &user("b")).is_err());
+    let receipt = projects::receipt(&next, &user("b"));
+    assert!(projects::change(&src.to_string(), &user("c"), &user("b"), &Value::Null).is_err());
+    assert!(projects::change(&next, &user("b"), &user("a"), &receipt)
+        .unwrap()
+        .is_none());
+    assert!(projects::change(&next, &user("c"), &user("b"), &receipt).is_err());
+    assert!(projects::change(&format!("{next} "), &user("b"), &user("c"), &receipt).is_err());
+    let third = projects::change(&next, &user("b"), &user("c"), &receipt)
+        .unwrap()
+        .unwrap();
+    let after: Value = serde_json::from_str(&third).unwrap();
+    assert_eq!(after[state]["owner"], key("a"));
+    assert_eq!(
+        after[state]["inactive"][key("c")]["globals"]["project-order"],
+        json!(["project"])
+    );
 }

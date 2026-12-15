@@ -15,7 +15,7 @@ pub(crate) fn display_provider(settings: &V) -> &'static str {
 impl Core {
     pub fn settings(&self) -> V {
         let mut s = self.store.index["settings"].clone();
-        if cfg!(target_os = "macos") && !self.store.profile.isolated {
+        if !self.store.profile.isolated && !self.store.profile.verify {
             if let Ok(v) = self.ui("autostart", json!([])) {
                 s["launchAtLogin"] =
                     json!(v["openAtLogin"] == true || v["status"] == "requires-approval");
@@ -101,11 +101,7 @@ impl Core {
         ] {
             v[f] = r["identity"][f].clone()
         }
-        v["isActive"] = json!(if k.is_empty() {
-            r["id"] == self.store.index["activeAccountId"]
-        } else {
-            key(&r["identity"]) == k
-        });
+        v["isActive"] = json!(!k.is_empty() && key(&r["identity"]) == k);
         v["needsReauth"] = json!(r["needsReauth"] == true);
         let t = time(&r["accessTokenExpiresAt"]);
         if t > 0 {
@@ -206,10 +202,17 @@ impl Core {
         let live = self.store.current().ok();
         let k = live.as_ref().map(Auth::key).unwrap_or_default();
         let current = self.store.find(&k).map(|i| &self.store.rows()[i]);
-        let rows = self.store.rows().iter().map(|r| json!({
-            "id": r["id"], "displayName": r["displayName"],
-            "isActive": if k.is_empty(){r["id"]==self.store.index["activeAccountId"]}else{key(&r["identity"])==k}
-        })).collect::<Vec<_>>();
+        let rows = self
+            .store
+            .rows()
+            .iter()
+            .map(|r| {
+                json!({
+                    "id": r["id"], "displayName": r["displayName"],
+                    "isActive": !k.is_empty() && key(&r["identity"])==k
+                })
+            })
+            .collect::<Vec<_>>();
         let settings = self.settings();
         let provider = display_provider(&settings);
         let mut gravity = self.gravity_menu().unwrap_or_default();

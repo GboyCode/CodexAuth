@@ -14,6 +14,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -58,88 +59,7 @@ pub struct IsolatedUsageResult {
 }
 
 pub(super) fn isolated_home(parent: &Path) -> Result<tempfile::TempDir> {
-    fs::create_dir_all(parent)?;
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(PROBE_DIR_PREFIX);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(fs::Permissions::from_mode(0o700));
-    }
-    let dir = builder.tempdir_in(parent)?;
-    #[cfg(windows)]
-    restrict_profile(dir.path())?;
-    Ok(dir)
-}
-
-// Set a protected, inheritable ACL on the empty scratch directory before
-// any credential is written. Fail closed on filesystems without ACL support.
-#[cfg(windows)]
-fn restrict_profile(path: &Path) -> Result<()> {
-    use std::{
-        os::windows::ffi::OsStrExt,
-        ptr::{null, null_mut},
-    };
-    use windows_sys::Win32::{
-        Foundation::{CloseHandle, LocalFree, ERROR_SUCCESS},
-        Security::{
-            Authorization::*, GetTokenInformation, TokenUser, CONTAINER_INHERIT_ACE,
-            DACL_SECURITY_INFORMATION, OBJECT_INHERIT_ACE, PROTECTED_DACL_SECURITY_INFORMATION,
-            TOKEN_QUERY, TOKEN_USER,
-        },
-        Storage::FileSystem::FILE_ALL_ACCESS,
-        System::Threading::{GetCurrentProcess, OpenProcessToken},
-    };
-    let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    let denied = "无法设置 Antigravity 临时目录权限。";
-    // SAFETY: TOKEN_USER plus the SID live in pointer-aligned storage until
-    // SetEntriesInAclW has copied the SID. Free its ACL with LocalFree.
-    unsafe {
-        let mut token = null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-            return Err(denied.into());
-        }
-        let mut size = 0;
-        GetTokenInformation(token, TokenUser, null_mut(), 0, &mut size);
-        let mut data = vec![0usize; (size as usize).div_ceil(size_of::<usize>())];
-        let ok = size as usize >= size_of::<TOKEN_USER>()
-            && GetTokenInformation(token, TokenUser, data.as_mut_ptr().cast(), size, &mut size)
-                != 0;
-        CloseHandle(token);
-        if !ok {
-            return Err(denied.into());
-        }
-        let user = &*data.as_ptr().cast::<TOKEN_USER>();
-        let entry = EXPLICIT_ACCESS_W {
-            grfAccessPermissions: FILE_ALL_ACCESS,
-            grfAccessMode: SET_ACCESS,
-            grfInheritance: CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE,
-            Trustee: TRUSTEE_W {
-                TrusteeForm: TRUSTEE_IS_SID,
-                TrusteeType: TRUSTEE_IS_USER,
-                ptstrName: user.User.Sid.cast(),
-                ..Default::default()
-            },
-        };
-        let mut acl = null_mut();
-        if SetEntriesInAclW(1, &entry, null(), &mut acl) != ERROR_SUCCESS || acl.is_null() {
-            return Err(denied.into());
-        }
-        let status = SetNamedSecurityInfoW(
-            name.as_ptr(),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            null_mut(),
-            null_mut(),
-            acl,
-            null(),
-        );
-        LocalFree(acl.cast());
-        if status != ERROR_SUCCESS {
-            return Err(denied.into());
-        }
-    }
-    Ok(())
+    crate::data::private_tempdir(parent, PROBE_DIR_PREFIX)
 }
 
 struct TokenFileGuard {
@@ -207,21 +127,14 @@ impl Default for CliInfo {
 }
 
 pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
-    let mut digits = raw.chars().peekable();
-    while let Some(&c) = digits.peek() {
-        if c.is_ascii_digit() {
-            break;
-        }
-        digits.next();
-    }
-    let tail: String = digits.collect();
-    let token = tail.split_whitespace().next()?;
-    let core = token.split(['-', '+']).next()?;
-    let mut parts = core.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    let patch = parts.next()?.parse().ok()?;
-    Some((major, minor, patch))
+    raw.split(|c: char| !c.is_ascii_digit() && c != '.')
+        .find_map(|token| {
+            let mut parts = token.split('.');
+            let major = parts.next()?.parse().ok()?;
+            let minor = parts.next()?.parse().ok()?;
+            let patch = parts.next()?.parse().ok()?;
+            parts.next().is_none().then_some((major, minor, patch))
+        })
 }
 
 #[cfg(windows)]
@@ -433,7 +346,7 @@ fn run_capture(
     timeout: Duration,
     max_bytes: usize,
 ) -> Result<(i32, String, String)> {
-    run_capture_with_env(exe, args, timeout, max_bytes, &[], None)
+    run_capture_with_env(exe, args, timeout, max_bytes, &[], None, None)
 }
 
 fn run_capture_with_env(
@@ -443,7 +356,12 @@ fn run_capture_with_env(
     max_bytes: usize,
     extra_env: &[(&str, String)],
     cwd: Option<&Path>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(i32, String, String)> {
+    let cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::Acquire));
+    if cancelled() {
+        return Err("已取消额度查询。".into());
+    }
     let mut cmd = Command::new(exe);
     cmd.args(args)
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
@@ -490,7 +408,7 @@ fn run_capture_with_env(
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
-                if Instant::now() >= deadline {
+                if cancelled() || Instant::now() >= deadline {
                     kill_process_tree(child.id());
                     let _ = child.kill();
                     let _ = child.wait();
@@ -507,6 +425,12 @@ fn run_capture_with_env(
         }
     };
 
+    while !out_handle.is_finished() || !err_handle.is_finished() {
+        if cancelled() || Instant::now() >= deadline {
+            return Err("Antigravity CLI 执行超时，请稍后重试。".into());
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
     let out = out_handle.join().unwrap_or_default();
     let err = err_handle.join().unwrap_or_default();
     Ok((status.code().unwrap_or(-1), out, err))
@@ -532,7 +456,7 @@ pub fn probe_cli() -> CliInfo {
     let supports_usage = parsed.is_some_and(|v| v >= MIN_USAGE_VERSION);
     let supports_silent_usage = parsed.is_some_and(|v| v >= MIN_SILENT_USAGE_VERSION);
     CliInfo {
-        installed: true,
+        installed: parsed.is_some(),
         path: Some(exe.to_string_lossy().into_owned()),
         version,
         supports_usage,
@@ -752,6 +676,7 @@ pub fn fetch_usage_for_credential(
     cli: &CliInfo,
     sandbox_parent: &Path,
     raw_credential: &str,
+    cancel: &AtomicBool,
 ) -> Result<IsolatedUsageResult> {
     if !cli.installed {
         return Err("尚未安装官方 Antigravity CLI (agy)。".into());
@@ -796,6 +721,7 @@ pub fn fetch_usage_for_credential(
         MAX_USAGE_BYTES,
         &extra_env,
         Some(sandbox.path()),
+        Some(cancel),
     );
 
     let updated_raw = fs::symlink_metadata(&token_path)
@@ -855,6 +781,11 @@ mod tests {
         assert_eq!(parsed.buckets[3].id, "3p-5h");
         assert_eq!(parsed.buckets[3].remaining_percent, 75.0);
         assert_eq!(parse_semver("1.5.30"), Some((1, 5, 30)));
+        assert_eq!(
+            parse_semver("agy arm64 v1.5.30 (release)"),
+            Some((1, 5, 30))
+        );
+        assert_eq!(parse_semver("error 127"), None);
         assert_eq!(parse_semver("agy version 1.5.22-beta.1"), Some((1, 5, 22)));
     }
 

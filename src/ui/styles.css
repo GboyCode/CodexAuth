@@ -1171,7 +1171,10 @@ code {
 .account-actions .account-action { flex: 0 0 auto; }
 .account-detail-status { color: var(--muted); font-size: 12px; margin-bottom: 12px; overflow-wrap: anywhere; }
 .account-quota-details > .account-action { margin-bottom: 12px; }
+#confirmBody { white-space: pre-line; }
+.action-menu[hidden] { display: none; }
 .action-menu {
+  z-index: 30;
   position: fixed; inset: auto; margin: 0; width: 170px; padding: 6px;
   border: 1px solid var(--line); border-radius: 10px; background: var(--surface-strong);
   color: var(--ink); box-shadow: 0 8px 28px #18181b24;
@@ -1258,7 +1261,7 @@ html[lang="en"] .account-card { grid-template-columns: minmax(0, 1fr) 240px 240p
 html.mac-platform [data-windows-only] { display: none !important; }
 
 #diagnosticsInfo { white-space: pre-line; }
-#diagnosticText { width: 100%; margin-top: 8px; color: var(--text); background: var(--soft); }
+#diagnosticText { width: 100%; margin-top: 8px; color: var(--ink); background: var(--soft); }
 
 .gravity-identity-label { display: flex; align-items: center; gap: 10px; }
 .gravity-identity-label .label { flex: none; }
@@ -1286,7 +1289,7 @@ html.mac-platform [data-windows-only] { display: none !important; }
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--surface);
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--shadow);
 }
 .gravity-usage-cli-banner { margin-top: 12px; }
 .gravity-cli-copy { min-width: 0; }
@@ -1322,7 +1325,7 @@ html.mac-platform [data-windows-only] { display: none !important; }
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--surface);
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--shadow);
 }
 .gravity-login-panel.is-error { border-color: #ef444466; background: #fef2f2; }
 .gravity-login-head {

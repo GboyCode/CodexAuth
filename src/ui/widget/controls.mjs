@@ -14,7 +14,7 @@ function setDockHint(payload) {
     return;
   }
 
-  els.dockCollapseIcon.textContent = ">";
+  els.dockCollapseIcon.textContent = payload.side === "left" ? "<" : ">";
   els.dockCollapseBtn.hidden = false;
 }
 
@@ -76,7 +76,7 @@ let restarting = false;
 
 export function syncRestartButton() {
   const { gravity, gravityDesktop } = widgetState;
-  els.restartBtn.disabled = restarting || (gravity && !gravityDesktop?.installed);
+  els.restartBtn.disabled = restarting || (gravity && (!gravityDesktop?.installed || gravityDesktop.statusUnknown));
   els.restartBtn.textContent = restartArmed ? t("确认重启") : !gravity ? t("重启 Codex")
     : gravityDesktop?.running ? t("重启 Antigravity") : t("打开 Antigravity");
 }
@@ -132,6 +132,7 @@ function wireResizeHandles() {
   }
   window.addEventListener("pointerup", finishResize);
   window.addEventListener("pointercancel", finishResize);
+  window.addEventListener("lostpointercapture", finishResize);
 }
 
 export function wireControls(refreshGravity) {
@@ -164,8 +165,8 @@ export function wireControls(refreshGravity) {
   });
   window.addEventListener("click", () => setSettingsOpen(false));
   if (!isMacPanel) {
-    window.addEventListener("mouseenter", () => api.widgetPointerEnter?.().catch(() => {}));
-    window.addEventListener("mouseleave", () => api.widgetPointerLeave?.().catch(() => {}));
+    document.documentElement.addEventListener("mouseenter", () => api.widgetPointerEnter?.().catch(() => {}));
+    document.documentElement.addEventListener("mouseleave", () => api.widgetPointerLeave?.().catch(() => {}));
   }
   els.restartBtn.addEventListener("click", async () => {
     const gravity = widgetState.gravity;

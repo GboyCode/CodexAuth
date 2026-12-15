@@ -41,8 +41,45 @@ fn encode(a: &Auth, name: &str, p: &str) -> Result<String> {
 fn encode_gravity(row: &vault::VaultAccount, cipher: &crypto::Vault, p: &str) -> Result<String> {
     let login = vault::decrypt_credentials(row, cipher)?;
     let payload = json!({"provider":"antigravity","auth":login.contents.as_str(),
-        "displayName":row.display_name});
+        "displayName":row.display_name, "email":row.email, "subject":row.subject, "tier":row.tier});
     Ok(string(&crypto::portable(true, &payload, p)?)?.to_owned())
+}
+
+// The CLI's token file may omit the identity obtained during Google login.
+// Accept missing fields from older exports, never override conflicting claims.
+fn decode_gravity(data: &V) -> Result<cred::NativeCredential> {
+    let mut login = cred::parse_native_credential(string(&data["auth"])?)?;
+    let field = |key: &str| -> Result<Option<String>> {
+        if data[key].is_null() {
+            return Ok(None);
+        }
+        let value = string(&data[key])?;
+        if value.trim().is_empty() || value.len() > 320 || value.chars().any(char::is_control) {
+            return Err("迁移文件中的账号数据无效。".into());
+        }
+        Ok(Some(value.to_owned()))
+    };
+    if let Some(email) = field("email")? {
+        if !cred::is_display_email(&email)
+            || login
+                .best_email()
+                .is_some_and(|v| !v.eq_ignore_ascii_case(&email))
+        {
+            return Err("凭据与索引身份不一致。".into());
+        }
+        login.display_email = Some(email);
+    }
+    if let Some(subject) = field("subject")? {
+        if login.subject().is_some_and(|v| v != subject) {
+            return Err("凭据与索引身份不一致。".into());
+        }
+        login.identity = Some(cred::GoogleIdentity {
+            subject,
+            email: login.best_email().map(str::to_owned),
+        });
+    }
+    login.tier = login.tier.or(field("tier")?);
+    Ok(login)
 }
 
 struct GravityImport {
@@ -69,7 +106,12 @@ impl GravityImport {
                 }
                 continue;
             }
-            let label = if credential.best_email() == Some(&name) {
+            // Legacy exports sometimes only carried a long auto-generated
+            // email label. Preserve it for display, never as identity proof.
+            let legacy_email = credential.best_email().is_none()
+                && name.chars().count() > 48
+                && cred::is_display_email(&name);
+            let label = if legacy_email || credential.best_email() == Some(&name) {
                 None
             } else {
                 Some(name.as_str())
@@ -78,9 +120,12 @@ impl GravityImport {
                 vault::upsert_account(&mut next, cipher, &credential, label, None, None, false)?;
             let row = next
                 .accounts
-                .iter()
+                .iter_mut()
                 .find(|row| row.id == id)
                 .ok_or("迁移校验失败。")?;
+            if legacy_email {
+                row.display_name = name;
+            }
             if vault::decrypt_credentials(row, cipher)?.content_hash != credential.content_hash {
                 return Err("迁移校验失败。".into());
             }
@@ -168,7 +213,8 @@ impl Core {
         if scope == "current" {
             let a = live.ok_or("未检测到当前登录。")?;
             let mut path = string(&choice["filePath"])?.to_string();
-            if !path.to_lowercase().ends_with(".codingauth") {
+            let append_extension = !path.to_lowercase().ends_with(".codingauth");
+            if append_extension {
                 path.push_str(".codingauth")
             }
             let name = self
@@ -176,7 +222,23 @@ impl Core {
                 .find(&a.key())
                 .map(|i| self.store.rows()[i]["displayName"].clone())
                 .unwrap_or_else(|| a.label(""));
-            atomic(Path::new(&path), &encode(&a, text(&name), p)?)?;
+            let encoded = encode(&a, text(&name), p)?;
+            if append_extension {
+                // The save dialog never confirmed overwriting the suffixed path.
+                use std::io::Write;
+                let path = Path::new(&path);
+                let mut temp = tempfile::NamedTempFile::new_in(path.parent().ok_or("路径无效")?)?;
+                temp.write_all(encoded.as_bytes())?;
+                temp.as_file().sync_all()?;
+                if let Err(e) = temp.persist_noclobber(path) {
+                    if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+                        return Err("同名凭证文件已存在，请选择其他文件名。".into());
+                    }
+                    return Err(e.error.into());
+                }
+            } else {
+                atomic(Path::new(&path), &encoded)?;
+            }
             return Ok(json!({"canceled":false}));
         }
         let mut files = vec![];
@@ -267,6 +329,7 @@ impl Core {
     }
     pub fn import_files(&mut self, p: &str, id: &str) -> Result<V> {
         password(p)?;
+        self.store.writable()?;
         let files = &self
             .selection
             .as_ref()
@@ -281,7 +344,7 @@ impl Core {
             let name = string(&data["displayName"])?;
             let raw = string(&data["auth"])?;
             if data["provider"] == "antigravity" {
-                gravity.push((cred::parse_native_credential(raw)?, name.to_owned()));
+                gravity.push((decode_gravity(&data)?, name.to_owned()));
                 continue;
             }
             if !data["provider"].is_null() && data["provider"] != "codex" {
@@ -305,7 +368,7 @@ impl Core {
         } else {
             if self.gravity_flow.busy()
                 || self.gravity_auto.counting()
-                || self.gravity_usage_jobs > 0
+                || self.gravity_usage_job.is_some()
             {
                 return Err("登录或额度刷新中，请稍后再试。".into());
             }
@@ -675,6 +738,27 @@ mod tests {
     }
 
     #[test]
+    fn portable_gravity_long_email_does_not_turn_a_label_into_an_identity() {
+        let name = format!("{}@example.com", "a".repeat(50));
+        let raw = r#"{"access_token":"test","refresh_token":"demo-refresh"}"#;
+        let cipher = test_vault(b"portable-long-email");
+        for email in [None, Some(name.clone())] {
+            let login = decode_gravity(&json!({"auth":raw,"email":email})).unwrap();
+            let batch = GravityImport::prepare(
+                PathBuf::new(),
+                vault::AccountVault::default(),
+                &cipher,
+                vec![(login, name.clone())],
+            )
+            .unwrap();
+            assert_eq!(batch.next.accounts[0].display_name, name);
+            assert_eq!(batch.next.accounts[0].email, email);
+        }
+        let different = r#"{"access_token":"test","id_token_email":"other@example.com"}"#;
+        assert!(decode_gravity(&json!({"auth":different,"email":name})).is_err());
+    }
+
+    #[test]
     fn portable_mixed_batch_preserves_existing_sessions_and_rejects_bad_inputs() {
         let tmp = tempfile::tempdir().unwrap();
         let make = |name: &str| {
@@ -694,6 +778,16 @@ mod tests {
         let password = "test-password-42";
         let mut src = make("source");
         let mut dest = make("destination");
+        let prior = src.store.home.join("keep.codingauth");
+        std::fs::write(&prior, "previous").unwrap();
+        std::fs::write(
+            src.store.home.join("auth.json"),
+            crate::tests::auth("source"),
+        )
+        .unwrap();
+        let choice = json!({"filePath":src.store.home.join("keep")});
+        assert!(src.write_export(password, "current", &choice).is_err());
+        assert_eq!(std::fs::read_to_string(prior).unwrap(), "previous");
         let login = cred::parse_native_credential(r#"{"access_token":"demo-secret","refresh_token":"demo-refresh","id_token_email":"alice@example.com"}"#).unwrap();
         let mut accounts = vault::AccountVault::default();
         vault::upsert_account(
@@ -706,6 +800,8 @@ mod tests {
             true,
         )
         .unwrap();
+        accounts.accounts[0].subject = Some("verified-at-login".into());
+        accounts.accounts[0].tier = Some("test-tier".into());
         vault::save(&src.gravity_storage_dir().unwrap(), &accounts).unwrap();
         std::fs::write(
             src.store.home.join("auth.json"),
@@ -759,6 +855,8 @@ mod tests {
         assert!(imported.selected_account_id.is_none());
         let row = &mut imported.accounts[0];
         assert_eq!(row.display_name, "test-label");
+        assert_eq!(row.subject.as_deref(), Some("verified-at-login"));
+        assert_eq!(row.tier.as_deref(), Some("test-tier"));
         let cipher = dest.store.vault(true).unwrap();
         assert_eq!(
             vault::decrypt_credentials(row, cipher)

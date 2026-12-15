@@ -420,7 +420,7 @@ fn read_file_cred(path: &Path) -> Result<Option<Zeroizing<String>>> {
 
 fn write_file_cred(path: &Path, contents: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        crate::data::mkdir(parent)?;
     }
     crate::store::atomic(path, contents)
 }

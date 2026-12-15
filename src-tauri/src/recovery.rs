@@ -454,7 +454,6 @@ impl Core {
         let batch = V::Array(list);
         // Check the whole desktop before querying accounts, then again after
         // network activity, before switching and immediately before exit.
-        #[cfg(target_os = "macos")]
         self.validate_batch(&batch, true)?;
         self.confirm_source(&source, &batch, false)?;
         self.warn_switch(source, batch)

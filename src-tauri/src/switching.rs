@@ -77,16 +77,15 @@ impl Core {
                 {
                     return Err(BAD.into());
                 }
-                fs::rename(
-                    file,
-                    self.store
-                        .root
-                        .join(format!("switch-conflict-{}.encrypted", uuid())),
-                )?;
+                let dest = self
+                    .store
+                    .root
+                    .join(format!("switch-conflict-{}.encrypted", uuid()));
+                crate::data::retry_file_op(|| fs::rename(&file, &dest))?;
                 return Ok(());
             }
         }
-        fs::remove_file(file)?;
+        crate::data::retry_file_op(|| fs::remove_file(&file))?;
         Ok(())
     }
     fn apply(&mut self, changes: Vec<Change>, mut index: V) -> Result<()> {
@@ -134,7 +133,7 @@ impl Core {
             }
             return result;
         }
-        if fs::remove_file(journal).is_err() {
+        if crate::data::retry_file_op(|| fs::remove_file(&journal)).is_err() {
             self.store.blocked = true;
             return Err("已提交切换，恢复日志清理失败，请重新启动。".into());
         }
@@ -173,12 +172,19 @@ impl Core {
         }
         self.store.installations(src);
         let mut changes = vec![];
+        let mut project_receipt = V::Null;
         if let Some(old) = read(&self.store.home.join(PROJECT))? {
-            if let Some(next) = projects::change(
+            let next = projects::change(
                 &old,
                 source.as_ref().map_or(&V::Null, |a| &a.identity),
                 &target.identity,
-            )? {
+                &self.store.index["projectReceipt"],
+            )?;
+            if !restart && source.is_some() {
+                project_receipt =
+                    projects::receipt(next.as_deref().unwrap_or(&old), &target.identity);
+            }
+            if let Some(next) = next {
                 self.store.backup("project", &old)?;
                 let bak = format!("{PROJECT}.bak");
                 changes.push(Change::new(
@@ -202,6 +208,7 @@ impl Core {
         ));
         let mut idx = self.store.index.clone();
         idx["activeAccountId"] = json!(id);
+        idx["projectReceipt"] = project_receipt;
         idx["accounts"][i]["lastSwitchedAt"] = now();
         idx["accounts"][i]["updatedAt"] = now();
         if automatic {
@@ -215,18 +222,25 @@ impl Core {
         }
         Ok(true)
     }
-    pub fn remove_or_reauth(&mut self, id: &str, reauth: bool) -> Result<()> {
+    pub fn remove_or_reauth(
+        &mut self,
+        id: &str,
+        reauth: bool,
+        confirmed_active: bool,
+    ) -> Result<()> {
         let pos = self.store.pos(id)?;
         let row = self.store.rows()[pos].clone();
         let k = key(&row["identity"]);
         let active = self.store.current().is_ok_and(|a| a.key() == k);
-        let logout = active || reauth && self.store.index["activeAccountId"] == id;
-        if reauth && !logout {
+        if active != confirmed_active {
+            return Err("当前登录已改变，已停止操作。".into());
+        }
+        if reauth && !active {
             return self.begin_login("", Some(id.to_owned())).map(|_| ());
         }
         self.store.writable()?;
         let mut changes = vec![];
-        if logout {
+        if active {
             self.stop_client(false)?;
             self.stopped()?;
             if reauth {
@@ -265,7 +279,7 @@ impl Core {
                 deleted.push(json!(k))
             }
         }
-        if logout {
+        if active {
             self.apply(changes, idx)?
         } else {
             self.store.edit(|v| {
@@ -276,7 +290,7 @@ impl Core {
         if !reauth {
             replace(&self.store.blob(id), None)?
         }
-        if logout {
+        if active {
             self.start_client()?;
         }
         Ok(())

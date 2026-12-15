@@ -93,11 +93,19 @@ impl Core {
         let Some((id, old, next)) = &self.pending else {
             return Ok(());
         };
-        let stored = self.store.saved(id)?;
-        if &stored.raw != old && stored.raw != next.raw {
-            return Err("续期期间凭据已变化，已停止写入。".into());
-        }
         self.store.writable()?;
+        let stored = if self.store.pos(id).is_ok() && self.store.blob(id).try_exists()? {
+            Some(self.store.saved(id)?)
+        } else {
+            None
+        };
+        // A deleted or independently refreshed row must never be recreated or
+        // overwritten. Preserve a rotated token before clearing the retry slot.
+        let Some(stored) = stored.filter(|s| &s.raw == old || s.raw == next.raw) else {
+            self.store.backup("refresh-conflict", &next.raw)?;
+            self.pending = None;
+            return Err("续期期间凭据已变化，已停止写入。".into());
+        };
         let i = self.store.pos(id)?;
         if stored.raw != next.raw {
             let cipher = self.store.seal(&next.raw)?;
@@ -198,8 +206,9 @@ impl Core {
         if row["needsReauth"] == true {
             return Err("此账号需要重新登录。".into());
         }
-        if self.schedule.backoff > ms()
-            || row["onlineQuotaStatus"]["retryAt"].as_i64().unwrap_or(0) > ms()
+        if query != Query::DesktopPoll
+            && (self.schedule.backoff > ms()
+                || row["onlineQuotaStatus"]["retryAt"].as_i64().unwrap_or(0) > ms())
         {
             return Err("请稍后重试。".into());
         }
@@ -419,6 +428,37 @@ mod tests {
         (dir, core, id)
     }
 
+    #[test]
+    fn pending_conflict_preserves_both_sessions_and_does_not_block_later_calls() {
+        let (_dir, mut core, id) = fixture();
+        #[cfg(target_os = "macos")]
+        {
+            core.store.profile.vault =
+                Some(crate::crypto::Vault::from_secret(b"test-refresh").unwrap());
+        }
+        let current = auth("active");
+        let next = current.replace("synthetic-only", "rotated-only");
+        let encrypted = core.store.seal(&current).unwrap();
+        crate::data::mkdir(&core.store.root.join("accounts")).unwrap();
+        crate::data::mkdir(&core.store.root.join("backups")).unwrap();
+        fs::write(core.store.blob(&id), encrypted).unwrap();
+        core.pending = Some((
+            id.clone(),
+            "previous".to_owned(),
+            Auth::parse(next.clone()).unwrap(),
+        ));
+        assert!(core.flush().is_err());
+        core.flush().unwrap();
+        assert_eq!(core.store.saved(&id).unwrap().raw, current);
+        let copy = fs::read_dir(core.store.root.join("backups"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        let data = fs::read_to_string(copy.path()).unwrap();
+        assert!(!data.contains("rotated-only"));
+        assert_eq!(core.store.unseal(&data).unwrap(), next);
+    }
     fn closed(_: &mut Core, _: &str) -> Result<V> {
         Err("Codex closed".into())
     }
@@ -503,6 +543,14 @@ mod tests {
             .online_with(&id, Query::Manual, Some(running), no_network)
             .unwrap();
         assert_eq!(q["source"], "local-desktop");
+        core.schedule.backoff = ms() + 60_000;
+        let q = core
+            .online_with(&id, Query::DesktopPoll, Some(running), no_network)
+            .unwrap();
+        assert_eq!(q["source"], "local-desktop");
+        assert!(core
+            .online_with(&id, Query::Scheduled, Some(closed), no_network)
+            .is_err());
     }
 
     #[test]

@@ -123,7 +123,9 @@ export function clearGravityQuick() {
 
 export async function refreshGravityQuick(manual = false, announceCli = false, checkLogin = false) {
   if (!widgetState.gravity || document.hidden || switching) return;
-  if (manual && usageRefreshing) return;
+  // Native completion broadcasts arrive before the manual reply. That
+  // reply rereads state and may be the only source of an unsaved quota.
+  if (usageRefreshing && (manual || !checkLogin)) return;
   const ticket = ++revision;
   const current = () => widgetState.gravity && ticket === revision;
   let startedManual = false;

@@ -22,7 +22,7 @@ function createAccountQuotaDetails(account) {
   resets.textContent = q.resetCreditsLabel(snapshot?.resetCredits, { compact: true });
   resets.title = q.resetCreditsLabel(snapshot?.resetCredits);
   let resetRow = resets;
-  if (isMacPanel && !account.isActive && !account.needsReauth) {
+  if (!account.needsReauth) {
     resetRow = document.createElement("div");
     resetRow.className = "account-quota-line";
     const button = document.createElement("button");
@@ -163,7 +163,7 @@ export function wirePopover(refresh) {
       const hadOverlay = !els.settingsPanel.hidden || Boolean(accountPopover);
       setSettingsOpen(false);
       destroyAccountPopover();
-      if (isMacPanel && !hadOverlay) api.hideWidget().catch(showToast);
+      if (isMacPanel && !hadOverlay) api.hideWidget().catch(error => showToast(error.message));
     }
   });
   window.addEventListener("resize", () => {
