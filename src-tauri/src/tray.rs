@@ -118,6 +118,39 @@ fn short_name(name: &str) -> String {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn prefer_menu_images(menu: &impl tauri::menu::ContextMenu) {
+    use objc2::{msg_send, runtime::NSObjectProtocol, sel, MainThreadMarker};
+    use objc2_app_kit::NSMenu;
+
+    fn visit(menu: &NSMenu) {
+        for item in menu.itemArray().iter() {
+            if item.image().is_some() && item.respondsToSelector(sel!(setPreferredImageVisibility:))
+            {
+                // macOS 27 hides menu images by default. objc2-app-kit 0.3
+                // predates NSMenuItemImageVisibilityVisible (NSInteger = 1).
+                // SAFETY: the selector was checked on this NSMenuItem.
+                unsafe {
+                    let _: () = msg_send![&*item, setPreferredImageVisibility: 1_isize];
+                }
+            }
+            if let Some(submenu) = item.submenu() {
+                visit(&submenu);
+            }
+        }
+    }
+
+    let Some(_main) = MainThreadMarker::new() else {
+        return;
+    };
+    // SAFETY: the macOS context menu owns its NSMenu for this entire
+    // main-thread call. No pointers escape or outlive the borrowed menu.
+    let ptr = menu.inner_context().ns_menu().cast::<NSMenu>();
+    if let Some(native) = unsafe { ptr.as_ref() } {
+        visit(native);
+    }
+}
+
 pub fn update(app: &AppHandle, a: &V) -> Result<()> {
     let shell = app.state::<Shell>();
     let accounts = a["accounts"].as_array().ok_or("账号列表无效。")?;
@@ -436,6 +469,12 @@ pub fn update(app: &AppHandle, a: &V) -> Result<()> {
         label("退出 CapySwitch", "Quit CapySwitch"),
         symbol!("exit"),
     )?)?;
+    #[cfg(target_os = "macos")]
+    {
+        // Apply after all submenus have been attached, on AppKit’s main thread.
+        let menu = menu.clone();
+        tray.with_inner_tray_icon(move |_| prefer_menu_images(&menu))?;
+    }
     tray.set_menu(Some(menu))?;
     *shell.menu.lock().unwrap() = key;
     Ok(())

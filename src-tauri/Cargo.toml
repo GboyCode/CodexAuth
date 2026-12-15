@@ -45,6 +45,8 @@ cbc = {version="0.1",features= ["alloc"] }
 pbkdf2 = "0.12"
 sha1 = "0.10"
 libc = "0.2"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSMenu", "NSMenuItem", "NSImage"] }
 objc2-service-management = "0.3"
 objc2-foundation = {version="0.3",default-features=false,features= ["NSAppleEventManager", "NSAppleEventDescriptor", "objc2-core-services"] }
 [target.'cfg(windows)'.dependencies]
