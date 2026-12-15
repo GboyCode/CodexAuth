@@ -3,6 +3,7 @@
   "checkForUpdates": "updates:check",
   "openAppLink": "app:open-link",
   "getState": "state:get",
+  "gravityAuthRetry": "gravity:auth-retry",
   "gravityAuthState": "gravity:auth-state",
   "gravityAuthSaveCurrent": "gravity:auth-save-current",
   "gravityAuthLoginStart": "gravity:auth-login-start",

@@ -6,12 +6,14 @@ if (!$IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -
 $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
 $installer = (Resolve-Path "release\CapySwitch-Setup-$version.exe").Path
 $store = "$env:APPDATA\coding-auth"
+$oldGravity = "$env:LOCALAPPDATA\Coding Auth\Antigravity"
+$newGravity = "$store\antigravity"
 $setup = 'HKCU:\Software\local.codingauth.desktop\Setup'
 $registration = 'HKCU:\Software\CapySwitch\CapySwitch'
 $destination = "$env:RUNNER_TEMP\Custom Path\CapySwitch"
 $exe = "$destination\CapySwitch.exe"
 $env:CODEX_HOME = "$env:RUNNER_TEMP\coding-auth-home"
-foreach ($path in @($store, $setup, $registration, $destination, $env:CODEX_HOME)) {
+foreach ($path in @($store, $oldGravity, $setup, $registration, $destination, $env:CODEX_HOME)) {
     if (Test-Path $path) { throw 'A clean Windows profile is required.' }
 }
 
@@ -38,6 +40,18 @@ Set-Content $index '{"version":1,"accounts":[],"settings":{"language":"zh-CN","a
 Set-Content $blob 'synthetic data' -NoNewline
 $original = (Get-FileHash $blob).Hash
 
+# Synthetic v1 vault in the old local directory. Do not use native logins.
+New-Item -ItemType Directory -Path $oldGravity -Force | Out-Null
+$raw = [Text.Encoding]::UTF8.GetBytes('{"access_token":"synthetic-only","id_token_email":"fixture@example.com"}')
+$encrypted = [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect(
+    $raw, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser))
+$digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
+    [Text.Encoding]::UTF8.GetBytes('at:synthetic-only'))).ToLowerInvariant()
+@{version=1; accounts=@(@{id=[guid]::NewGuid().ToString(); displayName='Migration test';
+  digest=$digest; credentialsEnc=$encrypted; createdAt=1; updatedAt=1})} |
+    ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$oldGravity\vault.json" -Encoding utf8NoBOM
+$oldHash = (Get-FileHash "$oldGravity\vault.json").Hash
+
 foreach ($lang in @('en', 'zh-CN')) {
     $options = "/S /LANG=$lang"
     if ($lang -eq 'en') {
@@ -61,6 +75,14 @@ foreach ($lang in @('en', 'zh-CN')) {
             $app.Refresh()
             if ($app.HasExited -or (Get-Date) -gt $deadline) { throw "Failed to open in $lang" }
         } while (!$app.MainWindowHandle -or (Get-Item $setup).GetValue('PendingLanguage'))
+        while (!(Test-Path "$newGravity\local-v1.imported")) {
+            if ($app.HasExited -or (Get-Date) -gt $deadline) { throw 'Antigravity migration did not finish' }
+            Start-Sleep -Milliseconds 100
+        }
+        $rows = (Get-Content "$newGravity\vault.json" -Raw | ConvertFrom-Json).accounts
+        if ($rows.Count -ne 1 -or $rows[0].credentialsEnc -cne $encrypted -or
+            (Get-FileHash "$oldGravity\vault.json").Hash -ne $oldHash -or
+            !(Test-Path "$newGravity\backups\latest.json")) { throw 'Antigravity data changed during migration' }
         $settings = (Get-Content $index -Raw | ConvertFrom-Json).settings
         if ($settings.language -ne $lang -or $settings.autoSwitchCountdownSeconds -ne 73) { throw 'Unexpected settings' }
     } finally {
@@ -74,6 +96,10 @@ if ((Get-Item $setup).GetValue('PendingLanguage')) { throw 'Silent update reset 
 Invoke-Setup "$destination\uninstall.exe" '/S'
 if (Test-Path $exe) { throw 'Uninstall left the executable behind' }
 if ((Get-FileHash $index).Hash -ne $before -or (Get-FileHash $blob).Hash -ne $original) { throw 'Lost account data' }
+
+if (!(Test-Path "$newGravity\vault.json") -or (Get-FileHash "$oldGravity\vault.json").Hash -ne $oldHash) {
+    throw 'Lost Antigravity vault during upgrade or uninstall'
+}
 
 # Exercise in-place rename from a registered Coding Auth installation.
 $legacyDir = "$env:RUNNER_TEMP\Legacy Coding Auth"

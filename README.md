@@ -21,6 +21,15 @@
 
 安装[官方 agy CLI](https://antigravity.google/docs/install/) 后可添加 Google 账号并查询 Gemini 的 5 小时和每周额度。也可以保存本机现有登录。开启自动切换后，Antigravity 会核验备用账号并提供可取消的倒计时。切换成功后请手动继续任务。Codex 的任务恢复只适用于符合条件的中断。
 
+## 账号存储与迁移
+
+Windows 使用 `%APPDATA%\coding-auth`，macOS 使用 `~/Library/Application Support/coding-auth`。目录结构相同。Codex 账号索引为 `accounts.json`，凭证和备份分别在 `accounts/`、`backups/`。Antigravity 使用 `antigravity/vault.json`，在 `antigravity/backups/` 保留最新副本和最多两份历史副本。凭证由 Windows DPAPI 或 macOS 钥匙串中的密钥保护。账号名、邮箱与额度等索引信息可读，请勿分享整个目录。
+
+- Windows 旧版 `%LOCALAPPDATA%\Coding Auth\Antigravity\vault.json` 首次迁移时只读。缺少的账号会补入新库，已存在的账号保留新库凭证。迁移完成后旧库停止同步，请退出旧版再升级。macOS 直接沿用原目录。
+- 发现 Antigravity 主文件丢失或格式损坏时，应用尝试从可读取的副本恢复，保留损坏文件。删除账号会清理对应的历史副本。遇到更高版本的账号库或读取权限错误时停止写入。系统登录授权被拒后，可在 Antigravity 账号页点击「重试授权」。
+- 换机时，在账号页点击「更多」→「导出账号凭证」，可选择一个平台或两个平台。导出前请先保存当前 Antigravity 登录。每个账号生成一个密码加密的 `.codingauth` 文件。另一台电脑可同时导入两个平台的文件，每次最多 100 个，同批使用相同密码。兼容旧版 Codex 文件。导入保留当前登录，跳过已有的 Antigravity 账号，更新已保存的非当前 Codex 账号前会请求确认。
+- Antigravity 额度查询使用独立的临时配置，官方 agy CLI 在目录中短暂使用明文凭证，查询结束后清理，异常中断后下次启动重试清理。查询失败时保留原额度并标注缓存。凭证已失效时需重新登录。
+
 ## 安全边界
 
 账号库在本机加密保存。切换会改变对应客户端的实际登录，启用重启后可能关闭客户端，请先保存工作。登录和额度查询会连接相应服务商。请使用自己的账号并遵守[服务条款](https://antigravity.google/terms/)。独立开源项目，与 OpenAI 和 Google 无官方关联。

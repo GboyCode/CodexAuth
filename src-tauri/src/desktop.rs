@@ -262,7 +262,8 @@ fn permitted(label: &str, op: &str) -> bool {
         "gravity:auth-state" | "gravity:auth-switch" | "gravity:auth-usage" | "gravity:restart" => {
             true
         }
-        "gravity:auth-save-current"
+        "gravity:auth-retry"
+        | "gravity:auth-save-current"
         | "gravity:auth-login-start"
         | "gravity:auth-login-submit"
         | "gravity:auth-login-cancel"
@@ -328,7 +329,8 @@ fn valid(op: &str, a: &V) -> bool {
             (a[0].is_null() || a[0].is_string()) && (a[1].is_null() || a[1].is_string())
         }
         "gravity:auth-login-submit" => a[0].is_string() && a[1].is_null(),
-        "gravity:auth-login-cancel"
+        "gravity:auth-retry"
+        | "gravity:auth-login-cancel"
         | "gravity:auth-login-open"
         | "gravity:restart"
         | "account:import-codexauth" => a[0].is_null() && a[1].is_null(),
@@ -361,8 +363,11 @@ fn valid(op: &str, a: &V) -> bool {
         | "account:reauth"
         | "account:switch"
         | "account:check-quota"
-        | "account:import-portable"
-        | "account:export-portable" => a[0].is_string(),
+        | "account:import-portable" => a[0].is_string(),
+        "account:export-portable" => {
+            a[0].is_string()
+                && matches!(a[1].as_str(), Some("current" | "all" | "codex" | "gravity"))
+        }
         "account:login-start" | "account:import-current" => a[0].is_null() || a[0].is_string(),
         _ => true,
     }

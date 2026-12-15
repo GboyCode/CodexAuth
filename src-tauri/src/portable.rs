@@ -1,4 +1,5 @@
 use crate::{
+    antigravity::{cred, vault},
     auth::*,
     crypto,
     data::{limited, string},
@@ -35,6 +36,67 @@ fn encode(a: &Auth, name: &str, p: &str) -> Result<String> {
     )?)?
     .to_string())
 }
+// Keep legacy Codex envelopes unchanged. The provider discriminator for a
+// Google account lives inside the authenticated, password-encrypted payload.
+fn encode_gravity(row: &vault::VaultAccount, cipher: &crypto::Vault, p: &str) -> Result<String> {
+    let login = vault::decrypt_credentials(row, cipher)?;
+    let payload = json!({"provider":"antigravity","auth":login.contents.as_str(),
+        "displayName":row.display_name});
+    Ok(string(&crypto::portable(true, &payload, p)?)?.to_owned())
+}
+
+struct GravityImport {
+    root: PathBuf,
+    original: vault::AccountVault,
+    next: vault::AccountVault,
+}
+
+impl GravityImport {
+    fn prepare(
+        root: PathBuf,
+        original: vault::AccountVault,
+        cipher: &crypto::Vault,
+        items: Vec<(cred::NativeCredential, String)>,
+    ) -> Result<Self> {
+        let mut next = original.clone();
+        for (credential, name) in items {
+            if let Some(i) = vault::find_matching(&next, &credential) {
+                // Never put an exported snapshot over a local, possibly refreshed login.
+                if i >= original.accounts.len()
+                    && next.accounts[i].content_hash.as_ref() != Some(&credential.content_hash)
+                {
+                    return Err("同一账号包含不同凭证，请仅选择一份。".into());
+                }
+                continue;
+            }
+            let label = if credential.best_email() == Some(&name) {
+                None
+            } else {
+                Some(name.as_str())
+            };
+            let (id, _) =
+                vault::upsert_account(&mut next, cipher, &credential, label, None, None, false)?;
+            let row = next
+                .accounts
+                .iter()
+                .find(|row| row.id == id)
+                .ok_or("迁移校验失败。")?;
+            if vault::decrypt_credentials(row, cipher)?.content_hash != credential.content_hash {
+                return Err("迁移校验失败。".into());
+            }
+        }
+        Ok(Self {
+            root,
+            original,
+            next,
+        })
+    }
+
+    fn count(&self) -> usize {
+        self.next.accounts.len() - self.original.accounts.len()
+    }
+}
+
 fn inherit_settings(settings: &mut V, old: &V) {
     // Keep system login registration separate, and never replay old recovery jobs.
     if matches!(text(&old["language"]), "zh-CN" | "en") {
@@ -67,8 +129,13 @@ fn inherit_settings(settings: &mut V, old: &V) {
     }
 }
 impl Core {
-    pub fn export(&mut self, p: &str, all: bool) -> Result<V> {
+    pub fn export(&mut self, p: &str, scope: &str) -> Result<V> {
         password(p)?;
+        let all = match scope {
+            "current" => false,
+            "gravity" | "codex" | "all" => true,
+            _ => return Err("参数格式错误。".into()),
+        };
         let date = chrono::Utc::now().date_naive();
         let pick = if all {
             json!([
@@ -86,10 +153,19 @@ impl Core {
         if choice["canceled"] == true {
             return Ok(json!({"canceled":true}));
         }
-        let live = read(&self.store.home.join("auth.json"))?
-            .map(Auth::parse)
-            .transpose()?;
-        if !all {
+        self.write_export(p, scope, &choice)
+    }
+
+    fn write_export(&mut self, p: &str, scope: &str, choice: &V) -> Result<V> {
+        let date = chrono::Utc::now().date_naive();
+        let live = if scope == "gravity" {
+            None
+        } else {
+            read(&self.store.home.join("auth.json"))?
+                .map(Auth::parse)
+                .transpose()?
+        };
+        if scope == "current" {
             let a = live.ok_or("未检测到当前登录。")?;
             let mut path = string(&choice["filePath"])?.to_string();
             if !path.to_lowercase().ends_with(".codingauth") {
@@ -103,25 +179,37 @@ impl Core {
             atomic(Path::new(&path), &encode(&a, text(&name), p)?)?;
             return Ok(json!({"canceled":false}));
         }
-        let mut seen = HashSet::new();
         let mut files = vec![];
-        for row in self.store.rows().to_vec() {
-            let k = key(&row["identity"]);
-            if !seen.insert(k.clone()) {
-                continue;
+        if scope != "gravity" {
+            let mut seen = HashSet::new();
+            for row in self.store.rows().to_vec() {
+                let k = key(&row["identity"]);
+                if !seen.insert(k.clone()) {
+                    continue;
+                }
+                let stored;
+                let auth = if let Some(a) = live.as_ref().filter(|a| a.key() == k) {
+                    a
+                } else {
+                    stored = self.store.saved(text(&row["id"]))?;
+                    &stored
+                };
+                let name = text(&row["displayName"]);
+                files.push(("Codex", encode(auth, name, p)?))
             }
-            let stored;
-            let auth = if let Some(a) = live.as_ref().filter(|a| a.key() == k) {
-                a
-            } else {
-                stored = self.store.saved(text(&row["id"]))?;
-                &stored
-            };
-            let name = text(&row["displayName"]);
-            files.push((name.to_owned(), encode(auth, name, p)?))
+            if let Some(a) = live.filter(|a| !seen.contains(&a.key())) {
+                files.push(("Codex", encode(&a, text(&a.label("")), p)?))
+            }
         }
-        if let Some(a) = live.filter(|a| !seen.contains(&a.key())) {
-            files.push(("account".to_owned(), encode(&a, text(&a.label("")), p)?))
+        let codex_count = files.len();
+        if scope == "gravity" || scope == "all" {
+            let accounts = vault::load(&self.gravity_storage_dir()?)?.accounts;
+            if !accounts.is_empty() {
+                let cipher = self.store.vault(true)?;
+                for row in accounts {
+                    files.push(("Antigravity", encode_gravity(&row, cipher, p)?));
+                }
+            }
         }
         if files.is_empty() {
             return Err("暂无可导出的账号。".into());
@@ -129,25 +217,19 @@ impl Core {
         let dir = tempfile::Builder::new()
             .prefix(&format!("CapySwitch-accounts-{date}-"))
             .tempdir_in(string(&choice["filePaths"][0])?)?;
-        for (i, (label, s)) in files.iter().enumerate() {
-            let safe = label
-                .chars()
-                .take(60)
-                .map(|c| {
-                    if c.is_control() || "<>:\"/\\|?*".contains(c) {
-                        '_'
-                    } else {
-                        c
-                    }
-                })
-                .collect::<String>();
+        // Account names and emails belong inside the encrypted payload.
+        for (i, (provider, s)) in files.iter().enumerate() {
             atomic(
-                &dir.path().join(format!("{:03}-{safe}.codingauth", i + 1)),
+                &dir.path()
+                    .join(format!("{:03}-{provider}.codingauth", i + 1)),
                 s,
-            )?
+            )?;
         }
         let _ = dir.keep();
-        Ok(json!({"canceled":false,"count":files.len()}))
+        Ok(
+            json!({"canceled":false,"count":files.len(),"codexCount":codex_count,
+            "gravityCount":files.len()-codex_count}),
+        )
     }
     pub fn select_files(&mut self) -> Result<V> {
         self.selection = None;
@@ -193,10 +275,18 @@ impl Core {
             .files;
         let mut unique = HashMap::new();
         let mut items = vec![];
+        let mut gravity = vec![];
         for s in files {
             let data = crypto::portable(false, &json!(s), p)?;
             let name = string(&data["displayName"])?;
             let raw = string(&data["auth"])?;
+            if data["provider"] == "antigravity" {
+                gravity.push((cred::parse_native_credential(raw)?, name.to_owned()));
+                continue;
+            }
+            if !data["provider"].is_null() && data["provider"] != "codex" {
+                return Err("迁移文件格式无效。".into());
+            }
             if raw.len() > 256 * 1024 || name.encode_utf16().count() > 200 {
                 return Err("迁移文件中的账号数据无效。".into());
             }
@@ -209,15 +299,31 @@ impl Core {
             }
             items.push((a, name.to_owned()))
         }
+        let gravity_count = gravity.len();
+        let staged = if gravity.is_empty() {
+            None
+        } else {
+            if self.gravity_flow.busy()
+                || self.gravity_auto.counting()
+                || self.gravity_usage_jobs > 0
+            {
+                return Err("登录或额度刷新中，请稍后再试。".into());
+            }
+            let root = self.gravity_storage_dir()?;
+            let original = vault::load(&root)?;
+            let cipher = self.store.vault(!original.accounts.is_empty())?;
+            Some(GravityImport::prepare(root, original, cipher, gravity)?)
+        };
+        let added = staged.as_ref().map_or(0, GravityImport::count);
         let path = self.store.home.join("auth.json");
-        let original = read(&path)?;
+        let original = if items.is_empty() { None } else { read(&path)? };
         let current = original
             .clone()
             .map(Auth::parse)
             .transpose()?
             .map(|a| a.key());
         let mut batch = vec![];
-        let mut skipped = 0;
+        let mut skipped = gravity_count - added;
         let mut updates = 0;
         let mut risks = 0;
         for (a, name) in items {
@@ -254,17 +360,42 @@ impl Core {
         {
             return Ok(json!({"canceled":true}));
         }
-        if read(&path)? != original {
+        if !batch.is_empty() && read(&path)? != original {
             return Err("当前登录已改变，请重新导入。".into());
         }
-        let n = batch.len();
-        if n > 0 {
-            self.store.save_batch(batch, false)?
+        let n = batch.len() + added;
+        let staged = staged.filter(|plan| plan.count() > 0);
+        if batch.is_empty() {
+            if let Some(plan) = &staged {
+                vault::save(&plan.root, &plan.next)?;
+            }
+        } else {
+            // Stage both providers before committing the Codex index. If that
+            // final commit fails, restore the previous Antigravity snapshot too.
+            let mut committed = false;
+            let result = self.store.save_batch_with(batch, false, |_| {
+                if let Some(plan) = &staged {
+                    vault::save(&plan.root, &plan.next)?;
+                    committed = true;
+                }
+                Ok(())
+            });
+            if let Err(e) = result {
+                if let Some(plan) = staged.as_ref().filter(|_| committed) {
+                    vault::save(&plan.root, &plan.original)?;
+                }
+                return Err(e);
+            }
         }
         self.selection = None;
+        if added > 0 {
+            let _ = self.poll_gravity_identity();
+            self.emit_gravity_changed();
+        }
         self.changed();
         Ok(
-            json!({"canceled":false,"importedCount":n,"skippedCount":skipped,"alreadyActive":n==0&&skipped>0,"snapshot":self.state(false)}),
+            json!({"canceled":false,"importedCount":n,"codexCount":n-added,"gravityCount":added,
+            "skippedCount":skipped,"alreadyActive":n==0&&skipped>0,"snapshot":self.state(false)}),
         )
     }
 
@@ -541,6 +672,112 @@ mod tests {
             let _ = secret;
             crypto::Vault::open(false).unwrap()
         }
+    }
+
+    #[test]
+    fn portable_mixed_batch_preserves_existing_sessions_and_rejects_bad_inputs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let make = |name: &str| {
+            let (tx, _rx) = mpsc::channel();
+            let profile = Profile {
+                app_data: tmp.path().join(name),
+                home: tmp.path().join(name).join("home"),
+                isolated: true,
+                verify: false,
+                vault: Some(test_vault(name.as_bytes())),
+            };
+            crate::data::mkdir(&profile.home).unwrap();
+            let mut c = Core::new(None, profile, tx, Arc::new(AtomicU64::new(0)));
+            c.store.open().unwrap();
+            c
+        };
+        let password = "test-password-42";
+        let mut src = make("source");
+        let mut dest = make("destination");
+        let login = cred::parse_native_credential(r#"{"access_token":"demo-secret","refresh_token":"demo-refresh","id_token_email":"alice@example.com"}"#).unwrap();
+        let mut accounts = vault::AccountVault::default();
+        vault::upsert_account(
+            &mut accounts,
+            src.store.vault(false).unwrap(),
+            &login,
+            Some("test-label"),
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        vault::save(&src.gravity_storage_dir().unwrap(), &accounts).unwrap();
+        std::fs::write(
+            src.store.home.join("auth.json"),
+            crate::tests::auth("source"),
+        )
+        .unwrap();
+        let active = crate::tests::auth("local");
+        let path = dest.store.home.join("auth.json");
+        std::fs::write(&path, &active).unwrap();
+        let exports = tmp.path().join("out");
+        std::fs::create_dir(&exports).unwrap();
+        let counts = src
+            .write_export(password, "all", &json!({"filePaths":[exports]}))
+            .unwrap();
+        assert_eq!(counts["codexCount"], 1);
+        assert_eq!(counts["gravityCount"], 1);
+        let dir = std::fs::read_dir(exports)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let files: Vec<_> = ["001-Codex", "002-Antigravity"]
+            .iter()
+            .map(|name| {
+                let encrypted =
+                    std::fs::read_to_string(dir.join(format!("{name}.codingauth"))).unwrap();
+                assert!(
+                    !encrypted.contains("demo-secret") && !encrypted.contains("alice@example.com")
+                );
+                encrypted
+            })
+            .collect();
+        let to = dest.gravity_storage_dir().unwrap();
+        let select = |files| {
+            Some(Selection {
+                id: "test".into(),
+                files,
+            })
+        };
+        dest.selection = select(vec![files[0].clone(), "broken".into()]);
+        assert!(dest.import_files(password, "test").is_err());
+        assert!(dest.store.rows().is_empty() && !to.join("vault.json").exists());
+        dest.selection = select(files.clone());
+        assert!(dest.import_files("wrong-password", "test").is_err());
+        let report = dest.import_files(password, "test").unwrap();
+        assert_eq!(report["importedCount"], 2);
+        assert_eq!(dest.store.rows().len(), 1);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), active);
+        let mut imported = vault::load(&to).unwrap();
+        assert!(imported.selected_account_id.is_none());
+        let row = &mut imported.accounts[0];
+        assert_eq!(row.display_name, "test-label");
+        let cipher = dest.store.vault(true).unwrap();
+        assert_eq!(
+            vault::decrypt_credentials(row, cipher)
+                .unwrap()
+                .content_hash,
+            login.content_hash
+        );
+        let rotated =
+            cred::parse_native_credential(&login.contents.replace("demo-secret", "newer")).unwrap();
+        assert!(vault::sync_credential(row, cipher, &rotated));
+        vault::save(&to, &imported).unwrap();
+        dest.selection = select(vec![files[1].clone()]);
+        let report = dest.import_files(password, "test").unwrap();
+        assert_eq!(report["skippedCount"], 1);
+        let row = &vault::load(&to).unwrap().accounts[0];
+        assert_eq!(
+            row.content_hash.as_deref(),
+            Some(rotated.content_hash.as_str())
+        );
     }
 
     #[test]

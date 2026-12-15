@@ -53,6 +53,15 @@ pub struct Space {
 }
 
 #[cfg(windows)]
+fn legacy_gravity_dir() -> Result<PathBuf> {
+    let local = env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or("找不到本地应用目录。")?;
+    Ok(local.join("Coding Auth").join("Antigravity"))
+}
+
+#[cfg(windows)]
 fn load(root: &Path) -> Result<Vec<Space>> {
     let data = store::read(&root.join("spaces.json"))?;
     Ok(serde_json::from_str(data.as_deref().unwrap_or("[]"))?)
@@ -108,8 +117,9 @@ fn launch_primary(app: &Path) -> Result<()> {
 fn is_primary_running(_root: &Path, exe: &Path) -> Result<bool> {
     #[cfg(windows)]
     {
-        let spaces = load(_root)?;
-        Ok(scan(_root, &spaces, exe).main_running)
+        let legacy = legacy_gravity_dir()?;
+        let spaces = load(&legacy)?;
+        Ok(scan(&legacy, &spaces, exe).main_running)
     }
     #[cfg(target_os = "macos")]
     {
@@ -120,8 +130,9 @@ fn is_primary_running(_root: &Path, exe: &Path) -> Result<bool> {
 fn stop_primary(_root: &Path, exe: &Path) -> Result<()> {
     #[cfg(windows)]
     {
-        let spaces = load(_root)?;
-        auth_flow::stop_primary_antigravity(_root, &spaces, exe)
+        let legacy = legacy_gravity_dir()?;
+        let spaces = load(&legacy)?;
+        auth_flow::stop_primary_antigravity(&legacy, &spaces, exe)
     }
     #[cfg(target_os = "macos")]
     {
@@ -185,20 +196,33 @@ impl Core {
     }
 
     fn gravity_root(&self) -> Result<PathBuf> {
-        if self.store.profile.isolated {
+        if self.store.profile.isolated || self.store.profile.verify {
             return Err("隔离环境禁止操作客户端。".into());
         }
+        self.gravity_storage_dir()
+    }
+
+    // Portable file operations only need the profile's account store. An
+    // isolated profile must never discover or copy a real Windows vault.
+    pub(crate) fn gravity_storage_dir(&self) -> Result<PathBuf> {
+        let root = self.store.root.join("antigravity");
+        #[cfg(windows)]
+        if !self.store.profile.isolated && !self.store.profile.verify {
+            vault::migrate(&root, &legacy_gravity_dir()?)?;
+        }
+        Ok(root)
+    }
+
+    // Keep temporary CLI profiles off Windows roaming storage. The legacy
+    // spaces.json and isolated desktop profiles also stay in LocalAppData.
+    fn gravity_scratch(&self) -> Result<PathBuf> {
         #[cfg(windows)]
         {
-            let local = env::var_os("LOCALAPPDATA")
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-                .ok_or("找不到本地应用目录。")?;
-            Ok(local.join("Coding Auth").join("Antigravity"))
+            legacy_gravity_dir()
         }
         #[cfg(target_os = "macos")]
         {
-            Ok(self.store.root.join("antigravity"))
+            self.gravity_root()
         }
     }
 
@@ -229,7 +253,7 @@ impl Core {
         }
     }
 
-    fn emit_gravity_changed(&self) {
+    pub(crate) fn emit_gravity_changed(&self) {
         let _ = self.menu();
         let _ = self.ui("emit", json!(["*","state:changed",{"scope":"gravity"}]));
     }
@@ -245,7 +269,10 @@ impl Core {
         let root = self.gravity_root()?;
         let mut vault = vault::load(&root)?;
         if vault.pending_selection.is_some() || !vault.accounts.is_empty() {
-            self.observe_gravity_login(&root, &mut vault)?;
+            // Existing Mac vaults predate rolling backups. Seed the mirror
+            // without changing credentials, even when auto-refresh is off.
+            vault::ensure_backup(&root)?;
+            self.observe_gravity_login(&root, &mut vault, true)?;
         }
         Ok(())
     }
@@ -256,7 +283,7 @@ impl Core {
         }
         if !self.gravity_auto.probes_cleaned {
             self.gravity_auto.probes_cleaned = true;
-            if let Ok(root) = self.gravity_root() {
+            if let Ok(root) = self.gravity_scratch() {
                 cli::cleanup_stale_probes(&root);
             }
         }
@@ -396,7 +423,7 @@ impl Core {
             } else {
                 return Err("找不到该账号。".into());
             };
-            Ok((root, id == active_id, id, credential))
+            Ok((self.gravity_scratch()?, id == active_id, id, credential))
         };
         let (root, active, id, credential) = match prepare() {
             Ok(data) => data,
@@ -486,44 +513,86 @@ impl Core {
         &mut self,
         root: &Path,
         vault: &mut vault::AccountVault,
+        interactive: bool,
     ) -> Result<()> {
         let home = self.gravity_home()?;
         #[cfg(target_os = "macos")]
-        let _quiet = if self.gravity_auto.current.is_some() {
-            quiet_keychain()?
-        } else {
-            None
-        };
-        let mut current_error: Option<String> = None;
-        let current_cred = match cred::read_native_credential(&home) {
+        let _quiet = if interactive { None } else { quiet_keychain()? };
+        self.apply_gravity_login(
+            root,
+            vault,
+            interactive,
+            cred::read_native_credential(&home),
+        )
+    }
+
+    fn apply_gravity_login(
+        &mut self,
+        root: &Path,
+        vault: &mut vault::AccountVault,
+        interactive: bool,
+        observed: Result<Option<cred::NativeCredential>>,
+    ) -> Result<()> {
+        let current = match observed {
             Ok(c) => c,
-            // A locked keychain is not a logout. Keep the last confirmed
-            // identity, but never use it alone to authorize an actual switch.
-            Err(_) if self.gravity_auto.active_id().is_some() => return Ok(()),
             Err(e) => {
-                current_error = Some(e.message);
-                None
+                // A locked keychain is not a logout. The last confirmed identity
+                // can still use the local vault, but cannot authorize a switch.
+                if let Some(known) = &mut self.gravity_auto.current {
+                    if interactive || known["signedIn"] != true {
+                        known["error"] = json!(e.message);
+                    }
+                } else {
+                    self.remember_gravity_login(vault, None, Some(e.message));
+                }
+                return Ok(());
             }
         };
-
+        let old_id = self.gravity_auto.active_id().map(str::to_owned);
         let mut dirty = false;
-        if !vault.accounts.is_empty() && current_error.is_none() {
-            if let Ok(cipher) = self.gravity_vault(true) {
-                if let Some(c) = &current_cred {
-                    if let Some(i) = vault::find_matching(vault, c) {
-                        dirty = vault::sync_credential(&mut vault.accounts[i], &cipher, c);
+        let mut error = None;
+        if !vault.accounts.is_empty() {
+            match self.gravity_probe_cipher(interactive) {
+                Ok(cipher) => {
+                    if let Some(c) = &current {
+                        if let Some(i) = vault::find_matching(vault, c) {
+                            dirty = vault::sync_credential(&mut vault.accounts[i], &cipher, c);
+                        }
                     }
                 }
+                Err(e) => error = Some(e.message),
             }
         }
-        if vault.pending_selection.is_some() && current_error.is_none() {
-            vault::reconcile(vault, current_cred.as_ref());
+        if vault.pending_selection.is_some() {
+            vault::reconcile(vault, current.as_ref());
             dirty = true;
         }
         if dirty {
             vault::save(root, vault)?;
         }
-        self.remember_gravity_login(vault, current_cred.as_ref(), current_error);
+        self.remember_gravity_login(vault, current.as_ref(), error);
+        if old_id.as_deref() != self.gravity_auto.active_id() {
+            self.gravity_auto.verifying = None;
+            self.gravity_auto.pending_refresh = None;
+            self.gravity_auto.reset_backoff();
+            if old_id.is_some() || !interactive {
+                self.gravity_auto.next_refresh = ms();
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn poll_gravity_identity(&mut self) -> Result<()> {
+        let root = self.gravity_root()?;
+        let mut vault = vault::load(&root)?;
+        if vault.accounts.is_empty() {
+            return Ok(());
+        }
+        let before = self.gravity_auto.current.clone();
+        self.observe_gravity_login(&root, &mut vault, false)?;
+        if self.gravity_auto.current != before {
+            self.emit_gravity_changed();
+        }
         Ok(())
     }
 
@@ -533,6 +602,7 @@ impl Core {
         current: Option<&cred::NativeCredential>,
         error: Option<String>,
     ) {
+        self.gravity_auto.next_identity_check = ms() + 60_000;
         let active = current
             .and_then(|c| vault::find_matching(vault, c))
             .map(|i| &vault.accounts[i]);
@@ -540,7 +610,7 @@ impl Core {
         let active_account_id = active.map(|a| &a.id);
         let desktop_label = label(&self.store.profile.app_data.join("Antigravity"));
         self.gravity_auto.current = Some(match (current, error) {
-            (Some(c), _) => json!({
+            (Some(c), error) => json!({
                 "signedIn": true,
                 "email": c.best_email().map(str::to_owned).or(desktop_label),
                 "subject": c.subject(),
@@ -549,7 +619,7 @@ impl Core {
                 "hasRefreshToken": c.refresh_token.is_some(),
                 "expiresAt": c.expires_at,
                 "matchedAccountId": active_account_id,
-                "error": V::Null,
+                "error": error,
             }),
             (None, err) => json!({
                 "signedIn": false,
@@ -576,8 +646,8 @@ impl Core {
         };
 
         let mut vault = vault::load(&root)?;
-        if check_login || self.gravity_auto.current.is_none() {
-            self.observe_gravity_login(&root, &mut vault)?;
+        if check_login {
+            self.observe_gravity_login(&root, &mut vault, self.gravity_auto.current.is_none())?;
         }
         let current_json = &self.gravity_auto.current;
         let active_account_id = self.gravity_auto.active_id();
@@ -608,6 +678,17 @@ impl Core {
         let home = self.gravity_home()?;
         match op {
             "gravity:auth-state" => self.build_gravity_auth_state(args[0] == true, args[1] == true),
+            "gravity:auth-retry" => {
+                if self.gravity_flow.busy() || self.gravity_usage_jobs > 0 {
+                    return Err("登录或额度刷新中，请稍后再试。".into());
+                }
+                let mut vault = vault::load(&root)?;
+                self.observe_gravity_login(&root, &mut vault, true)?;
+                self.gravity_auto.reset_backoff();
+                self.gravity_auto.next_refresh = ms();
+                self.emit_gravity_changed();
+                self.build_gravity_auth_state(false, false)
+            }
             "gravity:auth-save-current" => {
                 if self.gravity_flow.busy() {
                     return Err("请先完成或取消当前的登录流程。".into());
@@ -658,7 +739,7 @@ impl Core {
                 }
                 let view = self.gravity_flow.start(
                     cli_info,
-                    root,
+                    self.gravity_scratch()?,
                     label_arg,
                     target_id,
                     previous,
@@ -836,6 +917,14 @@ impl Core {
         if !auto_refresh && !auto_switch {
             self.gravity_auto.clear_activity();
             return;
+        }
+        // Login observation is independent of quota probes. Never retry
+        // interactive access when a user denies a startup prompt.
+        if self.gravity_auto.current.is_some()
+            && (t >= self.gravity_auto.next_identity_check || elapsed > 60_000)
+        {
+            self.gravity_auto.next_identity_check = t + 60_000;
+            let _ = self.poll_gravity_identity();
         }
         if t < self.gravity_auto.backoff_until {
             return;
@@ -1167,7 +1256,6 @@ impl Core {
         let mut vault = vault::load(&root)?;
         let active_id = self.gravity_auto.active_id();
         let now = ms();
-        let usage = &result.usage;
         if active != (id == active_id) {
             return Err(cred::CREDENTIAL_CONFLICT.into());
         }
@@ -1193,7 +1281,24 @@ impl Core {
             return Err(cred::CREDENTIAL_CONFLICT.into());
         }
         sync_updated_vault_credential(row, &cipher, fingerprint, result.updated_raw.as_ref())?;
-        vault.accounts[i].usage = Some(usage.clone());
+        let usage = match &result.usage {
+            Ok(usage) => usage,
+            Err(error) => {
+                // Persist only a coarse failure state, never raw CLI output.
+                row.usage_error = Some(
+                    if error.code == "AGY_AUTH" {
+                        "reauth"
+                    } else {
+                        "stale"
+                    }
+                    .into(),
+                );
+                vault::save(&root, &vault)?;
+                return Ok(());
+            }
+        };
+        row.usage_error = None;
+        row.usage = Some(usage.clone());
         vault::save(&root, &vault)?;
         self.gravity_auto
             .reconcile_recovery(&vault.accounts[i].id, usage, now);
@@ -1271,7 +1376,7 @@ impl Core {
         self.gravity_usage_jobs = self.gravity_usage_jobs.saturating_sub(1);
         let outcome = result.and_then(|res| {
             self.record_gravity_usage(id.as_deref(), &fingerprint, active, &res)?;
-            Ok(json!({"usage":res.usage,"accountId":id}))
+            Ok(json!({"usage":res.usage?,"accountId":id}))
         });
         if outcome.is_err() {
             if active {

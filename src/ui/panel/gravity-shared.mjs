@@ -1,5 +1,5 @@
 import { api, createAccountList, node, setText, t } from "../shared/ui.mjs";
-import { createQuotaPreview, geminiQuota } from "../shared/meters.mjs";
+import { createQuotaPreview, gravityUsageStatus, geminiQuota } from "../shared/meters.mjs";
 import { state } from "./context.mjs";
 import { createGravityUsage, renderGeminiDetails } from "./gravity-usage.mjs";
 import { formatDate, showToast, withAction } from "./feedback.mjs";
@@ -76,7 +76,9 @@ export function createGravityShared() {
         setText(email, [account.email !== account.displayName && account.email, account.tier].filter(Boolean).join(" · "));
         email.title = email.textContent;
         email.hidden = !email.textContent;
-        setText(checked, account.usage?.checkedAt ? t("最近查询 {0}", formatDate(account.usage.checkedAt)) : t("暂无数据"));
+        const status = gravityUsageStatus(account);
+        setText(checked, status || (account.usage?.checkedAt ? t("最近查询 {0}", formatDate(account.usage.checkedAt)) : t("暂无数据")));
+        checked.title = account.usage?.checkedAt ? t("最近查询 {0}", formatDate(account.usage.checkedAt)) : "";
         const expanded = expandedId === id;
         element.classList.toggle("expanded", expanded);
         setText(toggle, expanded ? t("收起") : t("详情"));
@@ -218,6 +220,8 @@ export function createGravityShared() {
     setText(el("SharedCount"), String(accounts.length));
     const canSaveCurrent = Boolean(current?.signedIn && !current?.matchedAccountId && !busyLogin);
     el("SaveCurrentBtn").hidden = !canSaveCurrent;
+    el("RetryBtn").hidden = !current?.error || !api.gravityAuthRetry;
+    el("RetryBtn").disabled = busyLogin || Boolean(usageBusy);
     el("AuthAddBtn").disabled = busyLogin;
 
     const restartOnSwitch = state.snapshot?.settings?.restartAfterSwitch !== false;
@@ -298,6 +302,12 @@ export function createGravityShared() {
       await quotaView.refreshUsage(el("UsageBtn"));
       paint();
     };
+
+    el("RetryBtn").onclick = () => withAction(el("RetryBtn"), t("检测中"), async () => {
+      snapshot = await api.gravityAuthRetry();
+      paint();
+      showToast(snapshot.current?.error ? t(snapshot.current.error) : t("已刷新本地数据"));
+    });
 
     el("SaveCurrentBtn").onclick = () => withAction(el("SaveCurrentBtn"), t("保存中"), async () => {
       snapshot = await api.gravityAuthSaveCurrent(null);

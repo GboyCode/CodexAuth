@@ -221,6 +221,7 @@ impl Core {
                 return Ok(V::Null);
             }
             "gravity:auth-state"
+            | "gravity:auth-retry"
             | "gravity:auth-save-current"
             | "gravity:auth-login-start"
             | "gravity:auth-login-submit"
@@ -254,7 +255,7 @@ impl Core {
                 }
                 return Ok(V::Null);
             }
-            "account:export-portable" => return self.export(id, a[1] == "all"),
+            "account:export-portable" => return self.export(id, text(&a[1])),
             "account:import-portable" => {
                 self.flush()?;
                 return self.import_files(id, text(&a[1]));

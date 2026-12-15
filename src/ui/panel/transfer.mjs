@@ -56,7 +56,7 @@ export function renderLegacyImport(snapshot) {
 }
 
 export function wireTransfer(render) {
-  let transferMode = "export";
+  let transferMode = "current";
   let transferBusy = false;
   let importSelection = null;
 
@@ -146,13 +146,17 @@ export function wireTransfer(render) {
 
   function openCredentialTransfer(mode) {
     transferMode = mode;
-    const exporting = mode === "export" || mode === "export-all";
-    const all = mode === "export-all";
+    const exporting = mode !== "import";
+    const all = exporting && mode !== "current";
     els.transferForm.reset();
     els.transferError.textContent = "";
-    els.transferTitle.textContent = all ? t("导出全部账号") : exporting ? t("导出当前账号") : t("导入账号凭证");
-    els.transferDescription.textContent = all
-      ? t("为全部已保存账号和当前登录各导出一份加密文件，共用本次迁移密码。")
+    els.transferTitle.textContent = mode === "gravity" ? t("全部 Antigravity 账号")
+      : mode === "codex" ? t("全部 Codex 账号")
+      : all ? t("两个平台全部导出") : exporting ? t("当前 Codex 登录") : t("导入账号凭证");
+    els.transferDescription.textContent = mode === "all"
+      ? t("包含当前 Codex 登录及两个平台的已保存账号。未保存的 Antigravity 登录请先保存。")
+      : mode === "gravity" ? t("仅导出已保存的 Antigravity 账号。导入时保留本机已有账号。")
+      : all ? t("为全部已保存账号和当前登录各导出一份加密文件，共用本次迁移密码。")
       : exporting
       ? t("导出当前登录的加密凭证。在另一台电脑导入时，需要相同的迁移密码。")
       : t("已选择 {0} 个凭证文件。输入这批文件共用的迁移密码即可批量导入；不同密码的文件请分批选择。", importSelection.count);
@@ -167,7 +171,7 @@ export function wireTransfer(render) {
   async function submitCredentialTransfer(event) {
     event.preventDefault();
     if (transferBusy || !els.transferForm.reportValidity()) return;
-    const exporting = transferMode === "export" || transferMode === "export-all";
+    const exporting = transferMode !== "import";
     if (exporting && els.transferPassword.value !== els.transferConfirm.value) {
       els.transferError.textContent = t("两次输入的迁移密码不一致。");
       return;
@@ -180,15 +184,16 @@ export function wireTransfer(render) {
     els.transferPassword.value = "";
     els.transferConfirm.value = "";
     try {
-      const result = exporting ? await api.exportPortable(password, transferMode === "export-all" ? "all" : "current") : await api.importPortable(password, importSelection.selectionId);
+      const result = exporting ? await api.exportPortable(password, transferMode) : await api.importPortable(password, importSelection.selectionId);
       if (!result.canceled) {
         if (result.snapshot) render(result.snapshot);
         els.transferDialog.close();
-        showToast(transferMode === "export-all" ? t("已导出 {0} 个账号的加密凭证", result.count)
+        showToast(transferMode === "all" ? t("已导出 Codex {0} 个，Antigravity {1} 个", result.codexCount, result.gravityCount)
+          : exporting && transferMode !== "current" ? t("已导出 {0} 个账号的加密凭证", result.count)
           : exporting ? t("加密凭证已导出，可在另一台电脑导入")
-          : t("已导入 {0} 个账号{1}，在列表点击“切换”即可使用", result.importedCount, result.skippedCount ? t("，{0} 个当前账号保留本机凭证", result.skippedCount) : ""));
+          : t("已导入 {0} 个账号{1}，在列表点击“切换”即可使用", result.importedCount, result.skippedCount ? t("，{0} 个账号保留本机凭证", result.skippedCount) : ""));
       }
-    } catch (error) { els.transferError.textContent = error.message; }
+    } catch (error) { els.transferError.textContent = t(error.message); }
     finally {
       password = "";
       transferBusy = false;
@@ -203,8 +208,8 @@ export function wireTransfer(render) {
     els.exportScopeDialog.showModal();
   });
   els.exportScopeDialog.addEventListener("close", () => {
-    if (els.exportScopeDialog.returnValue === "current") openCredentialTransfer("export");
-    else if (els.exportScopeDialog.returnValue === "all") openCredentialTransfer("export-all");
+    const scope = els.exportScopeDialog.returnValue;
+    if (["current", "all", "gravity", "codex"].includes(scope)) openCredentialTransfer(scope);
   });
   els.importCodexAuthBtn?.addEventListener("click", () => {
     els.transferMenu.hidePopover();

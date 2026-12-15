@@ -1,5 +1,12 @@
 import { node, q, setText, t } from "./ui.mjs";
 
+export function gravityUsageStatus(account) {
+  if (!account?.usageError) return "";
+  const cached = Boolean(account.usage?.checkedAt);
+  if (account.usageError === "reauth") return cached ? t("需重新登录 · 缓存") : t("需重新登录");
+  return cached ? t("刷新失败 · 缓存") : t("刷新失败");
+}
+
 // Only Gemini windows belong in the Antigravity panel. The CLI timestamps
 // are milliseconds, while the Codex meters expect Unix seconds.
 export function geminiQuota(usage) {

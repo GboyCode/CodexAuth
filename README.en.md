@@ -21,6 +21,15 @@
 
 Install the [official agy CLI](https://antigravity.google/docs/install/) to add Google accounts and check five-hour and weekly Gemini quotas. You can also save an existing local login. Optional switching verifies a standby account and shows a cancellable countdown. Resume Antigravity tasks manually. Codex recovery applies to eligible interruptions.
 
+## Account storage and transfers
+
+The shared data root is `%APPDATA%\coding-auth` on Windows and `~/Library/Application Support/coding-auth` on macOS. Codex uses `accounts.json`, `accounts/` and `backups/`. Antigravity uses `antigravity/vault.json` and keeps a current copy plus up to two earlier copies under `antigravity/backups/`. Windows DPAPI or a key from the macOS Keychain protects credentials. Account names, email addresses and quota metadata remain readable. Keep these folders private.
+
+- Quit the old version before upgrading. On Windows the app reads the former `%LOCALAPPDATA%\Coding Auth\Antigravity\vault.json` once and adds missing accounts. Existing entries in the new vault take precedence. The original stays in place and is no longer synced. On Mac the app reuses the existing folder.
+- If the Antigravity file is missing or malformed, the app tries the latest readable backup and keeps any damaged file. Deleting an account clears its historical copies. A newer format or an access error stops writes. If access was denied, use **Retry access** on the Antigravity Accounts tab.
+- To transfer accounts, save any unsaved Antigravity login. Choose **More → Export credentials** for one or both providers. Each account gets a separate password-encrypted `.codingauth` file. Import up to 100 files together with the same password, including legacy Codex files. Importing preserves active logins, skips existing Antigravity accounts and asks before replacing inactive Codex credentials.
+- Quota checks use isolated temporary agy CLI profiles. Temporary plaintext credentials are removed on completion, with cleanup retried on launch after interruptions. A failed check labels the last quota as cached. Expired credentials may require signing in again.
+
 ## Safety Boundary
 
 Saved accounts are encrypted locally. Switching changes the actual client login. Save your work before enabling client restarts. Sign-in and quota checks connect to the provider. Use your own accounts and review the [terms](https://antigravity.google/terms/). This independent project is unaffiliated with OpenAI and Google.

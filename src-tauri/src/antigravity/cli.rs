@@ -53,7 +53,7 @@ const PROBE_DIR_PREFIX: &str = "usage-probe-";
 const MAX_TOKEN_FILE_BYTES: usize = 64 * 1024;
 
 pub struct IsolatedUsageResult {
-    pub usage: UsageSnapshot,
+    pub usage: Result<UsageSnapshot>,
     pub updated_raw: Option<Zeroizing<String>>,
 }
 
@@ -66,7 +66,80 @@ pub(super) fn isolated_home(parent: &Path) -> Result<tempfile::TempDir> {
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(fs::Permissions::from_mode(0o700));
     }
-    Ok(builder.tempdir_in(parent)?)
+    let dir = builder.tempdir_in(parent)?;
+    #[cfg(windows)]
+    restrict_profile(dir.path())?;
+    Ok(dir)
+}
+
+// Set a protected, inheritable ACL on the empty scratch directory before
+// any credential is written. Fail closed on filesystems without ACL support.
+#[cfg(windows)]
+fn restrict_profile(path: &Path) -> Result<()> {
+    use std::{
+        os::windows::ffi::OsStrExt,
+        ptr::{null, null_mut},
+    };
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, LocalFree, ERROR_SUCCESS},
+        Security::{
+            Authorization::*, GetTokenInformation, TokenUser, CONTAINER_INHERIT_ACE,
+            DACL_SECURITY_INFORMATION, OBJECT_INHERIT_ACE, PROTECTED_DACL_SECURITY_INFORMATION,
+            TOKEN_QUERY, TOKEN_USER,
+        },
+        Storage::FileSystem::FILE_ALL_ACCESS,
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let denied = "无法设置 Antigravity 临时目录权限。";
+    // SAFETY: TOKEN_USER plus the SID live in pointer-aligned storage until
+    // SetEntriesInAclW has copied the SID. Free its ACL with LocalFree.
+    unsafe {
+        let mut token = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return Err(denied.into());
+        }
+        let mut size = 0;
+        GetTokenInformation(token, TokenUser, null_mut(), 0, &mut size);
+        let mut data = vec![0usize; (size as usize).div_ceil(size_of::<usize>())];
+        let ok = size as usize >= size_of::<TOKEN_USER>()
+            && GetTokenInformation(token, TokenUser, data.as_mut_ptr().cast(), size, &mut size)
+                != 0;
+        CloseHandle(token);
+        if !ok {
+            return Err(denied.into());
+        }
+        let user = &*data.as_ptr().cast::<TOKEN_USER>();
+        let entry = EXPLICIT_ACCESS_W {
+            grfAccessPermissions: FILE_ALL_ACCESS,
+            grfAccessMode: SET_ACCESS,
+            grfInheritance: CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE,
+            Trustee: TRUSTEE_W {
+                TrusteeForm: TRUSTEE_IS_SID,
+                TrusteeType: TRUSTEE_IS_USER,
+                ptstrName: user.User.Sid.cast(),
+                ..Default::default()
+            },
+        };
+        let mut acl = null_mut();
+        if SetEntriesInAclW(1, &entry, null(), &mut acl) != ERROR_SUCCESS || acl.is_null() {
+            return Err(denied.into());
+        }
+        let status = SetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            acl,
+            null(),
+        );
+        LocalFree(acl.cast());
+        if status != ERROR_SUCCESS {
+            return Err(denied.into());
+        }
+    }
+    Ok(())
 }
 
 struct TokenFileGuard {
@@ -98,14 +171,10 @@ pub fn cleanup_stale_probes(sandbox_parent: &Path) {
             .to_str()
             .is_some_and(|s| s.starts_with(PROBE_DIR_PREFIX))
         {
-            let path = entry.path();
-            if path.is_dir() {
-                let token_path = path
-                    .join(".gemini")
-                    .join("antigravity-cli")
-                    .join("antigravity-oauth-token");
-                drop(TokenFileGuard { path: token_path });
-                let _ = fs::remove_dir_all(&path);
+            // Do not traverse an interrupted profile's child links to scrub
+            // individual files. Remove only this directory tree.
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                let _ = fs::remove_dir_all(entry.path());
             }
         }
     }
@@ -649,11 +718,11 @@ fn classify_usage_error(code: i32, out: &str, err: &str) -> crate::Fail {
     let combined = format!("{out}\n{err}").to_ascii_lowercase();
     if combined.contains("not signed in")
         || combined.contains("sign in")
-        || combined.contains("oauth")
+        || combined.contains("invalid_token")
         || combined.contains("unauthenticated")
         || combined.contains("invalid_grant")
     {
-        return "该账号登录凭证已失效，请重新登录。".into();
+        return crate::Fail::new("AGY_AUTH", "该账号登录凭证已失效，请重新登录。");
     }
     if code != 0 {
         return "暂时无法读取 Antigravity 额度，请稍后重试。".into();
@@ -718,14 +787,16 @@ pub fn fetch_usage_for_credential(
     fs::write(&token_path, raw_credential)?;
 
     let extra_env = isolated_home_env(sandbox.path());
-    let (code, out, err) = run_capture_with_env(
+    // A failed quota response (including a timeout) can still follow a
+    // successful credential rotation. Inspect the file before the guard drops.
+    let output = run_capture_with_env(
         &path,
         usage_cli_args(cli),
         Duration::from_secs(30),
         MAX_USAGE_BYTES,
         &extra_env,
         Some(sandbox.path()),
-    )?;
+    );
 
     let updated_raw = fs::symlink_metadata(&token_path)
         .ok()
@@ -734,13 +805,10 @@ pub fn fetch_usage_for_credential(
         .filter(|after| after != raw_credential)
         .map(Zeroizing::new);
 
-    if let Some(snapshot) = parse_usage_json(&out, ms()) {
-        return Ok(IsolatedUsageResult {
-            usage: snapshot,
-            updated_raw,
-        });
-    }
-    Err(classify_usage_error(code, &out, &err))
+    let usage = output.and_then(|(code, out, err)| {
+        parse_usage_json(&out, ms()).ok_or_else(|| classify_usage_error(code, &out, &err))
+    });
+    Ok(IsolatedUsageResult { usage, updated_raw })
 }
 
 #[cfg(test)]
@@ -803,6 +871,25 @@ mod tests {
         assert!(envs
             .iter()
             .any(|(k, v)| *k == "HOMEPATH" && v == r"\Users\demo\probe-1"));
+    }
+
+    #[test]
+    fn isolated_profile_is_writable_by_this_user_and_removed_on_drop() {
+        let parent = tempfile::tempdir().unwrap();
+        let profile = isolated_home(parent.path()).unwrap();
+        let child = profile.path().join("test");
+        fs::create_dir(&child).unwrap();
+        fs::write(child.join("synthetic"), "dummy").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(profile.path()).unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
+        drop(profile);
+        assert!(!child.exists());
     }
 
     #[test]

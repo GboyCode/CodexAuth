@@ -99,6 +99,32 @@ printf '%s' '{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"
 }
 
 #[test]
+fn external_switch_logout_and_denied_read_keep_identities_separate() {
+    let mut f = Fixture::new();
+    let mut accounts = vault::load(&f.root).unwrap();
+    let other = cred::parse_native_credential(r#"{"access_token":"other","refresh_token":"different","id_token_email":"other@example.com"}"#).unwrap();
+    let (id, _) =
+        vault::upsert_account(&mut accounts, &f.cipher, &other, None, None, None, false).unwrap();
+    vault::save(&f.root, &accounts).unwrap();
+    f.core.gravity_auto.pending_refresh = Some(f.id.clone());
+    f.core
+        .apply_gravity_login(&f.root, &mut accounts, false, Ok(Some(other)))
+        .unwrap();
+    assert_eq!(f.core.gravity_auto.active_id(), Some(id.as_str()));
+    assert!(f.core.gravity_auto.pending_refresh.is_none());
+    assert!(f.core.gravity_auto.next_refresh <= ms());
+    f.core
+        .apply_gravity_login(&f.root, &mut accounts, false, Err("locked".into()))
+        .unwrap();
+    assert_eq!(f.core.gravity_auto.active_id(), Some(id.as_str()));
+    f.core
+        .apply_gravity_login(&f.root, &mut accounts, false, Ok(None))
+        .unwrap();
+    assert!(f.core.gravity_auto.active_id().is_none());
+    assert_eq!(vault::load(&f.root).unwrap().accounts.len(), 2);
+}
+
+#[test]
 fn scheduled_and_manual_current_usage_are_isolated_and_preserve_rotation() {
     let mut f = Fixture::new();
     f.core.gravity_tick(0);
@@ -145,12 +171,20 @@ fn locked_or_failed_probe_keeps_quota_without_native_fallback() {
     let mut f = Fixture::new();
     f.core.gravity_tick(0);
     f.finish();
-    let prior = fs::read(f.root.join("vault.json")).unwrap();
+    let old = vault::load(&f.root).unwrap();
     f.core.gravity_cli.as_mut().unwrap().path = Some("/usr/bin/false".into());
     f.core.gravity_auto.next_refresh = 0;
     f.core.gravity_tick(0);
     f.finish();
     assert!(f.core.gravity_auto.backoff_until > ms());
+    let failed = vault::load(&f.root).unwrap();
+    assert_eq!(old.accounts[0].usage, failed.accounts[0].usage);
+    assert_eq!(
+        old.accounts[0].credentials_enc,
+        failed.accounts[0].credentials_enc
+    );
+    assert_eq!(failed.accounts[0].usage_error.as_deref(), Some("stale"));
+    let prior = fs::read(f.root.join("vault.json")).unwrap();
     f.core.gravity_auto.reset_backoff();
     f.core.gravity_auto.next_refresh = 0;
     f.core.store.profile.vault = None;
@@ -162,15 +196,41 @@ fn locked_or_failed_probe_keeps_quota_without_native_fallback() {
 }
 
 #[test]
+fn failed_usage_still_commits_a_verified_rotation() {
+    let mut f = Fixture::new();
+    let exe = f.core.gravity_cli.as_ref().unwrap().path.as_ref().unwrap();
+    let script = fs::read_to_string(exe).unwrap();
+    fs::write(
+        exe,
+        script.replace("esac", "esac\necho invalid_grant >&2\nexit 1"),
+    )
+    .unwrap();
+    f.core.gravity_tick(0);
+    f.finish();
+    let accounts = vault::load(&f.root).unwrap();
+    let row = &accounts.accounts[0];
+    assert!(row.usage.is_none());
+    assert_eq!(row.usage_error.as_deref(), Some("reauth"));
+    assert_eq!(
+        vault::decrypt_credentials(row, &f.cipher)
+            .unwrap()
+            .access_token
+            .as_str(),
+        "test-new"
+    );
+    assert!(auto::select_candidate(&accounts.accounts, "another", ms()).is_none());
+}
+
+#[test]
 fn stale_or_mismatched_quota_cannot_replace_an_account() {
     let mut f = Fixture::new();
     let prior = fs::read(f.root.join("vault.json")).unwrap();
     let result = cli::IsolatedUsageResult {
-        usage: vault::UsageSnapshot {
+        usage: Ok(vault::UsageSnapshot {
             checked_at: ms(),
             buckets: vec![],
             summary: None,
-        },
+        }),
         updated_raw: Some(zeroize::Zeroizing::new(
             f.initial
                 .contents

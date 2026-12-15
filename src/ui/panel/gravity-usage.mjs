@@ -1,5 +1,5 @@
 import { api, createAccountList, node, setText, t } from "../shared/ui.mjs";
-import { createMeter, geminiQuota, renderQuotaWindows } from "../shared/meters.mjs";
+import { createMeter, gravityUsageStatus, geminiQuota, renderQuotaWindows } from "../shared/meters.mjs";
 import { state } from "./context.mjs";
 import { flashRefreshState, formatDate, showToast, withAction } from "./feedback.mjs";
 import { toggleOverviewPrivacy } from "./overview.mjs";
@@ -89,7 +89,7 @@ export function createGravityUsage(refresh) {
       const failure = failureFor(account);
       setText(note, [
         account.isActive && t("当前账号"),
-        failure && t("更新失败"),
+        gravityUsageStatus(account) || (failure && t("更新失败")),
         freshness(account.usage),
       ].filter(Boolean).join(" · "));
       note.title = failure ? t(failure) : note.textContent;
@@ -134,7 +134,7 @@ export function createGravityUsage(refresh) {
     renderQuotaWindows(view, geminiQuota(usage));
     setText(view.planType, active?.tier || current?.tier || "--");
     view.planType.title = view.planType.textContent;
-    setText(view.quotaSource, next ? freshness(usage) : t("读取中"));
+    setText(view.quotaSource, next ? gravityUsageStatus(active) || freshness(usage) : t("读取中"));
     setText(view.creditsInfo, !next ? "" : !current?.signedIn ? t("请在账号页登录 Antigravity")
       : !canQuery ? t("请在账号页检查 agy CLI") : "Gemini");
     const privacy = state.overviewEmailsHidden ? t("显示邮箱") : t("隐藏邮箱");

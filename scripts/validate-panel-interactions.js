@@ -85,6 +85,11 @@ function installFixture(appVersion, platform = "win32") {
       }
       return copy(fixture.gravityAuth);
     },
+    gravityAuthRetry: async () => {
+      fixture.calls.push(["gravity-retry"]);
+      fixture.gravityAuth.current.error = null;
+      return copy(fixture.gravityAuth);
+    },
     gravityAuthSaveCurrent: async label => {
       fixture.calls.push(["gravity-auth-save", label]);
       return copy(fixture.gravityAuth);
@@ -195,6 +200,10 @@ function installFixture(appVersion, platform = "win32") {
     loginAccount: async (name) => { fixture.calls.push(["login", name]); fixture.snapshot.accountLogin = { state: "waiting", message: "请完成官方登录", canOpen: true, canCancel: true }; return copy(fixture.snapshot.accountLogin); },
     cancelAccountLogin: async () => { fixture.snapshot.accountLogin = { state: "idle" }; return copy(fixture.snapshot.accountLogin); },
     openAccountLogin: async () => copy(fixture.snapshot.accountLogin),
+    exportPortable: async (_password, scope) => {
+      fixture.calls.push(["portable-export", scope]);
+      return { count: 2, codexCount: 1, gravityCount: 1 };
+    },
     selectPortable: async () => { fixture.calls.push(["import-file"]); return { canceled: true }; },
     cancelPortable: async () => {},
     importCodexAuth: async () => {
@@ -742,6 +751,25 @@ async function run() {
     assert.deepEqual(await actionPositions("#gravityPage", "#gravitySharedList"), codexActions);
     assert.deepEqual(await page.locator("#gravitySharedList .account-card:first-child .account-quota-preview strong").allTextContents(), ["剩余 90%", "剩余 97%"]);
     await capture("capyswitch-antigravity");
+    for (const scope of ["gravity", "codex", "all"]) {
+      await click("#gravityTransferBtn");
+      assert.equal(await page.isVisible("#exportCredentialsBtn"), true);
+      await click("#exportCredentialsBtn");
+      if (scope === "all") await capture("capyswitch-export-options");
+      await click('#exportScopeDialog [value="' + scope + '"]');
+      await evaluate("document.querySelector('#transferPassword').value = document.querySelector('#transferConfirm').value = 'test-only-demo'");
+      await click("#transferSubmit");
+      assert.deepEqual(await evaluate("panelFixture.calls.filter(c => c[0] === 'portable-export').at(-1)"), ["portable-export", scope]);
+      assert.equal(await evaluate("document.querySelector('#transferPassword').value"), "");
+    }
+    await evaluate("panelFixture.gravityAuth.current.error='locked'; panelFixture.gravityAuth.accounts[0].usageError='reauth'; panelFixture.notify({scope:'gravity'})");
+    await settle();
+    assert.equal(await page.isVisible("#gravityRetryBtn"), true);
+    assert.match(await page.textContent("#gravitySharedList"), /需重新登录 · 缓存/);
+    await click("#gravityRetryBtn");
+    assert.equal(await page.isVisible("#gravityRetryBtn"), false);
+    await evaluate("delete panelFixture.gravityAuth.accounts[0].usageError; panelFixture.notify({scope:'gravity'})");
+    await settle();
     await click('#gravitySharedList .account-expand-cue');
     assert.equal(await page.locator("#gravitySharedList .account-quota-details:visible .account-quota-metric").count(), 2);
     await click('#gravitySharedList .account-expand-cue');

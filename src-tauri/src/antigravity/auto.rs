@@ -52,6 +52,7 @@ pub struct GravityWarning {
 
 pub struct GravityAuto {
     pub next_refresh: i64,
+    pub next_identity_check: i64,
     pub last_usage_at: i64,
     pub activity_first: Option<i64>,
     pub activity_due: Option<i64>,
@@ -76,6 +77,7 @@ impl GravityAuto {
     pub fn new() -> Self {
         let t = ms();
         Self {
+            next_identity_check: t + 60_000,
             next_refresh: t + INITIAL_DELAY_MS + jitter(INITIAL_JITTER_MS),
             last_usage_at: 0,
             activity_first: None,
@@ -442,7 +444,8 @@ pub fn verified_candidate(account: &VaultAccount, now: i64, max_age: i64) -> boo
     let Some(usage) = account.usage.as_ref() else {
         return false;
     };
-    if !(0..=max_age).contains(&now.saturating_sub(usage.checked_at))
+    if account.usage_error.is_some()
+        || !(0..=max_age).contains(&now.saturating_sub(usage.checked_at))
         || is_candidate_depleted(account, now)
     {
         return false;
@@ -475,7 +478,10 @@ pub fn select_candidate<'a>(
 ) -> Option<&'a VaultAccount> {
     let mut ranked: Vec<(bool, i64, i64, i64, usize, &'a VaultAccount)> = Vec::new();
     for (index, account) in accounts.iter().enumerate() {
-        if account.id == source_id || is_candidate_depleted(account, now_ms) {
+        if account.id == source_id
+            || account.usage_error.as_deref() == Some("reauth")
+            || is_candidate_depleted(account, now_ms)
+        {
             continue;
         }
         let (has_known, min_rem, session_rem, soonest_reset) = match account.usage.as_ref() {
@@ -555,6 +561,7 @@ mod tests {
             created_at: 1,
             updated_at: 1,
             usage,
+            usage_error: None,
         }
     }
 

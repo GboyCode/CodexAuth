@@ -151,6 +151,8 @@
           <section class="account-toolbar">
             <h2><span data-i18n="已保存账号">已保存账号</span> <span class="count-label" id="gravitySharedCount">0</span></h2>
             <div class="toolbar-actions">
+              <button id="gravityRetryBtn" class="ghost-btn" type="button" hidden data-i18n="重试授权">重试授权</button>
+              <button id="gravityTransferBtn" class="ghost-btn" type="button" popovertarget="transferMenu" data-i18n="更多">更多</button>
               <button id="gravitySaveCurrentBtn" class="ghost-btn" type="button" hidden data-i18n="保存当前登录">保存当前登录</button>
               <button id="gravityAuthAddBtn" class="primary-btn" type="button" aria-haspopup="dialog" data-i18n="添加账号">添加账号</button>
             </div>
@@ -406,11 +408,15 @@
     <dialog id="exportScopeDialog" class="confirm-dialog" aria-labelledby="exportScopeTitle">
       <form method="dialog">
         <h3 id="exportScopeTitle" data-i18n="导出账号凭证">导出账号凭证</h3>
-        <p data-i18n="请选择要导出的账号。">请选择要导出的账号。</p>
+        <p data-i18n="每个账号单独加密，两个平台可一起导入。">每个账号单独加密，两个平台可一起导入。</p>
+        <div class="export-options">
+          <button value="current" class="ghost-btn" data-i18n="当前 Codex 登录">当前 Codex 登录</button>
+          <button value="codex" class="ghost-btn" data-i18n="全部 Codex 账号">全部 Codex 账号</button>
+          <button value="gravity" class="ghost-btn" data-i18n="全部 Antigravity 账号">全部 Antigravity 账号</button>
+          <button value="all" class="primary-btn" data-i18n="两个平台全部导出">两个平台全部导出</button>
+        </div>
         <div class="dialog-actions">
           <button value="cancel" class="ghost-btn" data-i18n="取消">取消</button>
-          <button value="current" class="ghost-btn" data-i18n="导出当前">导出当前</button>
-          <button value="all" class="primary-btn" data-i18n="导出全部">导出全部</button>
         </div>
       </form>
     </dialog>

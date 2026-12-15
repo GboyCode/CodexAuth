@@ -1,12 +1,15 @@
 //! OS-encrypted local vault (Windows DPAPI / macOS Keychain) for shared Antigravity accounts.
 use super::cred::{parse_native_credential, NativeCredential};
-use crate::{auth::ms, crypto::Vault, store, Result};
+use crate::{auth::ms, crypto::Vault, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as V};
-use std::{fs, path::Path};
+use std::path::Path;
 use uuid::Uuid;
 
-const VAULT_FILE: &str = "vault.json";
+mod storage;
+#[cfg(any(windows, test))]
+pub use storage::migrate;
+pub use storage::{ensure_backup, load, save};
 const VAULT_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -56,6 +59,8 @@ pub struct VaultAccount {
     pub updated_at: i64,
     #[serde(default)]
     pub usage: Option<UsageSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_error: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -66,7 +71,6 @@ pub struct AccountVault {
     pub selected_account_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_selection: Option<String>,
-    #[serde(default)]
     pub accounts: Vec<VaultAccount>,
 }
 
@@ -79,22 +83,6 @@ impl Default for AccountVault {
             accounts: Vec::new(),
         }
     }
-}
-
-pub fn load(root: &Path) -> Result<AccountVault> {
-    let data = store::read(&root.join(VAULT_FILE))?;
-    match data {
-        Some(raw) => Ok(serde_json::from_str(&raw)?),
-        None => Ok(AccountVault::default()),
-    }
-}
-
-pub fn save(root: &Path, vault: &AccountVault) -> Result<()> {
-    fs::create_dir_all(root)?;
-    store::atomic(
-        &root.join(VAULT_FILE),
-        &serde_json::to_string_pretty(vault)?,
-    )
 }
 
 pub fn find_matching(vault: &AccountVault, cred: &NativeCredential) -> Option<usize> {
@@ -183,6 +171,7 @@ pub fn upsert_account(
             account.digest = cred.digest.clone();
             account.content_hash = Some(cred.content_hash.clone());
             account.credentials_enc = encrypted;
+            account.usage_error = None;
         }
         account.updated_at = now;
         if let Some(u) = usage {
@@ -210,6 +199,7 @@ pub fn upsert_account(
             created_at: now,
             updated_at: now,
             usage,
+            usage_error: None,
         });
         id
     };
@@ -236,6 +226,7 @@ pub fn sync_credential(
     };
     account.native_baseline = None;
     account.credentials_enc = enc;
+    account.usage_error = None;
     account.digest = cred.digest.clone();
     account.content_hash = Some(cred.content_hash.clone());
     account.updated_at = ms();
@@ -351,6 +342,7 @@ pub fn account_view(account: &VaultAccount, active_id: Option<&str>) -> V {
         "createdAt": account.created_at,
         "updatedAt": account.updated_at,
         "usage": account.usage,
+        "usageError": account.usage_error,
     })
 }
 
@@ -387,6 +379,121 @@ mod tests {
         {
             Vault::open(false).unwrap()
         }
+    }
+
+    #[test]
+    fn migration_preserves_newer_accounts_and_never_reimports_deletions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let old = tmp.path().join("local");
+        let root = tmp.path().join("roaming/antigravity");
+        let cipher = test_vault();
+        let mut from = AccountVault::default();
+        for (sub, email, token) in [
+            ("one", "a@example.com", "old-token-a"),
+            ("two", "b@example.com", "old-token-b"),
+        ] {
+            upsert_account(
+                &mut from,
+                &cipher,
+                &sample_cred(sub, email, token),
+                None,
+                None,
+                None,
+                true,
+            )
+            .unwrap();
+        }
+        crate::data::mkdir(&old).unwrap();
+        let path = old.join("vault.json");
+        let bytes = serde_json::to_vec(&from).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        std::fs::write(old.join("spaces.json"), "[]").unwrap();
+        let fresh = tmp.path().join("initial");
+        migrate(&fresh, &old).unwrap();
+        let first = load(&fresh).unwrap();
+        assert_eq!(first.selected_account_id, from.selected_account_id);
+        assert_eq!(
+            first.accounts[0].credentials_enc,
+            from.accounts[0].credentials_enc
+        );
+        assert!(!fresh.join("spaces.json").exists());
+        let mut new = AccountVault::default();
+        upsert_account(
+            &mut new,
+            &cipher,
+            &sample_cred("one", "a@example.com", "new-token-a"),
+            None,
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        save(&root, &new).unwrap();
+        migrate(&root, &old).unwrap();
+        let mut merged = load(&root).unwrap();
+        assert_eq!(merged.accounts.len(), 2);
+        for (row, token) in merged.accounts.iter().zip(["new-token-a", "old-token-b"]) {
+            assert_eq!(
+                decrypt_credentials(row, &cipher)
+                    .unwrap()
+                    .refresh_token
+                    .unwrap()
+                    .as_str(),
+                token
+            );
+        }
+        delete_account(&mut merged, &from.accounts[1].id).unwrap();
+        save(&root, &merged).unwrap();
+        migrate(&root, &old).unwrap();
+        assert_eq!(load(&root).unwrap().accounts.len(), 1);
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn recovery_uses_valid_encrypted_copies_and_refuses_newer_formats() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let path = root.join("vault.json");
+        let cipher = test_vault();
+        let mut v = AccountVault::default();
+        for n in 0..5 {
+            let cred = sample_cred("one", "a@example.com", &format!("rotation-{n}"));
+            upsert_account(&mut v, &cipher, &cred, None, None, None, true).unwrap();
+            save(root, &v).unwrap();
+        }
+        let dir = root.join("backups");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+        for f in std::fs::read_dir(&dir).unwrap() {
+            assert!(!std::fs::read_to_string(f.unwrap().path())
+                .unwrap()
+                .contains("rotation-"));
+        }
+        std::fs::write(&path, b"{").unwrap();
+        let restored = load(root).unwrap();
+        assert_eq!(
+            restored.accounts[0].credentials_enc,
+            v.accounts[0].credentials_enc
+        );
+        std::fs::write(&path, [0xff]).unwrap();
+        std::fs::write(dir.join("latest.json"), "{}").unwrap();
+        let previous = load(root).unwrap();
+        assert_eq!(
+            decrypt_credentials(&previous.accounts[0], &cipher)
+                .unwrap()
+                .refresh_token
+                .unwrap()
+                .as_str(),
+            "rotation-3"
+        );
+        let future = r#"{"version":2,"accounts":[]}"#;
+        std::fs::write(&path, future).unwrap();
+        assert!(load(root).is_err());
+        assert!(save(root, &v).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), future);
+        let other = root.join("separate");
+        assert!(migrate(&other, root).is_err());
+        assert!(!other.join("vault.json").exists());
+        assert!(!other.join("local-v1.imported").exists());
     }
 
     #[test]

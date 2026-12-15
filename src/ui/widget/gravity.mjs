@@ -1,5 +1,5 @@
 import { api, createAccountList, node, q, setText, t } from "../shared/ui.mjs";
-import { geminiQuota, renderQuotaWindows } from "../shared/meters.mjs";
+import { gravityUsageStatus, geminiQuota, renderQuotaWindows } from "../shared/meters.mjs";
 import { els, showToast, widgetState } from "./context.mjs";
 import { resetRestartConfirm, syncRestartButton } from "./controls.mjs";
 import { queueAccountListOverflowUpdate } from "./layout.mjs";
@@ -48,7 +48,7 @@ function accountRow(id) {
     if (session.usedPercent != null) parts.push(t("5h {0}%", Math.round(100 - session.usedPercent)));
     if (weekly.usedPercent != null) parts.push(t("周 {0}%", Math.round(100 - weekly.usedPercent)));
     setText(name, account.displayName || account.email || "Antigravity");
-    setText(sub, parts.join(" · ") || account.tier || t("暂无数据"));
+    setText(sub, gravityUsageStatus(account) || parts.join(" · ") || account.tier || t("暂无数据"));
     element.setAttribute("aria-current", String(active));
     btn.className = active ? "" : "primary";
     btn.disabled = active || Boolean(switching) || usageRefreshing;
@@ -90,7 +90,7 @@ function render(auth) {
   els.currentIdentity.textContent = !auth ? t("读取中") : !current?.signedIn ? t("未检测到登录")
     : active?.email || current.email || active?.displayName || t("已登录（未保存）");
   renderQuotaWindows(els, geminiQuota(usage), true);
-  els.quotaFreshness.textContent = usage?.checkedAt ? q.formatSnapshotTime(usage.checkedAt) : t("暂无数据");
+  els.quotaFreshness.textContent = gravityUsageStatus(active) || (usage?.checkedAt ? q.formatSnapshotTime(usage.checkedAt) : t("暂无数据"));
   els.quotaFreshness.title = els.quotaFreshness.textContent;
   els.resetCreditsInfo.textContent = "Gemini";
   els.resetCreditsInfo.title = active?.tier || current?.tier || "Gemini";
