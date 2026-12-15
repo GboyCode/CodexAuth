@@ -1,5 +1,22 @@
 import { node, q, setText, t } from "./ui.mjs";
 
+export function gravityPlan(tier) {
+  const label = typeof tier === "string" ? tier.trim() : "";
+  if (/^(?:Gemini )?Enterprise$/i.test(label)) return "ENTERPRISE";
+  const short = label.match(/^(?:Google AI )?(Free|Pro|Ultra|Plus)$/i);
+  return short ? short[1].toUpperCase() : label;
+}
+
+// Temporary quota is scoped to an unsaved login. Legacy sessions may
+// expose only an email. Never share a snapshot between anonymous logins.
+export function unsavedLoginKey(auth) {
+  const current = auth?.current;
+  if (!current?.signedIn || current.matchedAccountId || auth.activeAccountId || auth.accounts?.some(a => a.isActive)) return null;
+  if (current.subject) return "sub:" + current.subject;
+  const email = current.email?.trim().toLowerCase();
+  return email?.includes("@") ? "email:" + email : null;
+}
+
 export function gravityUsageStatus(account) {
   if (!account?.usageError) return "";
   const cached = Boolean(account.usage?.checkedAt);

@@ -602,6 +602,7 @@ mod tests {
             subject: Some(id.to_owned()),
             auth_method: "oauth".to_owned(),
             tier: Some("Pro".to_owned()),
+            tier_checked_at: None,
             digest: id.to_owned(),
             content_hash: None,
             native_baseline: None,

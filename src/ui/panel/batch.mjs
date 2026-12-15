@@ -48,7 +48,7 @@ export function createBatchRefresh({ api, els, t, flashRefreshState, paintOvervi
       refreshing = false;
       els.overviewRefreshBtn.disabled = false;
       els.overviewRefreshBtn.removeAttribute("aria-busy");
-      els.overviewRefreshBtn.textContent = t("刷新");
+      els.overviewRefreshBtn.textContent = t("刷新全部");
       if (refreshOutcome) flashRefreshState(els.overviewRefreshBtn, refreshOutcome);
     }
   }

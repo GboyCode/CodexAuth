@@ -47,6 +47,8 @@ pub struct VaultAccount {
     pub auth_method: String,
     #[serde(default)]
     pub tier: Option<String>,
+    #[serde(default)]
+    pub tier_checked_at: Option<i64>,
     pub digest: String,
     #[serde(default)]
     pub content_hash: Option<String>,
@@ -173,10 +175,13 @@ pub fn upsert_account(
         if !cred.auth_method.is_empty() {
             account.auth_method = cred.auth_method.clone();
         }
-        if let Some(tier) = &cred.tier {
-            account.tier = Some(tier.clone());
-        }
         if !is_superseded(account, cred) {
+            if account.digest != cred.digest {
+                account.tier_checked_at = None;
+            }
+            if account.tier_checked_at.is_none() && cred.tier.is_some() {
+                account.tier.clone_from(&cred.tier);
+            }
             account.native_baseline = None;
             account.native_digest = None;
             account.digest = cred.digest.clone();
@@ -203,6 +208,7 @@ pub fn upsert_account(
             subject: cred.subject().map(str::to_owned),
             auth_method: cred.auth_method.clone(),
             tier: cred.tier.clone(),
+            tier_checked_at: None,
             digest: cred.digest.clone(),
             content_hash: Some(cred.content_hash.clone()),
             native_baseline: None,
@@ -252,8 +258,8 @@ pub fn sync_credential(
     if !cred.auth_method.is_empty() {
         account.auth_method = cred.auth_method.clone();
     }
-    if let Some(tier) = &cred.tier {
-        account.tier = Some(tier.clone());
+    if account.tier_checked_at.is_none() && cred.tier.is_some() {
+        account.tier.clone_from(&cred.tier);
     }
     true
 }

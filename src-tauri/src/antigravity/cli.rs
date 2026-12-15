@@ -62,7 +62,7 @@ pub(super) fn isolated_home(parent: &Path) -> Result<tempfile::TempDir> {
     crate::data::private_tempdir(parent, PROBE_DIR_PREFIX)
 }
 
-struct TokenFileGuard {
+pub(super) struct TokenFileGuard {
     path: PathBuf,
 }
 
@@ -669,6 +669,30 @@ pub(super) fn isolated_home_env(sandbox: &Path) -> Vec<(&'static str, String)> {
     vars
 }
 
+pub(super) fn stage_token(home: &Path, raw_credential: &str) -> Result<TokenFileGuard> {
+    let cli_dir = home.join(".gemini").join("antigravity-cli");
+    fs::create_dir_all(&cli_dir)?;
+    let token_path = cli_dir.join("antigravity-oauth-token");
+    let guard = TokenFileGuard {
+        path: token_path.clone(),
+    };
+    #[cfg(unix)]
+    {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&token_path)?;
+        f.write_all(raw_credential.as_bytes())?;
+    }
+    #[cfg(not(unix))]
+    fs::write(&token_path, raw_credential)?;
+
+    Ok(guard)
+}
+
 /// Queries quota for current and standby Antigravity accounts by running official `agy usage`
 /// inside an isolated temporary HOME with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, never touching
 /// Windows Credential Manager or the active desktop session.
@@ -691,26 +715,8 @@ pub fn fetch_usage_for_credential(
         .ok_or("未找到 Antigravity CLI 路径。")?;
 
     let sandbox = isolated_home(sandbox_parent)?;
-    let cli_dir = sandbox.path().join(".gemini").join("antigravity-cli");
-    fs::create_dir_all(&cli_dir)?;
-    let token_path = cli_dir.join("antigravity-oauth-token");
-    let _guard = TokenFileGuard {
-        path: token_path.clone(),
-    };
-    #[cfg(unix)]
-    {
-        use std::{io::Write, os::unix::fs::OpenOptionsExt};
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&token_path)?;
-        f.write_all(raw_credential.as_bytes())?;
-    }
-    #[cfg(not(unix))]
-    fs::write(&token_path, raw_credential)?;
-
+    let guard = stage_token(sandbox.path(), raw_credential)?;
+    let token_path = &guard.path;
     let extra_env = isolated_home_env(sandbox.path());
     // A failed quota response (including a timeout) can still follow a
     // successful credential rotation. Inspect the file before the guard drops.
@@ -724,10 +730,10 @@ pub fn fetch_usage_for_credential(
         Some(cancel),
     );
 
-    let updated_raw = fs::symlink_metadata(&token_path)
+    let updated_raw = fs::symlink_metadata(token_path)
         .ok()
         .filter(|m| m.is_file() && m.len() as usize <= MAX_TOKEN_FILE_BYTES)
-        .and_then(|_| fs::read_to_string(&token_path).ok())
+        .and_then(|_| fs::read_to_string(token_path).ok())
         .filter(|after| after != raw_credential)
         .map(Zeroizing::new);
 

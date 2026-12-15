@@ -129,6 +129,14 @@ body:has(.countdown-row) > main {
   .glass-tracked::after { display: none; }
 }
 @media (forced-colors: active) {
+  .widget-providers::before { display: none; }
+  .widget-providers button[aria-pressed="true"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    border: 1px solid HighlightText;
+  }
+  .widget-providers button[aria-pressed="true"] .provider-icon { color: inherit; }
   .confirm-dialog, .settings-panel, .account-quota-popover, .page-tabs, .scope-tabs, .widget, .widget .widget-providers, .widget .widget-cli-banner, .widget .quota-card, .widget .accounts, body:has(.countdown-row) > main { background: Canvas; border-color: CanvasText; backdrop-filter: none; }
   .glass-tracked::after { display: none; }
 }

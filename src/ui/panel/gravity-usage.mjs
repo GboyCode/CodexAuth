@@ -1,5 +1,5 @@
 import { api, createAccountList, node, setText, t } from "../shared/ui.mjs";
-import { createMeter, gravityUsageStatus, geminiQuota, renderQuotaWindows } from "../shared/meters.mjs";
+import { createMeter, gravityPlan, gravityUsageStatus, geminiQuota, renderQuotaWindows, unsavedLoginKey } from "../shared/meters.mjs";
 import { state } from "./context.mjs";
 import { flashRefreshState, formatDate, showToast, withAction } from "./feedback.mjs";
 import { toggleOverviewPrivacy } from "./overview.mjs";
@@ -32,7 +32,6 @@ export function createGravityUsage(refresh) {
   }
   view.allAccountsGrid.setAttribute("aria-labelledby", view.overviewTitle.id);
   view.resetCreditsInfo.remove();
-  view.statsRefreshBtn.disabled = true;
   view.overviewRefreshBtn.disabled = true;
   view.overviewRefreshStatus.hidden = true;
   const cliBanner = node("section", "gravity-cli-banner gravity-usage-cli-banner");
@@ -84,8 +83,8 @@ export function createGravityUsage(refresh) {
     return { element, update(account, index) {
       element.classList.toggle("active", Boolean(account.isActive));
       setText(name, state.overviewEmailsHidden ? t("账号 {0}", index + 1) : account.displayName || account.email || "Antigravity");
-      setText(plan, account.tier || "--");
-      plan.title = plan.textContent;
+      setText(plan, gravityPlan(account.tier) || "--");
+      plan.title = account.tier || plan.textContent;
       const failure = failureFor(account);
       setText(note, [
         account.isActive && t("当前账号"),
@@ -106,7 +105,7 @@ export function createGravityUsage(refresh) {
     snapshot = next;
     const { accounts = [], current, cli, login, usageBusy } = next || {};
     const active = accounts.find(a => a.isActive);
-    if (!current?.signedIn || active || temporary?.subject !== current.subject) temporary = null;
+    if (temporary && temporary.key !== unsavedLoginKey(snapshot)) temporary = null;
     const usage = active?.usage || temporary?.usage;
     const cliReady = Boolean(cli?.installed && cli.supportsUsage);
     const showCliBanner = Boolean(cli && !cliReady);
@@ -125,15 +124,14 @@ export function createGravityUsage(refresh) {
     }
     const canQuery = cliReady && Boolean(current?.signedIn);
     const busyLogin = ["starting", "waiting", "verifying"].includes(login?.state);
-    view.statsRefreshBtn.disabled = refreshing || batchRefreshing || !canQuery || Boolean(usageBusy) || busyLogin;
-    view.statsRefreshBtn.title = t("刷新当前账号额度");
     if (!batchRefreshing) {
-      view.overviewRefreshBtn.disabled = refreshing || !cliReady || accounts.length === 0 || Boolean(usageBusy) || busyLogin;
+      view.overviewRefreshBtn.disabled = refreshing || !cliReady || (!accounts.length && !canQuery) || Boolean(usageBusy) || busyLogin;
       view.overviewRefreshBtn.title = t("刷新全部账号额度");
     }
     renderQuotaWindows(view, geminiQuota(usage));
-    setText(view.planType, active?.tier || current?.tier || "--");
-    view.planType.title = view.planType.textContent;
+    const tier = active?.tier?.trim() || current?.tier?.trim();
+    setText(view.planType, gravityPlan(tier) || "--");
+    view.planType.title = tier || "";
     setText(view.quotaSource, next ? gravityUsageStatus(active) || freshness(usage) : t("读取中"));
     setText(view.creditsInfo, !next ? "" : !current?.signedIn ? t("请在账号页登录 Antigravity")
       : !canQuery ? t("请在账号页检查 agy CLI") : "Gemini");
@@ -147,6 +145,20 @@ export function createGravityUsage(refresh) {
   }
 
   view.overviewPrivacyBtn.onclick = () => { toggleOverviewPrivacy(); paint(snapshot); };
+
+  async function refreshUnsaved() {
+    const key = unsavedLoginKey(snapshot);
+    if (key) {
+      const result = await api.gravityAuthUsage();
+      const next = await refresh();
+      if (!result.accountId && result.usage && key === unsavedLoginKey(next)) {
+        temporary = { key, usage: result.usage };
+        paint(next);
+        return true;
+      }
+    }
+    throw new Error(t("在线查询失败，请稍后重试。"));
+  }
 
   async function refreshAllAccounts() {
     if (batchRefreshing || refreshing) return;
@@ -162,26 +174,33 @@ export function createGravityUsage(refresh) {
     let refreshOutcome = null;
     try {
       const latest = await refresh();
-      const list = Array.isArray(latest?.accounts) ? latest.accounts : (snapshot?.accounts || []);
-      const total = list.length;
+      if (!Array.isArray(latest?.accounts)) throw new Error(t("账号列表暂时不可用，请稍后重试。"));
+      const list = latest.accounts;
+      const unsaved = latest.current?.signedIn && !latest.activeAccountId && !list.some(a => a.isActive);
+      const targets = unsaved ? [null, ...list] : list;
+      const total = targets.length;
       let completed = 0;
       let refreshed = 0;
-      for (const account of list) {
+      for (const account of targets) {
         view.overviewRefreshBtn.textContent = t("刷新中 {0}/{1}", completed, total);
         view.overviewRefreshStatus.textContent = t("正在刷新额度…");
         try {
-          await api.gravityAuthUsage(account.id);
-          failures.delete(account.id);
+          if (account) {
+            await api.gravityAuthUsage(account.id);
+            failures.delete(account.id);
+          } else {
+            await refreshUnsaved();
+          }
           refreshed++;
         } catch (error) {
-          failures.set(account.id, {
+          if (account) failures.set(account.id, {
             at: Date.now(),
             reason: (error instanceof Error ? error.message : String(error)) || t("在线查询失败，请稍后重试。"),
           });
         }
         completed++;
         view.overviewRefreshBtn.textContent = t("刷新中 {0}/{1}", completed, total);
-        await refresh();
+        if (account) await refresh();
       }
       view.overviewRefreshStatus.textContent = total
         ? t("已刷新 {0}/{1} 个账号{2}", refreshed, total, refreshed < total ? t(" · {0} 个失败", total - refreshed) : "")
@@ -195,7 +214,7 @@ export function createGravityUsage(refresh) {
     } finally {
       batchRefreshing = false;
       view.overviewRefreshBtn.removeAttribute("aria-busy");
-      view.overviewRefreshBtn.textContent = t("刷新");
+      view.overviewRefreshBtn.textContent = t("刷新全部");
       paint(snapshot);
       if (refreshOutcome) flashRefreshState(view.overviewRefreshBtn, refreshOutcome);
     }
@@ -207,17 +226,17 @@ export function createGravityUsage(refresh) {
     refreshing = true;
     paint(snapshot);
     const targetId = account?.id || null;
-    const subject = snapshot?.current?.subject;
-    let ok = false;
+    const unsaved = !targetId && !snapshot?.activeAccountId;
     await withAction(button, t("刷新中"), async () => {
       try {
-        const result = targetId ? await api.gravityAuthUsage(targetId) : await api.gravityAuthUsage();
-        if (targetId) failures.delete(targetId);
-        else if (subject && !snapshot?.activeAccountId) temporary = { subject, usage: result.usage };
-        ok = Boolean(await refresh());
-        if (ok) {
+        if (!unsaved) {
+          if (targetId) await api.gravityAuthUsage(targetId);
+          else await api.gravityAuthUsage();
+          failures.delete(targetId || snapshot.activeAccountId);
+        }
+        if (unsaved ? await refreshUnsaved() : await refresh()) {
           const label = account?.displayName || account?.email;
-          showToast(targetId && !account?.isActive && label
+          showToast(account && !account.isActive && label
             ? t("已刷新 {0} 额度", label)
             : t("Antigravity 额度已刷新"));
         }
@@ -233,13 +252,11 @@ export function createGravityUsage(refresh) {
     });
     refreshing = false;
     paint(snapshot);
-    if (button === view.statsRefreshBtn) flashRefreshState(button, ok ? "done" : "error");
   }
 
   async function refreshUsage(button) {
     return refreshAccountUsage(null, button);
   }
-  view.statsRefreshBtn.onclick = () => refreshUsage(view.statsRefreshBtn);
   paint(null);
   return {
     paint,

@@ -181,6 +181,7 @@ impl Core {
                         "displayName",
                         "planType",
                         "isActive",
+                        "lastSwitchedAt",
                         "onlineQuotaStatus",
                     ],
                 );

@@ -329,3 +329,90 @@ fn shutdown_cancels_a_stalled_probe_and_preserves_its_rotation() {
         "test-new"
     );
 }
+
+#[test]
+fn standby_plan_jobs_are_isolated_serialized_and_leave_selection_unchanged() {
+    let mut f = Fixture::new();
+    let mut data = vault::load(&f.root).unwrap();
+    for name in ["one", "three"] {
+        let raw = json!({"access_token":name,"refresh_token":format!("secret-{name}"),
+            "id_token_email":format!("{name}@example.test"),"expiry":"2099-01-01T00:00:00Z"});
+        let login = cred::parse_native_credential(&raw.to_string()).unwrap();
+        vault::upsert_account(&mut data, &f.cipher, &login, None, None, None, false).unwrap();
+        f.core
+            .gravity_plans
+            .queue(data.accounts.last().unwrap(), ms());
+    }
+    vault::save(&f.root, &data).unwrap();
+    let info = f.core.gravity_cli.as_mut().unwrap();
+    // The queue must survive a delayed CLI discovery.
+    info.version = None;
+    f.core.tick_plans();
+    let info = f.core.gravity_cli.as_mut().unwrap();
+    info.version = Some("1.5.30".into());
+    fs::write(
+        info.path.as_ref().unwrap(),
+        r#"#!/bin/sh
+set -eu
+test -t 0
+test "$1" = "--settings"
+test "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = 1
+test "$HOME" -ef .
+test "$HOME" = "$USERPROFILE"
+test -n "$CAPYSWITCH_EXPECTED_IDENTITY"
+test -x "$CAPYSWITCH_STATUS_EXE"
+case "$2" in *--capyswitch-plan-status*) ;; *) exit 1;; esac
+case "$(cat .gemini/antigravity-cli/antigravity-oauth-token)" in
+ *secret*) exit 1;;
+ *renewed*) echo Pro > .capyswitch-plan;;
+ *one@example.test*) echo Free > .capyswitch-plan;;
+ *three@example.test*) echo Ultra > .capyswitch-plan; exit 0;;
+ *) exit 1;;
+esac
+sleep 5
+"#,
+    )
+    .unwrap();
+    f.core.tick_plans();
+    // A quota read can rotate the saved credential while the CLI is running.
+    // Without a subject, discard this result and probe the new session promptly.
+    let rotated = cred::parse_native_credential(
+        &json!({
+            "access_token":"renewed", "refresh_token":"new-secret",
+            "expiry":"2099-01-01T00:00:00Z", "id_token_email":"one@example.test"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert!(vault::sync_credential(
+        &mut data.accounts[1],
+        &f.cipher,
+        &rotated
+    ));
+    vault::save(&f.root, &data).unwrap();
+    for _ in 0..100 {
+        f.core.tick_plans();
+        if vault::load(&f.root).unwrap().accounts[1..]
+            .iter()
+            .all(|r| r.tier.is_some())
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    f.core.stop_gravity_workers();
+    let result = vault::load(&f.root).unwrap();
+    assert_eq!(result.selected_account_id, data.selected_account_id);
+    assert_eq!(f.core.gravity_auto.active_id(), Some(f.id.as_str()));
+    assert!(result.accounts[0].tier.is_none());
+    assert_eq!(result.accounts[1].tier.as_deref(), Some("Google AI Pro"));
+    assert_eq!(result.accounts[2].tier.as_deref(), Some("Google AI Ultra"));
+    for (a, b) in result.accounts.iter().zip(&data.accounts) {
+        assert_eq!(a.credentials_enc, b.credentials_enc);
+    }
+    assert!(!fs::read_dir(&f.root).unwrap().any(|e| e
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with("usage-probe-")));
+}

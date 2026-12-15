@@ -64,7 +64,7 @@
     "无法打开系统启动项设置。": "Could not open startup settings.",
     "无法保存最新凭证。": "Could not save the latest credentials.",
     "平台": "Platform",
-    "刷新当前账号额度": "Refresh current account quota",
+    "刷新全部": "Refresh all",
     "刷新已保存的额度记录": "Reload saved quota snapshots",
     "其他账号显示上次查询结果": "Other accounts show saved quotas",
     "暂无已保存账号": "No saved accounts",

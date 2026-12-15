@@ -1,7 +1,7 @@
 import { patchAccount, renderAccounts } from "./panel/accounts.mjs";
 import { wireAccountActions } from "./panel/actions.mjs";
 import { els, state } from "./panel/context.mjs";
-import { loadDashboard, renderQuotaPanel, syncDashboardPoll, wireDashboard } from "./panel/dashboard.mjs";
+import { loadDashboard, syncDashboardPoll, wireDashboard } from "./panel/dashboard.mjs";
 import { showToast } from "./panel/feedback.mjs";
 import { refreshGravity, wireGravity } from "./panel/gravity.mjs";
 import { renderAccountLogin, wireLogin } from "./panel/login.mjs";
@@ -28,8 +28,6 @@ function render(snapshot) {
   renderAccounts(snapshot);
   renderLegacyImport(snapshot);
   if (languageChanged) {
-    const quotaDashboard = state.quotaDashboard;
-    if (quotaDashboard) renderQuotaPanel(quotaDashboard);
     paintOverview();
   }
 }
@@ -40,7 +38,7 @@ const readState = createRefreshQueue(async () => {
   const snapshot = await readAccountSnapshot(api.getState);
   if (started !== revision) return;
   render(snapshot);
-  if (state.activePage === "usage") await loadDashboard(true);
+  if (state.activePage === "usage") await loadDashboard();
 });
 
 async function refresh(silent = false) {
@@ -87,7 +85,7 @@ api.onStateChanged(payload => {
     return;
   }
   if (payload?.scope === "quota" && state.activePage === "usage") {
-    return loadDashboard(true).catch(report);
+    return loadDashboard().catch(report);
   }
   return refresh(true).catch(report);
 });
@@ -99,7 +97,7 @@ document.addEventListener("visibilitychange", () => {
     state.dirtyOnVisible = false;
     refresh(true).catch(report);
   } else if (state.activePage === "usage") {
-    loadDashboard(true).catch(report);
+    loadDashboard().catch(report);
   }
 });
 

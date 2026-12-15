@@ -77,6 +77,7 @@ if (api.gravityAuthState) {
     revision++;
     destroyAccountPopover();
     widgetState.gravity = next;
+    providers.dataset.provider = next ? "gravity" : "codex";
     if (publish) api.selectProvider?.(next ? "gravity" : "codex").catch(error => showToast(error.message));
     clearGravityQuick();
     resetRestartConfirm();

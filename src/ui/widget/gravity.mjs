@@ -1,5 +1,5 @@
 import { api, createAccountList, node, q, setText, t } from "../shared/ui.mjs";
-import { gravityUsageStatus, geminiQuota, renderQuotaWindows } from "../shared/meters.mjs";
+import { gravityPlan, gravityUsageStatus, geminiQuota, renderQuotaWindows, unsavedLoginKey } from "../shared/meters.mjs";
 import { els, showToast, widgetState } from "./context.mjs";
 import { resetRestartConfirm, syncRestartButton } from "./controls.mjs";
 import { queueAccountListOverflowUpdate } from "./layout.mjs";
@@ -16,7 +16,10 @@ function accountRow(id) {
   const name = node("strong");
   const sub = node("small");
   const btn = node("button");
-  label.append(name, sub);
+  const header = node("div", "gravity-row-head");
+  const plan = node("span", "gravity-row-plan");
+  header.append(name, plan);
+  label.append(header, sub);
   element.append(label, btn);
   if (id === "primary") element.dataset.gravityId = id;
   else element.dataset.gravityAuthId = id;
@@ -48,7 +51,10 @@ function accountRow(id) {
     if (session.usedPercent != null) parts.push(t("5h {0}%", Math.round(100 - session.usedPercent)));
     if (weekly.usedPercent != null) parts.push(t("周 {0}%", Math.round(100 - weekly.usedPercent)));
     setText(name, account.displayName || account.email || "Antigravity");
-    setText(sub, gravityUsageStatus(account) || parts.join(" · ") || account.tier || t("暂无数据"));
+    setText(plan, gravityPlan(account.tier));
+    plan.hidden = !plan.textContent;
+    plan.title = account.tier || "";
+    setText(sub, gravityUsageStatus(account) || parts.join(" · ") || t("暂无数据"));
     element.setAttribute("aria-current", String(active));
     btn.className = active ? "" : "primary";
     btn.disabled = active || Boolean(switching) || usageRefreshing;
@@ -85,15 +91,17 @@ function render(auth) {
   const { accounts = [], current, desktop, cli } = auth || {};
   paintCliBanner(cli);
   const active = accounts.find(a => a.isActive);
-  if (!current?.signedIn || active || temporary?.subject !== current.subject) temporary = null;
+  if (temporary && temporary.key !== unsavedLoginKey(snapshot)) temporary = null;
   const usage = current?.signedIn ? active?.usage || temporary?.usage : null;
   els.currentIdentity.textContent = !auth ? t("读取中") : !current?.signedIn ? t("未检测到登录")
     : active?.email || current.email || active?.displayName || t("已登录（未保存）");
   renderQuotaWindows(els, geminiQuota(usage), true);
   els.quotaFreshness.textContent = gravityUsageStatus(active) || (usage?.checkedAt ? q.formatSnapshotTime(usage.checkedAt) : t("暂无数据"));
   els.quotaFreshness.title = els.quotaFreshness.textContent;
-  els.resetCreditsInfo.textContent = "Gemini";
-  els.resetCreditsInfo.title = active?.tier || current?.tier || "Gemini";
+  const tier = active?.tier?.trim() || current?.tier?.trim();
+  const plan = gravityPlan(tier);
+  els.resetCreditsInfo.textContent = plan ? "Gemini · " + plan : "Gemini";
+  els.resetCreditsInfo.title = tier || "Gemini";
   els.refreshBtn.disabled = Boolean(switching) || usageRefreshing;
   if (widgetState.gravityDesktop?.running !== desktop?.running) resetRestartConfirm();
   widgetState.gravityDesktop = desktop;
@@ -138,12 +146,16 @@ export async function refreshGravityQuick(manual = false, announceCli = false, c
     let auth = await api.gravityAuthState(manual, checkLogin);
     if (!current()) return;
     if (manual && auth.current?.signedIn && auth.cli?.supportsUsage && !auth.usageBusy) {
-      const subject = auth.current.subject;
+      const key = unsavedLoginKey(auth);
       const result = await api.gravityAuthUsage();
       if (!current()) return;
       auth = await api.gravityAuthState(false);
       if (!current()) return;
-      if (subject && subject === auth.current?.subject) temporary = { subject, usage: result.usage };
+      if (key && key === unsavedLoginKey(auth) && !result.accountId && result.usage) {
+        temporary = { key, usage: result.usage };
+      } else if (!result.accountId && !auth.activeAccountId) {
+        throw new Error(t("在线查询失败，请稍后重试。"));
+      }
       showToast(announceCli && auth.cli?.version
         ? t("已检测到 Antigravity CLI v{0}", auth.cli.version)
         : t("Antigravity 额度已刷新"));

@@ -33,7 +33,7 @@ export function wireLogin(render) {
       els.displayNameInput.value = "";
       render(snapshot);
       els.addAccountDialog.close();
-      if (state.activePage === "usage") await loadDashboard(true);
+      if (state.activePage === "usage") await loadDashboard();
       showToast(t("已保存当前登录"));
     });
   }

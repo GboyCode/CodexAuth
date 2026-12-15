@@ -48,7 +48,7 @@ function installFixture(appVersion, platform = "win32") {
           id: "ag-2",
           displayName: "备用工作号",
           email: "studio@example.com",
-          tier: "Pro",
+          tier: "Google AI Ultra",
           isActive: false,
           usage: null,
         },
@@ -184,7 +184,7 @@ function installFixture(appVersion, platform = "win32") {
     getAllUsage: async () => { fixture.calls.push(["local-usage"]); return { ...copy(fixture.usage), tokenUsage: { totalTokens: fixture.allTotalTokens } }; },
     refreshStaleQuotas: async () => { fixture.calls.push(["refresh-stale"]); },
     getAllAccountsQuota: async () => ({ accounts: copy(fixture.snapshot.accounts) }),
-    checkAccountQuota: async (id) => { fixture.calls.push(["quota", id]); return { refreshed: true, reason: "已刷新" }; },
+    checkAccountQuota: async (id) => { fixture.calls.push(["quota", id]); if (fixture.failQuota) throw new Error("quota unavailable"); return { refreshed: !fixture.refreshError, reason: fixture.refreshError || "已刷新" }; },
     onStateChanged: (listener) => { fixture.notify = listener; },
     getVersion: async () => appVersion,
     fitMacPanel: async height => { fixture.panelHeight = height; },
@@ -647,19 +647,24 @@ async function run() {
     assert.equal(await evaluate("document.querySelector('#sessionPercent').textContent"), "剩余 80%");
     assert.equal(await evaluate("document.querySelector('#allAccountsSection').checkVisibility()"), true);
     assert.equal(await evaluate("panelFixture.calls.some(c => ['dashboard','local-usage'].includes(c[0]))"), false);
-    await click('#statsRefreshBtn');
-    assert.equal(await evaluate("panelFixture.calls.some(c => c[0] === 'current-quota' && c[1]?.force === true)"), true);
+    await click('#overviewRefreshBtn');
+    assert.equal(await page.locator("#usagePage .quota-refresh").count(), 1);
+    assert.equal(await evaluate("panelFixture.calls.filter(c => c[0] === 'quota' && c[1] === 'current').length"), 1);
+    assert.equal(await evaluate("panelFixture.calls.some(c => c[0] === 'current-quota')"), false);
+    await evaluate("panelFixture.notify({scope:'account-quota', id:'current', patch:{quotaSnapshot:{...panelFixture.quota,session:{usedPercent:33,windowMinutes:300}}}})");
+    assert.equal(await page.textContent("#sessionPercent"), "剩余 67%");
+    assert.equal(await page.textContent("#allAccountsGrid .active .all-account-meter-head strong"), "剩余 67%");
     await capture('mac-quota');
     await evaluate("panelFixture.snapshot.platform = 'win32'; panelFixture.notify({scope: 'accounts'})"); await settle();
 
     await click('#usageTab');
     assert.equal(await evaluate("document.querySelector('#sessionPercent').textContent"), "剩余 80%");
     await evaluate("panelFixture.calls.length = 0; panelFixture.refreshError = '请稍后重试。'");
-    await click('#statsRefreshBtn');
-    assert.equal(await evaluate("document.querySelector('#toast').textContent"), "请稍后重试。");
+    await click('#overviewRefreshBtn');
+    assert.match(await page.textContent("#overviewRefreshStatus"), /个失败/);
     assert.equal(await evaluate("document.querySelector('#sessionPercent').textContent"), "剩余 80%");
     await evaluate("panelFixture.refreshError = null; panelFixture.notify({scope:'quota'})");
-    assert.equal(await evaluate("panelFixture.calls.filter(c => c[0] === 'current-quota' && c[1]?.online).length"), 1, "only manual refresh requests online quota");
+    assert.equal(await evaluate("panelFixture.calls.filter(c => c[0] === 'current-quota' && c[1]?.online).length"), 0, "batch refresh never issues a second request for the active account");
     assert.equal(await evaluate("!!document.querySelector('#totalTokens')"), false);
     assert.equal(await evaluate("panelFixture.calls.some(c => c[0] === 'local-usage')"), false);
     assert.equal(await evaluate(`(async () => {
@@ -740,7 +745,7 @@ async function run() {
     assert.equal(await evaluate("document.querySelector('#settingsTitle').textContent"), "设置");
     await click('[data-close-dialog="settingsDialog"]');
     await click('#usageTab');
-    await evaluate("panelFixture.failQuota = true; panelFixture.allTotalTokens = 5432"); await click('#statsRefreshBtn');
+    await evaluate("panelFixture.failQuota = true; panelFixture.allTotalTokens = 5432"); await click('#overviewRefreshBtn');
     assert.equal(await evaluate("document.querySelector('#sessionPercent').textContent"), "剩余 80%", "quota failure preserves last known quota");
     await evaluate("panelFixture.failQuota = false");
     await evaluate("if (document.getElementById('overviewPrivacyBtn').getAttribute('aria-pressed') !== 'true') document.getElementById('overviewPrivacyBtn').click()");
@@ -862,33 +867,63 @@ async function run() {
     if (await page.getAttribute("#gravityOverviewPrivacyBtn", "aria-pressed") === "true") await click("#gravityOverviewPrivacyBtn");
     await evaluate("document.activeElement.blur()");
     await capture("capyswitch-antigravity-usage");
-    const gravityRefresh = await positions(["#gravityStatsRefreshBtn", "#gravityOverviewRefreshBtn"]);
+    const gravityRefresh = await positions(["#gravityOverviewRefreshBtn"]);
     assert.equal(await page.locator("#gravityUsagePage [data-group]").count(), 0);
     assert.doesNotMatch(await page.textContent("#gravityUsagePage"), /Claude|GPT/);
     assert.doesNotMatch(await page.textContent("#gravityPage"), /Claude|GPT/);
     await click("#gravityOverviewPrivacyBtn");
     assert.equal(await page.textContent("#gravityAllAccountsGrid .all-account-head strong"), "账号 1");
-    await click("#gravityStatsRefreshBtn");
+    assert.equal(await page.locator("#gravityUsagePage .quota-refresh").count(), 1);
+    assert.equal(await page.textContent("#gravityPlanType"), "PRO");
+    assert.deepEqual(await page.locator("#gravityAllAccountsGrid .plan-badge").allTextContents(), ["PRO", "ULTRA"]);
+    await evaluate("panelFixture.gravityAuth.accounts[1].tier = null; panelFixture.notify({scope: 'gravity'})");
+    await settle();
+    assert.deepEqual(await page.locator("#gravityAllAccountsGrid .plan-badge").allTextContents(), ["PRO", "--"]);
+    await evaluate("panelFixture.gravityAuth.accounts[1].tier = 'Google AI Ultra'");
     await click("#gravityOverviewRefreshBtn");
-    assert.equal(await evaluate("panelFixture.calls.filter(c => c[0] === 'gravity-auth-usage').length"), 4);
+    assert.equal(await evaluate("panelFixture.calls.filter(c => c[0] === 'gravity-auth-usage').length"), 3);
     assert.deepEqual(
       await evaluate("panelFixture.calls.filter(c => c[0] === 'gravity-auth-usage').slice(-2)"),
       [["gravity-auth-usage", "ag-1"], ["gravity-auth-usage", "ag-2"]]
     );
     assert.equal(await page.locator("#gravityAllAccountsGrid .all-account-card").last().locator(".all-account-meter-head strong").first().textContent(), "剩余 80%");
     assert.equal(await evaluate("panelFixture.calls.some(c => ['gravity-auth-switch', 'current-quota'].includes(c[0]))"), false);
+    await evaluate(`(() => {
+      const auth = panelFixture.gravityAuth;
+      window.savedAuth = structuredClone(auth);
+      auth.current = { signedIn:true, email:"external@example.test" };
+      auth.activeAccountId = null;
+      auth.accounts.forEach(a => a.isActive = false);
+      panelFixture.notify({scope:"gravity"});
+    })()`);
+    await settle();
+    await click("#gravityOverviewRefreshBtn");
+    assert.deepEqual(await evaluate("panelFixture.calls.filter(c => c[0] === 'gravity-auth-usage').slice(-3)"),
+      [["gravity-auth-usage"], ["gravity-auth-usage", "ag-1"], ["gravity-auth-usage", "ag-2"]]);
+    assert.match(await page.textContent("#gravityOverviewRefreshStatus"), /3\/3/);
+    assert.equal(await page.textContent("#gravitySessionPercent"), "剩余 90%");
+    await evaluate("panelFixture.gravityAuth.current.email='different@example.test'; panelFixture.notify({scope:'gravity'})");
+    await settle();
+    assert.equal(await page.textContent("#gravitySessionPercent"), "--");
+    await evaluate("panelFixture.gravityAuth.accounts = []; panelFixture.notify({scope:'gravity'})");
+    await settle();
+    await evaluate("window.savedUsage=codexAuth.gravityAuthUsage; codexAuth.gravityAuthUsage=async()=>({usage:savedAuth.accounts[0].usage,accountId:null})");
+    await click("#gravityOverviewRefreshBtn");
+    assert.equal(await page.textContent("#gravitySessionPercent"), "剩余 90%");
+    await evaluate("codexAuth.gravityAuthUsage=window.savedUsage; panelFixture.gravityAuth=window.savedAuth; panelFixture.notify({scope:'gravity'})");
+    await settle();
     await click("#codexTab");
     assert.equal(await page.isVisible("#usagePage"), true);
     assert.equal(await page.textContent("#sessionPercent"), "剩余 80%");
     assert.equal(await page.textContent("#allAccountsGrid .all-account-head strong"), "账号 1");
     await click("#overviewPrivacyBtn");
     await evaluate("document.activeElement.blur()");
-    assert.deepEqual(await positions(["#statsRefreshBtn", "#overviewRefreshBtn"]), gravityRefresh);
+    assert.deepEqual(await positions(["#overviewRefreshBtn"]), gravityRefresh);
     await capture("capyswitch-codex-usage");
-    await evaluate("window.beforeQuota = codexAuth.getQuota; codexAuth.getQuota = () => new Promise(resolve => window.finishQuota = resolve)");
-    await click("#statsRefreshBtn");
+    await evaluate("window.beforeQuota = codexAuth.getAllAccountsQuota; codexAuth.getAllAccountsQuota = () => new Promise(resolve => window.finishQuota = resolve)");
+    await click("#usageTab");
     await click("#gravityTab");
-    await evaluate("window.finishQuota({quota:panelFixture.quota}); codexAuth.getQuota = window.beforeQuota");
+    await evaluate("window.finishQuota(panelFixture.snapshot); codexAuth.getAllAccountsQuota = window.beforeQuota");
     await settle();
     assert.equal(await page.textContent("#gravitySessionPercent"), "剩余 90%");
     assert.equal(await page.isVisible("#gravityUsagePage"), true);
@@ -992,7 +1027,33 @@ async function run() {
     assert.equal(await page.textContent("#currentIdentity"), "personal@example.com");
     assert.equal(await page.textContent("#sessionPercent"), "剩余 90%");
     assert.equal(await page.textContent("#weeklyPercent"), "剩余 97%");
+    assert.equal(await page.textContent("#resetCreditsInfo"), "Gemini · PRO");
+    assert.equal(await page.textContent("#gravityQuickList .gravity-row-plan"), "PRO");
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('.quota-card')).animationName"), "gravity-in");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('.quota-card')).animationName"), "none");
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.setViewportSize({ width: 288, height: 475 });
+    await evaluate("panelFixture.gravityAuth.cli.installed = true; panelFixture.notify({scope:'gravity'})");
+    await settle();
+    assert.deepEqual(await page.locator("#gravityQuickList .gravity-row-plan").allTextContents(), ["PRO", "ULTRA"]);
+    assert.equal(await evaluate("document.documentElement.scrollWidth > innerWidth"), false);
+    await evaluate("document.activeElement.blur()");
+    await capture("antigravity-widget-plans");
+    await evaluate("panelFixture.gravityAuth.accounts[0].tier='Gemini Enterprise'; panelFixture.notify({scope:'gravity'})");
+    await settle();
+    assert.equal(await page.textContent("#resetCreditsInfo"), "Gemini · ENTERPRISE");
+    await evaluate("panelFixture.gravityAuth.accounts[0].tier='  '; panelFixture.gravityAuth.current.tier='  '; panelFixture.notify({scope:'gravity'})");
+    await settle();
     assert.equal(await page.textContent("#resetCreditsInfo"), "Gemini");
+    await page.emulateMedia({ forcedColors: "active" });
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('#gravityQuick')).forcedColorAdjust"), "none");
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('#widgetProviders'), '::before').display"), "none");
+    await page.emulateMedia({ forcedColors: "none" });
+    await evaluate("panelFixture.gravityAuth.accounts[0].tier=panelFixture.gravityAuth.current.tier='Google AI Pro'");
+    await page.setViewportSize({width: 304, height: 470});
+    await evaluate("panelFixture.gravityAuth.cli.installed = false; panelFixture.notify({scope:'gravity'})");
+    await settle();
     assert.equal(await page.textContent("#restartBtn"), "重启 Antigravity");
     assert.equal(await evaluate("panelFixture.calls.some(c => ['gravity-auth-switch','switch','restart','gravity-restart','gravity-auth-usage'].includes(c[0]))"), false);
     await click("#mainBtn");

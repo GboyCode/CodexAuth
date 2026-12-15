@@ -1,6 +1,6 @@
 import { closeMenu } from "./menus.mjs";
 import { api, createAccountList, node, setText, t } from "../shared/ui.mjs";
-import { createQuotaPreview, gravityUsageStatus, geminiQuota } from "../shared/meters.mjs";
+import { createQuotaPreview, gravityPlan, gravityUsageStatus, geminiQuota } from "../shared/meters.mjs";
 import { state } from "./context.mjs";
 import { createGravityUsage, renderGeminiDetails } from "./gravity-usage.mjs";
 import { formatDate, showToast, withAction } from "./feedback.mjs";
@@ -62,7 +62,7 @@ export function createGravityShared() {
         name.title = account.displayName || "";
         setText(activePill, t("当前"));
         activePill.hidden = !account.isActive;
-        setText(email, [account.email !== account.displayName && account.email, account.tier].filter(Boolean).join(" · "));
+        setText(email, [account.email !== account.displayName && account.email, gravityPlan(account.tier)].filter(Boolean).join(" · "));
         email.title = email.textContent;
         email.hidden = !email.textContent;
         const status = gravityUsageStatus(account);

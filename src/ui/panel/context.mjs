@@ -7,7 +7,6 @@ function readOverviewPrivacy() {
 
 export const state = {
   snapshot: null,
-  quotaDashboard: null,
   dirtyOnVisible: false,
   pendingRename: null,
   activePage: "accounts",
@@ -90,7 +89,6 @@ export const els = {
   countdownHelp: document.querySelector("#countdownHelp"),
   autoResetOnWeeklyLimit: document.querySelector("#autoResetOnWeeklyLimit"),
   autoRecoveryStatus: document.querySelector("#autoRecoveryStatus"),
-  statsRefreshBtn: document.querySelector("#statsRefreshBtn"),
   quotaModeHint: document.querySelector("#quotaModeHint"),
   sessionWindowTitle: document.querySelector("#sessionWindowTitle"),
   sessionPercent: document.querySelector("#sessionPercent"),

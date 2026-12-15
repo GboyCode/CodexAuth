@@ -24,6 +24,12 @@ mod updates;
 mod windows;
 use error::{Fail, Result};
 fn main() {
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--capyswitch-plan-status"))
+    {
+        antigravity::tier::status_line();
+        return;
+    }
     desktop::launch()
 }
 #[cfg(any(windows, test))]

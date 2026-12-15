@@ -1,9 +1,32 @@
 import { readAccountSnapshot } from "../shared/refresh.mjs";
-import { createMeter } from "../shared/meters.mjs";
+import { createMeter, renderQuotaWindows } from "../shared/meters.mjs";
 import { api, createAccountList, node, q, setText, t } from "../shared/ui.mjs";
 import { createBatchRefresh } from "./batch.mjs";
 import { OVERVIEW_PRIVACY_KEY, els, state } from "./context.mjs";
-import { flashRefreshState } from "./feedback.mjs";
+import { flashRefreshState, formatDate } from "./feedback.mjs";
+
+function usageScopeLabel(since, quota) {
+  const checked = Date.parse(quota?.checkedAt);
+  if (quota?.source === "account-cache" || (quota?.source !== "online-account" && checked < Date.parse(since))) return t("当前账号缓存");
+  if (since) return t("当前账号自 {0} 后", formatDate(since));
+  return t("全部本地日志");
+}
+
+function renderCurrent(account) {
+  const quota = account?.quotaSnapshot;
+  const failure = account && overviewQuotaFailure(account);
+  renderQuotaWindows(els, quota);
+  els.planType.textContent = q.formatPlanType(quota?.planType || account?.planType);
+  const sourceText = q.quotaFreshnessLabel(quota);
+  els.quotaSource.textContent = (failure || quota?.error) ? t("{0} · 更新失败", sourceText) : sourceText;
+  els.quotaSource.title = [usageScopeLabel(account?.lastSwitchedAt, quota), q.quotaEstimateStatusLabel(quota).replace(/^ · /, ""), failure || quota?.error].filter(Boolean).join("\n");
+  els.creditsInfo.textContent =
+    quota?.credits?.balance !== undefined && quota?.credits?.balance !== null
+      ? t("余额 {0}", quota.credits.balance)
+      : t("余额 --");
+  els.resetCreditsInfo.textContent = q.resetCreditsLabel(quota?.resetCredits, { compact: true });
+  els.resetCreditsInfo.title = q.resetCreditsLabel(quota?.resetCredits);
+}
 
 function renderOverviewPrivacy() {
   const label = state.overviewEmailsHidden ? t("显示邮箱") : t("隐藏邮箱");
@@ -47,6 +70,7 @@ function createOverviewCard() {
   element.append(head, note, session.element, weekly.element, footer);
 
   function update(account, index) {
+    if (account.isActive) renderCurrent(account);
     element.classList.toggle("active", Boolean(account.isActive));
     state.overviewNames[index] = { element: name, label: account.displayName };
     setText(badge, q.formatPlanType(account.planType));
@@ -76,6 +100,7 @@ export function paintOverview(accounts = lastAccounts) {
   lastAccounts = accounts;
   els.allAccountsGrid.querySelector(".all-account-no-data")?.remove();
   state.overviewNames = [];
+  if (!accounts.some(account => account.isActive)) renderCurrent(null);
   updateGrid(accounts);
   renderOverviewPrivacy();
 }
@@ -92,6 +117,7 @@ export async function renderAllAccountsQuota() {
     paintOverview(data.accounts);
   } catch (error) {
     if (requestId !== state.allAccountsRequestId) return;
+    if (lastAccounts.length) return;
     paintOverview([]);
     const empty = node("p", "all-account-no-data");
     empty.textContent = t("全部账号额度暂时不可用");

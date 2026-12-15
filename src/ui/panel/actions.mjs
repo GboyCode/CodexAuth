@@ -19,7 +19,7 @@ export function wireAccountActions({ render, refresh }) {
       });
       if (snapshot?.canceled) return;
       render(snapshot);
-      if (state.activePage === "usage") await loadDashboard(true);
+      if (state.activePage === "usage") await loadDashboard();
       showToast(els.restartAfterSwitch.checked ? t("已切换并重启 Codex App") : t("已切换账号"));
     });
   }

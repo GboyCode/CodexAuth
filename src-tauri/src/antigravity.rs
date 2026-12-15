@@ -8,6 +8,7 @@ pub mod auth_flow;
 pub mod auto;
 pub mod cli;
 pub mod cred;
+pub mod tier;
 #[cfg(all(test, target_os = "macos"))]
 mod usage_tests;
 pub mod vault;
@@ -212,6 +213,7 @@ pub struct UsageJob {
 
 impl Core {
     pub fn stop_gravity_workers(&mut self) {
+        self.gravity_plans.stop();
         self.gravity_auto.pending_refresh = None;
         self.gravity_auto.verifying = None;
         if self.gravity_flow.busy() {
@@ -502,8 +504,25 @@ impl Core {
             {
                 // A user can explicitly check an unsaved desktop login once.
                 // It still runs isolated and is never persisted automatically.
-                cred::read_native_credential(&self.gravity_home()?)?
-                    .ok_or("未检测到当前 Antigravity 登录，请先点击「添加账号」完成登录。")?
+                #[cfg(target_os = "macos")]
+                let _quiet = quiet_keychain()?;
+                let native = cred::read_native_credential(&self.gravity_home()?)?
+                    .ok_or("未检测到当前 Antigravity 登录，请先点击「添加账号」完成登录。")?;
+                let current = self
+                    .gravity_auto
+                    .current
+                    .as_ref()
+                    .ok_or(cred::CREDENTIAL_CONFLICT)?;
+                let matches = match current["subject"].as_str() {
+                    Some(subject) => native.subject() == Some(subject),
+                    None => native
+                        .best_email()
+                        .is_some_and(|e| e.eq_ignore_ascii_case(text(&current["email"]))),
+                };
+                if !matches {
+                    return Err(cred::CREDENTIAL_CONFLICT.into());
+                }
+                native
             } else {
                 return Err("找不到该账号。".into());
             };
@@ -1035,6 +1054,7 @@ impl Core {
         if self.store.profile.isolated {
             return;
         }
+        self.tick_plans();
         if self.gravity_auto.warning.is_some() {
             self.tick_gravity_countdown();
             return;
@@ -1480,6 +1500,7 @@ impl Core {
         row.usage_error = None;
         row.usage = Some(usage.clone());
         vault::save(&root, &vault)?;
+        self.gravity_plans.queue(&vault.accounts[i], now);
         self.gravity_auto
             .reconcile_recovery(&vault.accounts[i].id, usage, now);
         if !active {
