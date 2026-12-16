@@ -776,10 +776,16 @@ async function run() {
     assert.equal(await page.textContent(".topbar h1"), "CapySwitch");
     assert.equal(await page.textContent(".window-titlebar span"), "CapySwitch");
     await settle();
-    const positions = selectors => page.evaluate(list => list.map(selector => {
-      const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect();
-      return [x, y, width, height].map(Math.round);
-    }), selectors);
+    const waitMotion = () => evaluate(`Promise.all(document.getAnimations()
+      .filter(a => a.playState === 'running' && a.effect?.getComputedTiming().iterations !== Infinity)
+      .map(a => a.finished.catch(() => {})))`);
+    const positions = async selectors => {
+      await waitMotion();
+      return page.evaluate(list => list.map(selector => {
+        const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect();
+        return [x, y, width, height].map(Math.round);
+      }), selectors);
+    };
     const actionPositions = (page, list) => positions([
       "#codexTab", "#gravityTab", "#accountsTab", "#usageTab", "#widgetBtn", "#settingsBtn",
       page + " .account-toolbar .primary-btn",
@@ -800,7 +806,26 @@ async function run() {
     await capture("capyswitch-codex");
     await evaluate("panelFixture.calls.length = 0");
     await click("#gravityTab");
+    assert.equal(await evaluate("document.querySelector('.provider-tabs').dataset.provider"), "gravity");
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('#gravityPage')).animationName"), "page-enter");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('#gravityPage')).animationName"), "none");
+    await page.locator("#gravityTab").hover();
+    await page.mouse.down();
+    await settle();
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('#gravityTab')).transform"), "none");
+    await page.mouse.up();
+    await click("#settingsBtn");
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('#settingsDialog'), '::backdrop').animationName"), "none");
+    await page.keyboard.press("Escape");
+    await page.emulateMedia({ forcedColors: "active" });
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('#gravityTab')).forcedColorAdjust"), "none");
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('.provider-tabs'), '::before').display"), "none");
+    await page.emulateMedia({ forcedColors: "none" });
+    await page.emulateMedia({ reducedMotion: "no-preference" });
     await verifyProviderSync("Tab");
+    await waitMotion();
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('.page.active')).transform"), "none");
     assert.equal(await evaluate("document.querySelector('#gravityCliBanner').hidden"), false, "missing CLI prompts installation");
     assert.equal(await evaluate("document.querySelector('#gravityCliBanner').getBoundingClientRect().top < document.querySelector('#gravitySharedPane').getBoundingClientRect().top"), true, "missing CLI banner renders prominently above the account list");
     await click("#gravityCliInstallBtn");
@@ -1046,6 +1071,7 @@ async function run() {
     assert.equal(await evaluate("document.documentElement.scrollWidth > innerWidth"), false);
     await evaluate("document.activeElement.blur()");
     await capture("antigravity-widget-plans");
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('.accounts')).transform"), "none");
     await evaluate("panelFixture.gravityAuth.accounts[0].tier='Gemini Enterprise'; panelFixture.notify({scope:'gravity'})");
     await settle();
     assert.equal(await page.textContent("#resetCreditsInfo"), "Gemini · ENTERPRISE");

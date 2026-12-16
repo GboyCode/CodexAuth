@@ -32,7 +32,7 @@ body:has(.shell) {
   box-shadow: inset 0 1px 3px #18181b08, 0 1px 0 #fff;
   backdrop-filter: blur(12px);
 }
-.page-tab.active, .scope-tab.active {
+.page-tabs::before, .scope-tab.active {
   background: linear-gradient(160deg, #fffffffa, #ffffffb3);
   box-shadow: inset 0 1px 0 #fff, 0 0 0 1px #ffffffb3, 0 2px 6px #18181b14;
 }
@@ -81,7 +81,7 @@ body:has(.shell) {
 body.mac-tray-panel .widget { box-shadow: none; }
 body.mac-tray-panel {
   transform-origin: top center;
-  transition: opacity 120ms ease-out, transform 120ms ease-out;
+  transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out);
 }
 body.mac-tray-panel.panel-closing { opacity: 0; transform: translateY(-4px) scale(.985); pointer-events: none; }
 @media (prefers-reduced-motion: reduce) {
@@ -129,8 +129,10 @@ body:has(.countdown-row) > main {
   .glass-tracked::after { display: none; }
 }
 @media (forced-colors: active) {
-  .widget-providers::before { display: none; }
-  .widget-providers button[aria-pressed="true"] {
+  .widget-providers::before, .provider-tabs::before, .page-tabs::before { display: none; }
+  .widget-providers button[aria-pressed="true"],
+  .provider-button[aria-pressed="true"],
+  .page-tab.active {
     forced-color-adjust: none;
     background: Highlight;
     color: HighlightText;

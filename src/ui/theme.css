@@ -26,7 +26,21 @@
   --shadow-button: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.14);
   --focus-ring: 0 0 0 3px #18181b1f;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
-  --ease-press: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-press: cubic-bezier(0.2, 0, 0, 1);
+  --spring-pill: cubic-bezier(0.22, 1, 0.36, 1);
+  --spring-panel: cubic-bezier(0.22, 1, 0.36, 1);
+  --spring-pop: cubic-bezier(0.22, 1, 0.36, 1);
+  --spring-tactile: cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* Use sampled spring curves on WebViews that support linear(). */
+@supports (animation-timing-function: linear(0, 1)) {
+  :root {
+    --spring-pill: linear(0, 0.0642, 0.2042, 0.3683, 0.5264, 0.6633, 0.7736, 0.8573, 0.9175, 0.9586, 0.9849, 1.0004, 1.0085, 1.0118, 1.0122, 1.0111, 1.0092, 1.0071, 1.0053, 1.0037, 1);
+    --spring-panel: linear(0, 0.0503, 0.1612, 0.2943, 0.427, 0.5479, 0.6516, 0.7372, 0.8056, 0.8589, 0.8995, 0.9298, 0.9519, 0.9679, 0.9791, 0.9869, 0.9922, 0.9956, 0.9978, 0.9992, 1);
+    --spring-pop: linear(0, 0.0695, 0.2187, 0.3904, 0.5526, 0.6901, 0.7982, 0.8781, 0.9337, 0.9703, 0.9925, 1.0048, 1.0105, 1.0121, 1.0115, 1.0097, 1.0077, 1.0057, 1.0039, 1.0026, 1);
+    --spring-tactile: linear(0, 0.0803, 0.2535, 0.4512, 0.6338, 0.7824, 0.892, 0.9653, 1.009, 1.0309, 1.038, 1.0364, 1.0304, 1.0229, 1.0157, 1.0096, 1.005, 1.0019, 1, 0.999, 1);
+  }
 }
 
 button, a, input, summary { -webkit-tap-highlight-color: transparent; }
@@ -48,8 +62,13 @@ button[aria-busy="true"] {
 ::selection { color: var(--ink); background: #dedee2; }
 
 @keyframes surface-in {
-  from { opacity: 0; transform: translateY(6px) scale(0.985); }
+  from { opacity: 0; transform: translateY(12px) scale(0.972); }
   to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 /* Keep motion event-driven; no idle shimmer or continuously running effects. */

@@ -28,7 +28,7 @@ body.mac-tray-panel .widget:focus { outline: none; }
 body.mac-tray-panel #pinBtn,
 body.mac-tray-panel .resize-handle,
 body.mac-tray-panel #dockCollapseBtn { display: none; }
-body.mac-tray-panel .widget { overflow: auto; }
+body.mac-tray-panel .widget { overflow: hidden auto; }
 body.mac-tray-panel .quota-card { flex-shrink: 0; }
 
 [hidden] {
@@ -48,6 +48,7 @@ button {
   height: 100vh;
   display: flex;
   flex-direction: column;
+  overflow-x: clip;
   border: 1px solid var(--line);
   border-radius: 18px;
   padding: 13px;
@@ -170,21 +171,17 @@ body.pinned .resize-handle {
   color: #52525b;
   background: rgba(244, 244, 245, var(--control-alpha));
   transition:
-    color 140ms ease,
-    background 140ms ease,
-    border-color 140ms ease,
-    transform 140ms ease;
+    color 200ms var(--ease-out),
+    background-color 220ms var(--ease-out),
+    border-color 220ms var(--ease-out),
+    box-shadow 220ms var(--ease-out),
+    transform 400ms var(--spring-tactile);
 }
 
 .head-actions button:hover {
   color: var(--accent);
   border-color: var(--line);
   background: var(--soft);
-  transform: translateY(-1px);
-}
-
-.head-actions button:active {
-  transform: translateY(0);
 }
 
 .head-actions button.active {
@@ -308,7 +305,7 @@ body.pinned .resize-handle {
   height: 100%;
   border-radius: inherit;
   background: var(--meter-gradient);
-  transition: width 400ms var(--ease-out);
+  transition: width 520ms var(--spring-panel);
 }
 
 .quota-card.estimated .quota-line strong,
@@ -345,7 +342,7 @@ body.pinned .resize-handle {
 
 #pinBtn svg {
   transform: rotate(45deg);
-  transition: transform 200ms var(--ease-out);
+  transition: transform 380ms var(--spring-tactile);
 }
 
 #pinBtn[aria-pressed="true"] svg {
@@ -381,17 +378,17 @@ body.pinned .resize-handle {
   background: var(--soft);
   white-space: nowrap;
   transition:
-    background 140ms ease,
-    color 140ms ease,
-    box-shadow 140ms ease,
-    transform 140ms ease;
+    background-color 220ms var(--ease-out),
+    border-color 220ms var(--ease-out),
+    color 200ms var(--ease-out),
+    box-shadow 220ms var(--ease-out),
+    transform 400ms var(--spring-tactile);
 }
 
 .section-title button:hover,
 .quick-actions button:hover,
 .account-row button:hover {
   background: #e8e8eb;
-  transform: translateY(-1px);
 }
 
 .quick-actions button {
@@ -512,17 +509,28 @@ body.pinned .resize-handle {
 }
 .widget-providers[data-provider="gravity"]::before { transform: translateX(calc(100% + var(--provider-gap))); }
 @media (prefers-reduced-motion: no-preference) {
-  .widget-providers::before { transition: transform 200ms var(--ease-out); }
-  .widget-providers button, .widget-providers .provider-icon { transition: color 160ms ease; }
+  .widget-providers::before { transition: transform 440ms var(--spring-pill); }
+  .widget-providers button {
+    transition: transform 400ms var(--spring-tactile), background-color 220ms var(--ease-out), color 260ms var(--ease-out);
+  }
+  .widget-providers .provider-icon { transition: color 260ms var(--ease-out); }
   .widget-providers[data-provider="gravity"] ~ :is(.quota-card, .quick-actions, .accounts) {
-    animation: gravity-in 200ms var(--ease-out);
+    animation: gravity-in 420ms var(--spring-panel) backwards;
   }
   .widget-providers[data-provider="codex"] ~ :is(.quota-card, .quick-actions, .accounts) {
-    animation: codex-in 200ms var(--ease-out);
+    animation: codex-in 420ms var(--spring-panel) backwards;
   }
+  .widget-providers[data-provider] ~ .quick-actions { animation-delay: 28ms; }
+  .widget-providers[data-provider] ~ .accounts { animation-delay: 56ms; }
 }
-@keyframes gravity-in { from { opacity: 0.35; transform: translateX(6px); } }
-@keyframes codex-in { from { opacity: 0.35; transform: translateX(-6px); } }
+@keyframes gravity-in {
+  from { opacity: 0; transform: translateX(10px) scale(0.99); }
+  to { opacity: 1; transform: translateX(0) scale(1); }
+}
+@keyframes codex-in {
+  from { opacity: 0; transform: translateX(-10px) scale(0.99); }
+  to { opacity: 1; transform: translateX(0) scale(1); }
+}
 .gravity-row-head { display: flex; align-items: center; gap: 5px; }
 .gravity-row-plan {
   flex: none;
@@ -756,13 +764,13 @@ body.pinned .resize-handle {
     0 22px 55px -32px #18181b52,
     0 0 0 1px rgba(255, 255, 255, 0.7) inset;
   -webkit-app-region: no-drag;
-  animation: account-popover-in 220ms var(--ease-out) both;
+  animation: account-popover-in 360ms var(--spring-pop);
 }
 
 @keyframes account-popover-in {
   from {
     opacity: 0;
-    transform: translateY(6px) scale(0.985);
+    transform: translateY(8px) scale(0.965);
   }
 
   to {
@@ -784,13 +792,13 @@ body.pinned .resize-handle {
   gap: 8px;
   border-top: 1px solid var(--line);
   padding-top: 8px;
-  animation: account-detail-in 200ms var(--ease-out) both;
+  animation: account-detail-in 340ms var(--spring-panel);
 }
 
 @keyframes account-detail-in {
   from {
     opacity: 0;
-    transform: translateY(-3px);
+    transform: translateY(-5px);
   }
 
   to {
@@ -883,16 +891,16 @@ body.pinned .resize-handle {
   color: #fff;
   background: #18181bf0;
   opacity: 0;
-  transform: translateY(8px);
+  transform: translateY(10px) scale(0.96);
   pointer-events: none;
   transition:
-    opacity 140ms ease,
-    transform 140ms ease;
+    opacity 240ms var(--ease-out),
+    transform 380ms var(--spring-pop);
 }
 
 .toast.show {
   opacity: 1;
-  transform: translateY(0);
+  transform: translateY(0) scale(1);
 }
 
 .resize-handle {
@@ -965,13 +973,22 @@ body.pinned .resize-handle {
   cursor: nwse-resize;
 }
 
-.settings-panel:not([hidden]) { animation: surface-in 200ms var(--ease-out); transform-origin: top right; }
-:is(.quick-actions button, .account-row button, .head-actions button):not(:disabled):active { transform: scale(0.96); }
-:is(.quick-actions button, .account-row button, .head-actions button) { transition-timing-function: var(--ease-press); }
+.settings-panel:not([hidden]) { animation: surface-in 360ms var(--spring-pop); transform-origin: top right; }
+:is(.quick-actions button, .account-row button, .section-title button, .widget-providers button):not(:disabled):active {
+  transform: scale(0.96);
+  transition-duration: 90ms;
+  transition-timing-function: var(--ease-press);
+}
+.widget-providers button:not(:disabled):active { transform: scale(0.975); }
+.head-actions button:not(:disabled):active {
+  transform: scale(0.9);
+  transition-duration: 90ms;
+  transition-timing-function: var(--ease-press);
+}
 .quota-card, .accounts { border-radius: 13px; box-shadow: inset 0 1px 0 #ffffffb3; }
 .quota-line strong { font-weight: 650; }
 .head-actions { flex-shrink: 0; }
 .account-row button:disabled { opacity: 1; }
 @media (prefers-reduced-motion: reduce) {
-  :is(.quick-actions button, .account-row button, .head-actions button):not(:disabled):is(:hover, :active) { transform: none; }
+  :is(.quick-actions button, .account-row button, .section-title button, .head-actions button, .widget-providers button):not(:disabled):is(:hover, :active) { transform: none; }
 }

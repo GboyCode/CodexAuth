@@ -21,15 +21,22 @@ export function syncDashboardPoll() {
 }
 
 export function wireDashboard(refreshGravity) {
+  const providerTabs = document.querySelector(".provider-tabs");
+  const pageTabs = document.querySelector(".page-tabs");
   const codex = document.getElementById("codexTab");
   const gravity = document.getElementById("gravityTab");
   let useGravity = false;
   let usage = false;
 
   function select(nextGravity, nextUsage, requestStale = false) {
+    const providerChanged = nextGravity !== useGravity;
+    const usageChanged = nextUsage !== usage;
+    const enter = providerChanged ? "provider" : usageChanged ? "tab" : "";
     useGravity = nextGravity;
     usage = nextUsage;
     state.activePage = useGravity ? (usage ? "gravityUsage" : "gravity") : (usage ? "usage" : "accounts");
+    if (providerTabs) providerTabs.dataset.provider = useGravity ? "gravity" : "codex";
+    if (pageTabs) pageTabs.dataset.tab = usage ? "usage" : "accounts";
     codex.setAttribute("aria-pressed", String(!useGravity));
     gravity.setAttribute("aria-pressed", String(useGravity));
     for (const [tab, active] of [[els.accountsTab, !usage], [els.usageTab, usage]]) {
@@ -37,7 +44,10 @@ export function wireDashboard(refreshGravity) {
       tab.setAttribute("aria-selected", String(active));
     }
     for (const page of document.querySelectorAll(".shell > .page")) {
-      page.classList.toggle("active", page.id === state.activePage + "Page");
+      const active = page.id === state.activePage + "Page";
+      if (active && enter) page.dataset.enter = enter;
+      else if (!active) delete page.dataset.enter;
+      page.classList.toggle("active", active);
     }
     syncDashboardPoll();
     if (useGravity) {
