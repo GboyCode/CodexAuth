@@ -22,6 +22,7 @@ export function renderAccountLogin(login = {}) {
   };
   els.accountLoginStatus.textContent = labels[login.state] || t((login.message || "").replace("登录并添加", "添加账号"));
   if (busy && els.addAccountDialog.open) els.addAccountDialog.close();
+  els.copyAccountLoginBtn.hidden = login.state !== "waiting" || login.canOpen !== true;
   els.openAccountLoginBtn.hidden = login.canOpen !== true;
   els.cancelAccountLoginBtn.hidden = login.canCancel !== true;
 }
@@ -41,7 +42,7 @@ export function wireLogin(render) {
   async function loginAccount() {
     els.loginAccountBtn.disabled = true;
     try {
-      const status = await api.loginAccount(els.displayNameInput.value);
+      const status = await api.loginAccount(els.displayNameInput.value, els.manualBrowser.checked);
       els.displayNameInput.value = "";
       renderAccountLogin(status);
     }
@@ -53,6 +54,19 @@ export function wireLogin(render) {
   els.loginAccountBtn.addEventListener("click", loginAccount);
   els.cancelAccountLoginBtn.addEventListener("click", async () => {
     try { renderAccountLogin(await api.cancelAccountLogin()); } catch (error) { showToast(error.message); }
+  });
+  els.copyAccountLoginBtn.addEventListener("click", async () => {
+    els.copyAccountLoginBtn.disabled = true;
+    try {
+      const url = await api.getAccountLoginLink();
+      if (state.accountLoginState !== "waiting") return;
+      await navigator.clipboard.writeText(url);
+      showToast(t("登录链接已复制，请在本机浏览器打开"));
+    } catch {
+      showToast(t("复制失败，请确认登录仍在等待并重试"));
+    } finally {
+      els.copyAccountLoginBtn.disabled = false;
+    }
   });
   els.openAccountLoginBtn.addEventListener("click", async () => {
     try { renderAccountLogin(await api.openAccountLogin()); } catch (error) { showToast(error.message); }

@@ -202,7 +202,8 @@ function installFixture(appVersion, platform = "win32") {
     deleteAccount: async (id) => { fixture.calls.push(["delete", id]); return copy(fixture.snapshot); },
     reauthAccount: async (id) => { fixture.calls.push(["reauth", id]); return copy(fixture.snapshot); },
     importCurrent: async (name) => { fixture.calls.push(["save", name]); return copy(fixture.snapshot); },
-    loginAccount: async (name) => { fixture.calls.push(["login", name]); fixture.snapshot.accountLogin = { state: "waiting", message: "请完成官方登录", canOpen: true, canCancel: true }; return copy(fixture.snapshot.accountLogin); },
+    getAccountLoginLink: async () => "https://auth.openai.com/example",
+    loginAccount: async (name, manual) => { fixture.manual = manual; fixture.calls.push(["login", name]); fixture.snapshot.accountLogin = { state: "waiting", message: "请完成官方登录", canOpen: true, canCancel: true }; return copy(fixture.snapshot.accountLogin); },
     cancelAccountLogin: async () => { fixture.snapshot.accountLogin = { state: "idle" }; return copy(fixture.snapshot.accountLogin); },
     openAccountLogin: async () => copy(fixture.snapshot.accountLogin),
     exportPortable: async (_password, scope) => {
@@ -508,11 +509,23 @@ async function run() {
     await click('#importBtn');
     assert.equal(await evaluate("document.querySelector('#addAccountDialog').open"), false);
     assert.deepEqual(await evaluate("panelFixture.calls.find(call => call[0] === 'save')"), ["save", "新备注"]);
-    await click('#addAccountBtn'); await click('#loginAccountBtn');
+    await click('#addAccountBtn');
+    assert.equal(await evaluate("document.querySelector('#manualBrowser').checked"), false);
+    await click('#manualBrowser');
+    await click('#loginAccountBtn');
+    assert.equal(await evaluate("panelFixture.manual"), true);
+    assert.equal(await evaluate("document.querySelector('#copyAccountLoginBtn').hidden"), false);
+    await evaluate("Object.defineProperty(navigator, 'clipboard', {value: {writeText: async url => {panelFixture.copied = url}}})");
+    await click('#copyAccountLoginBtn');
+    assert.equal(await evaluate("panelFixture.copied"), "https://auth.openai.com/example");
+    await evaluate("navigator.clipboard.writeText = async () => {throw Error('denied')}");
+    await click('#copyAccountLoginBtn');
+    assert.equal(await evaluate("document.querySelector('#copyAccountLoginBtn').disabled"), false);
     assert.equal(await evaluate("document.querySelector('#accountLoginPanel').hidden"), false);
     assert.equal(await evaluate("document.querySelector('#addAccountDialog').open"), false);
     assert.equal(await evaluate("panelFixture.snapshot.current.email"), "work@example.com");
     await click('#cancelAccountLoginBtn');
+    assert.equal(await evaluate("document.querySelector('#copyAccountLoginBtn').hidden"), true);
     assert.equal(await evaluate("document.querySelector('#accountLoginPanel').hidden"), true);
     await evaluate("panelFixture.snapshot.accountLogin = {state: 'done', message: '账号已添加，可在列表中选择切换；当前 Codex 登录未改变。'}; panelFixture.notify({scope: 'accounts'})");
     assert.equal(await evaluate("document.querySelector('#accountLoginPanel').hidden"), true, "success explanations do not remain on the page");

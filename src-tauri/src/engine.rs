@@ -252,7 +252,8 @@ impl Core {
                 self.menu()?;
                 return Ok(V::Null);
             }
-            "account:login-start" => return self.begin_login(id, None),
+            "account:login-start" => return self.begin_login(id, None, a[1] == true),
+            "account:login-link" => return self.login.link(),
             "account:login-open" => return self.reopen(),
             "account:login-cancel" => {
                 self.end_login("cancelled", "已取消登录。");
