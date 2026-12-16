@@ -349,7 +349,7 @@ fn standby_plan_jobs_are_isolated_serialized_and_leave_selection_unchanged() {
     info.version = None;
     f.core.tick_plans();
     let info = f.core.gravity_cli.as_mut().unwrap();
-    info.version = Some("1.5.30".into());
+    info.version = Some("1.5.22".into());
     fs::write(
         info.path.as_ref().unwrap(),
         r#"#!/bin/sh

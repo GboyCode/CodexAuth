@@ -18,6 +18,23 @@ function freshness(usage) {
   return usage?.checkedAt ? t("最近查询 {0}", formatDate(usage.checkedAt)) : t("暂无数据");
 }
 
+function paintPlan(element, tier, state, cli) {
+  const plan = gravityPlan(tier);
+  let title = plan ? tier : "";
+  let text = plan || "--";
+  if (!plan && state === "pending") {
+    text = title = t("查询中…");
+  } else if (!plan && state === "upgrade") {
+    text = t("需升级");
+    title = t("当前 agy 版本为 {0}，请升级到 1.5.22 或更高版本后刷新套餐。", cli?.version || t("版本未知"));
+  } else if (!plan && state === "unavailable") {
+    text = t("未获取");
+    title = t("暂未获取到套餐，可点「刷新」重试。");
+  }
+  setText(element, text);
+  element.title = title;
+}
+
 // Clone the empty shell before the first Codex read. Each platform owns its
 // own nodes so late refreshes cannot paint the other platform's dashboard.
 export function createGravityUsage(refresh) {
@@ -83,8 +100,7 @@ export function createGravityUsage(refresh) {
     return { element, update(account, index) {
       element.classList.toggle("active", Boolean(account.isActive));
       setText(name, state.overviewEmailsHidden ? t("账号 {0}", index + 1) : account.displayName || account.email || "Antigravity");
-      setText(plan, gravityPlan(account.tier) || "--");
-      plan.title = account.tier || plan.textContent;
+      paintPlan(plan, account.tier, account.planState, snapshot?.cli);
       const failure = failureFor(account);
       setText(note, [
         account.isActive && t("当前账号"),
@@ -130,8 +146,7 @@ export function createGravityUsage(refresh) {
     }
     renderQuotaWindows(view, geminiQuota(usage));
     const tier = active?.tier?.trim() || current?.tier?.trim();
-    setText(view.planType, gravityPlan(tier) || "--");
-    view.planType.title = tier || "";
+    paintPlan(view.planType, tier, active?.planState, cli);
     setText(view.quotaSource, next ? gravityUsageStatus(active) || freshness(usage) : t("读取中"));
     setText(view.creditsInfo, !next ? "" : !current?.signedIn ? t("请在账号页登录 Antigravity")
       : !canQuery ? t("请在账号页检查 agy CLI") : "Gemini");
@@ -173,7 +188,7 @@ export function createGravityUsage(refresh) {
     paint(snapshot);
     let refreshOutcome = null;
     try {
-      const latest = await refresh();
+      const latest = await refresh(snapshot?.cli?.supportsSilentUsage === false);
       if (!Array.isArray(latest?.accounts)) throw new Error(t("账号列表暂时不可用，请稍后重试。"));
       const list = latest.accounts;
       const unsaved = latest.current?.signedIn && !latest.activeAccountId && !list.some(a => a.isActive);

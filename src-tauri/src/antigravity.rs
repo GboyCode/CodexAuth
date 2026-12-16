@@ -808,7 +808,11 @@ impl Core {
         let accounts: Vec<V> = vault
             .accounts
             .iter()
-            .map(|a| vault::account_view(a, active_account_id))
+            .map(|a| {
+                let mut view = vault::account_view(a, active_account_id);
+                view["planState"] = json!(self.gravity_plans.state(a, &cli_info));
+                view
+            })
             .collect();
 
         Ok(json!({
@@ -1568,6 +1572,13 @@ impl Core {
         reply: Option<Answer>,
     ) {
         let outcome = result.and_then(|res| {
+            // Only a successful explicit refresh can bypass failure backoff.
+            // Completed plan lookups retain their normal daily cache.
+            if reply.is_some() && res.usage.is_ok() {
+                if let Some(id) = id.as_deref() {
+                    self.gravity_plans.allow_manual_retry(id);
+                }
+            }
             self.record_gravity_usage(id.as_deref(), &fingerprint, active, &res)?;
             Ok(json!({"usage":res.usage?,"accountId":id}))
         });

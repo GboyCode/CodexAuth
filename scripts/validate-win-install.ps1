@@ -22,6 +22,58 @@ function Invoke-Setup([string]$program, [string]$options) {
     if ($process.ExitCode -ne 0) { throw "Setup failed with code $($process.ExitCode)" }
 }
 
+# Exercise the installed GUI executable with piped stdin, as agy's Windows
+# status line does. A direct invocation of the debug exe misses cmd quoting.
+function Test-PlanCallback {
+    $profileDir = Join-Path $env:RUNNER_TEMP 'usage-probe-test & spaces'
+    New-Item -ItemType Directory -Path $profileDir | Out-Null
+    Copy-Item 'src-tauri/src/antigravity/plan-status.cmd' $profileDir
+    $result = Join-Path $profileDir '.capyswitch-plan'
+    $start = [Diagnostics.ProcessStartInfo]::new($env:ComSpec)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.WorkingDirectory = $profileDir
+    $start.RedirectStandardInput = $true
+    $start.StandardInputEncoding = [Text.UTF8Encoding]::new($false)
+    $start.RedirectStandardError = $true
+    $start.Environment['HOME'] = $profileDir
+    $start.Environment['USERPROFILE'] = $profileDir
+    $start.Environment['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'] = '1'
+    $start.Environment['CAPYSWITCH_STATUS_EXE'] = $exe
+    $start.Environment['CAPYSWITCH_EXPECTED_IDENTITY'] = [Convert]::ToHexString(
+        [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes('fixture@example.test'))).ToLowerInvariant()
+    $start.ArgumentList.Add('/d')
+    $start.ArgumentList.Add('/c')
+    # Compare the old quoted argv with the single-token command. Whether the
+    # old form works depends on how the shell's caller escapes its arguments.
+    $start.ArgumentList.Add('.\plan-status.cmd')
+    foreach ($case in @(
+        @{legacy=$true; email='fixture@example.test'},
+        @{legacy=$false; email='different@example.test'},
+        @{legacy=$false; email='fixture@example.test'}
+    )) {
+        $email = $case.email
+        $start.ArgumentList[2] = if ($case.legacy) { '"%CAPYSWITCH_STATUS_EXE%" --capyswitch-plan-status' } else { '.\plan-status.cmd' }
+        $child = [Diagnostics.Process]::Start($start)
+        try {
+            $child.StandardInput.Write((@{email=$email; plan_tier='Pro'} | ConvertTo-Json -Compress))
+            $child.StandardInput.Close()
+        } catch {
+            if (!$case.legacy) { throw }
+        }
+        if (!$child.WaitForExit(10000)) { $child.Kill($true); throw 'Status command timed out' }
+        if ($case.legacy) {
+            Write-Host "Legacy quoted callback returned a plan: $(Test-Path $result)"
+            if (Test-Path $result) { Remove-Item -LiteralPath $result }
+            continue
+        }
+        if ($child.ExitCode -ne 0) { throw 'Failed to run installed status callback' }
+        if ($email -eq 'different@example.test' -and (Test-Path $result)) { throw 'Plan attributed to wrong user' }
+    }
+    if ((Get-Content $result -Raw) -cne 'Google AI Pro') { throw 'No verified plan from status callback' }
+    Write-Host 'Installed Windows plan callback validated via cmd /c and piped JSON'
+}
+
 # An explicitly selected CodexAuth folder must be rejected before any file or registration changes.
 $originalDir = Join-Path $env:RUNNER_TEMP 'Original CodexAuth'
 New-Item -ItemType Directory -Path $originalDir | Out-Null
@@ -63,6 +115,7 @@ foreach ($lang in @('en', 'zh-CN')) {
     $before = (Get-FileHash $index).Hash
     Invoke-Setup $installer $options
     if ((Get-Item $registration).GetValue('') -ne $destination -or !(Test-Path $exe)) { throw 'Lost custom path' }
+    if ($lang -eq 'en') { Test-PlanCallback }
     if ((Get-FileHash $index).Hash -ne $before -or (Get-FileHash $blob).Hash -ne $original) { throw 'Setup edited account data' }
     if ((Get-Item $setup).GetValue('PendingLanguage') -ne $lang) { throw 'Missing installer language' }
     Invoke-Setup $exe '--verify-store'

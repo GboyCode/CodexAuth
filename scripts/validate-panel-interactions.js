@@ -879,7 +879,13 @@ async function run() {
     await evaluate("panelFixture.gravityAuth.accounts[1].tier = null; panelFixture.notify({scope: 'gravity'})");
     await settle();
     assert.deepEqual(await page.locator("#gravityAllAccountsGrid .plan-badge").allTextContents(), ["PRO", "--"]);
-    await evaluate("panelFixture.gravityAuth.accounts[1].tier = 'Google AI Ultra'");
+    for (const [state, label] of [["pending", "查询中…"], ["unavailable", "未获取"], ["upgrade", "需升级"]]) {
+      await evaluate(`panelFixture.gravityAuth.accounts[1].planState = '${state}'; panelFixture.notify({scope: 'gravity'})`);
+      await settle();
+      assert.deepEqual(await page.locator("#gravityAllAccountsGrid .plan-badge").allTextContents(), ["PRO", label]);
+      assert.equal(await page.textContent("#gravityPlanType"), "PRO");
+    }
+    await evaluate("panelFixture.gravityAuth.accounts[1].tier = 'Google AI Ultra'; delete panelFixture.gravityAuth.accounts[1].planState");
     await click("#gravityOverviewRefreshBtn");
     assert.equal(await evaluate("panelFixture.calls.filter(c => c[0] === 'gravity-auth-usage').length"), 3);
     assert.deepEqual(

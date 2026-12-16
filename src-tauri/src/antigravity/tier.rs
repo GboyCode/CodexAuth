@@ -96,6 +96,16 @@ fn session(credential: &cred::NativeCredential, now: i64) -> Option<Zeroizing<St
 }
 
 fn plan_command(exe: &Path, home: &Path, settings: &Value) -> Option<CommandBuilder> {
+    // agy invokes cmd /c on Windows. Quoted executable paths embedded in
+    // the command can be escaped as \" by the caller, which cmd treats
+    // literally. Keep the status command a single token, with no PATH lookup.
+    if cfg!(windows) {
+        fs::write(
+            home.join("plan-status.cmd"),
+            include_bytes!("plan-status.cmd"),
+        )
+        .ok()?;
+    }
     // ConPTY starts executables directly. Use a fixed command and a private
     // CLI settings file for batch launchers, never interpolate JSON into cmd.
     if cfg!(windows)
@@ -124,7 +134,12 @@ fn plan_command(exe: &Path, home: &Path, settings: &Value) -> Option<CommandBuil
     let mut command = CommandBuilder::new(exe);
     command.env_clear();
     command.arg("--settings");
-    command.arg(settings.to_string());
+    if cfg!(windows) {
+        fs::write(home.join("plan-settings.json"), settings.to_string()).ok()?;
+        command.arg(r".\plan-settings.json");
+    } else {
+        command.arg(settings.to_string());
+    }
     Some(command)
 }
 
@@ -156,7 +171,7 @@ fn probe(
     let home = sandbox.path();
     let _token = cli::stage_token(home, login).ok()?;
     let callback = if cfg!(windows) {
-        r#""%CAPYSWITCH_STATUS_EXE%" --capyswitch-plan-status"#
+        r".\plan-status.cmd"
     } else {
         r#""$CAPYSWITCH_STATUS_EXE" --capyswitch-plan-status"#
     };
@@ -319,12 +334,45 @@ pub struct PlanQueue {
 }
 
 impl PlanQueue {
+    pub(super) fn state(
+        &self,
+        row: &vault::VaultAccount,
+        cli: &cli::CliInfo,
+    ) -> Option<&'static str> {
+        if row.tier.is_some() || row.usage_error.is_some() || row.usage.is_none() {
+            return None;
+        }
+        if cli.installed && !cli.supports_silent_usage {
+            return Some("upgrade");
+        }
+        if self.running.as_ref().is_some_and(|job| job.id == row.id)
+            || self
+                .pending
+                .iter()
+                .any(|p| p.id == row.id && p.retry_at.is_none())
+        {
+            return Some("pending");
+        }
+        if self.retry.contains_key(&row.id)
+            || row.email.is_none()
+            || self.pending.iter().any(|p| p.id == row.id)
+        {
+            return Some("unavailable");
+        }
+        None
+    }
+
+    pub(super) fn allow_manual_retry(&mut self, id: &str) {
+        self.retry.remove(id);
+    }
+
     pub(super) fn queue(&mut self, row: &vault::VaultAccount, now: i64) {
         if row.email.is_none()
             || row.usage_error.is_some()
-            || row
-                .tier_checked_at
-                .is_some_and(|t| (0..DAY).contains(&(now.saturating_sub(t))))
+            || (row.tier.is_some()
+                && row
+                    .tier_checked_at
+                    .is_some_and(|t| (0..DAY).contains(&(now.saturating_sub(t)))))
             || self.retry.get(&row.id).is_some_and(|t| now < *t)
             || self.running.as_ref().is_some_and(|job| job.id == row.id)
         {
@@ -384,6 +432,7 @@ impl Core {
         }
         let Some(plan) = plan else {
             self.gravity_plans.retry.insert(job.id, ms() + 3_600_000);
+            self.emit_gravity_changed();
             return;
         };
         row.tier = Some(plan.into());
@@ -420,13 +469,9 @@ impl Core {
         let Some(info) = &self.gravity_cli else {
             return;
         };
-        if !info.installed
-            || !info
-                .version
-                .as_deref()
-                .and_then(cli::parse_semver)
-                .is_some_and(|v| v >= (1, 5, 30))
-        {
+        // The status line is optional. Attempt it on silent-capable builds
+        // instead of rejecting clients older than our original test version.
+        if !info.installed || info.version.is_none() || !info.supports_silent_usage {
             return;
         }
         let Some(exe) = info.path.as_deref().map(PathBuf::from) else {
@@ -460,6 +505,7 @@ impl Core {
             .and_then(|credential| session(&credential, now));
         let Some(login) = login else {
             self.gravity_plans.defer_once(pending, now);
+            self.emit_gravity_changed();
             return;
         };
         self.gravity_plans.retry.retain(|_, t| *t > now);
@@ -495,6 +541,7 @@ mod tests {
             concat!(
                 "@echo off\r\n",
                 "if not exist .gemini\\antigravity-cli\\settings.json exit /b 1\r\n",
+                "if not exist plan-status.cmd exit /b 1\r\n",
                 "if not \"%AGY_CLI_FORCE_FILE_TOKEN_STORAGE%\"==\"1\" exit /b 1\r\n",
                 "> .capyswitch-plan echo Pro\r\n",
             ),
@@ -560,11 +607,18 @@ mod tests {
         assert_eq!(queue.pending.len(), 1);
         queue.pending.clear();
         account.tier_checked_at = Some(1);
+        // A timestamp alone is not a cached plan.
+        queue.queue(&account, 3);
+        assert!(queue.pending.pop_front().is_some());
+        account.tier = Some("Free".into());
         queue.queue(&account, DAY);
         assert!(queue.pending.is_empty());
         queue.retry.insert(account.id.clone(), DAY + 100);
         queue.queue(&account, DAY + 1);
         assert!(queue.pending.is_empty());
+        queue.allow_manual_retry(&account.id);
+        queue.queue(&account, DAY + 2);
+        assert!(queue.pending.pop_front().is_some());
         queue.queue(&account, DAY + 100);
         let pending = queue.pending.pop_front().unwrap();
         assert_eq!(pending.id, account.id);
