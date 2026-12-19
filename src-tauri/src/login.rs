@@ -218,8 +218,22 @@ impl Core {
                 .is_none_or(|i| self.store.rows()[i]["id"] != *id)
         });
         let auth = current.filter(|_| same).unwrap_or(incoming);
+        // Remember the identity before `save_batch` consumes the Auth so the
+        // subscription lookup below can address the row it just wrote.
+        let saved_key = auth.key().to_string();
         self.store
             .save_batch(vec![(auth, self.login.label.clone(), !same, false)], false)?;
+        // Pull the subscription expiry as soon as the account lands. Without
+        // this the new row keeps `subscription` empty until the next
+        // background sweep and the UI shows "expires unknown" for up to a
+        // full scheduling period. `subscription` owns its freshness cache and
+        // retry back-off, so a re-login of a known account costs no request.
+        if let Some(i) = self.store.find(&saved_key) {
+            let new_id = text(&self.store.rows()[i]["id"]);
+            if !new_id.is_empty() {
+                let _ = self.subscription(&new_id);
+            }
+        }
         self.login = Login {
             id: self.login.id,
             status: json!({"state":"done","reauthMismatch":mismatch,"alreadyActive":same}),

@@ -355,6 +355,12 @@ impl Core {
                 json!({"refreshed":local,"available":null,"reason":if local{"额度已刷新"}else{&e.message}})
             }
         };
+        // Manual and scheduled quota refreshes also top up the subscription
+        // expiry, so a newly added account shows `expires on ...` without
+        // waiting for the next background subscription sweep. `subscription`
+        // keeps its own cache and bail-out guards, so this stays a no-op when
+        // the stored value is still fresh.
+        let _ = self.subscription(id);
         self.changed();
         Ok(out)
     }
