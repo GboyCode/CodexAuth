@@ -94,7 +94,10 @@ export function wireRows(refresh) {
     button.disabled = true;
     const restartAfterSwitch = widgetState.snapshot?.settings?.restartAfterSwitch !== false;
     try {
-      const result = await api.switchAccount(accountId, { restartCodex: restartAfterSwitch });
+      const resume = document.getElementById("resumeTasks");
+      const options = resume.checked ? { restartCodex: true, resumeTasks: true } : { restartCodex: restartAfterSwitch };
+      resume.checked = false;
+      const result = await api.switchAccount(accountId, options);
       if (result?.canceled) {
         button.textContent = previous;
         button.disabled = false;
@@ -102,7 +105,8 @@ export function wireRows(refresh) {
       }
       button.removeAttribute("aria-busy");
       await refresh(true);
-      showToast(restartAfterSwitch ? t("已切换并重启 Codex") : t("已切换账号"));
+      showToast(result?.autoRecovery?.state === "resuming" ? t("已切换账号，正在核对原任务。")
+        : options.restartCodex ? t("已切换并重启 Codex") : t("已切换账号"));
     } catch (error) {
       button.textContent = previous;
       button.disabled = false;

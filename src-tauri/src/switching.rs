@@ -222,77 +222,35 @@ impl Core {
         }
         Ok(true)
     }
-    pub fn remove_or_reauth(
-        &mut self,
-        id: &str,
-        reauth: bool,
-        confirmed_active: bool,
-    ) -> Result<()> {
+    pub fn reauth(&mut self, id: &str, confirmed_active: bool) -> Result<()> {
         let pos = self.store.pos(id)?;
-        let row = self.store.rows()[pos].clone();
-        let k = key(&row["identity"]);
+        let k = key(&self.store.rows()[pos]["identity"]);
         let active = self.store.current().is_ok_and(|a| a.key() == k);
         if active != confirmed_active {
             return Err("当前登录已改变，已停止操作。".into());
         }
-        if reauth && !active {
+        if !active {
             return self.begin_login("", Some(id.to_owned())).map(|_| ());
         }
         self.store.writable()?;
-        let mut changes = vec![];
-        if active {
-            self.stop_client(false)?;
-            self.stopped()?;
-            if reauth {
-                self.store.configure()?
-            }
-            let raw = read(&self.store.home.join("auth.json"))?;
-            if raw
-                .as_ref()
-                .is_some_and(|s| !Auth::parse(s.clone()).is_ok_and(|a| a.key() == k))
-                || active && raw.is_none()
-            {
-                return Err("当前登录已改变，已停止操作。".into());
-            }
-            if let Some(s) = raw {
-                self.store.backup("before-logout", &s)?;
-                changes.push(Change::new("auth.json", Some(s), None))
-            }
-        } else if self.store.current().is_ok_and(|a| a.key() == k) {
-            return Err("当前登录已改变，已取消删除。".into());
+        self.stop_client(false)?;
+        self.stopped()?;
+        self.store.configure()?;
+        let raw =
+            read(&self.store.home.join("auth.json"))?.ok_or("当前登录已改变，已取消操作。")?;
+        if Auth::parse(raw.clone())?.key() != k {
+            return Err("当前登录已改变，已取消操作。".into());
         }
+        self.store.backup("before-logout", &raw)?;
         let mut idx = self.store.index.clone();
-        if reauth {
-            let r = &mut idx["accounts"][pos];
-            r["needsReauth"] = json!(true);
-            r["reauthReason"] = json!("已清除当前本地登录，请在 Codex App 完成官方登录。");
-            r["reauthMarkedAt"] = now();
-            r["lastReauthStartedAt"] = now();
-            idx["activeAccountId"] = json!(id);
-        } else {
-            idx["accounts"].as_array_mut().unwrap().remove(pos);
-            if idx["activeAccountId"] == id {
-                idx["activeAccountId"] = V::Null
-            }
-            let deleted = idx["deletedIdentityKeys"].as_array_mut().ok_or(BAD)?;
-            if !deleted.contains(&json!(k)) {
-                deleted.push(json!(k))
-            }
-        }
-        if active {
-            self.apply(changes, idx)?
-        } else {
-            self.store.edit(|v| {
-                *v = idx;
-                Ok(())
-            })?
-        }
-        if !reauth {
-            replace(&self.store.blob(id), None)?
-        }
-        if active {
-            self.start_client()?;
-        }
+        let row = &mut idx["accounts"][pos];
+        row["needsReauth"] = json!(true);
+        row["reauthReason"] = json!("已清除当前本地登录，请在 Codex App 完成官方登录。");
+        row["reauthMarkedAt"] = now();
+        row["lastReauthStartedAt"] = now();
+        idx["activeAccountId"] = json!(id);
+        self.apply(vec![Change::new("auth.json", Some(raw), None)], idx)?;
+        self.start_client()?;
         Ok(())
     }
 }

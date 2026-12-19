@@ -17,6 +17,14 @@ fn running(name: &str) -> Result<bool> {
 }
 impl Core {
     pub fn stopped(&self) -> Result<()> {
+        #[cfg(all(test, windows))]
+        if let Some(desktop) = &self.recovery.desktop {
+            return if desktop.running.get() {
+                Err("client running".into())
+            } else {
+                Ok(())
+            };
+        }
         if self.store.profile.isolated {
             return if cfg!(test) {
                 Ok(())
@@ -36,6 +44,11 @@ impl Core {
         Ok(())
     }
     pub fn stop_client(&mut self, _interactive: bool) -> Result<bool> {
+        #[cfg(all(test, windows))]
+        if let Some(desktop) = &self.recovery.desktop {
+            desktop.running.set(false);
+            return Ok(true);
+        }
         if self.login.busy() || self.store.profile.isolated {
             return Err("请先完成或取消面板中的账号登录，再切换或重启 Codex。".into());
         }
@@ -76,6 +89,11 @@ impl Core {
         self.stopped()
     }
     pub fn start_client(&self) -> Result<V> {
+        #[cfg(all(test, windows))]
+        if let Some(desktop) = &self.recovery.desktop {
+            desktop.running.set(true);
+            return Ok(json!({"ok":true}));
+        }
         if self.store.profile.isolated {
             return Err("隔离环境禁止启动 Codex。".into());
         }

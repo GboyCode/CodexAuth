@@ -64,17 +64,24 @@ export function renderSettings(snapshot) {
   const labels = { checking: t("检查中"), countdown: t("即将切换"), waiting: t("等待中"), switching: t("切换中"), resuming: t("恢复中"), attention: t("需处理") };
   els.autoRecoverySummary.textContent = supported && !enabled ? t("自动切换：关闭")
     : t("自动切换：{0}", !supported ? t("不支持") : labels[recovery?.state] || t("开启"));
-  const showNotice = supported && enabled && recovery?.message && !["disabled", "watching"].includes(recovery.state);
+  const showNotice = supported && (enabled || recovery?.manual) && recovery?.message && !["disabled", "watching"].includes(recovery.state);
   els.recoveryNotice.hidden = !showNotice;
   els.recoveryNotice.textContent = showNotice ? t(recovery.message) : "";
   els.autoRecoveryStatus.hidden = supported && !showNotice;
   els.autoRecoveryStatus.textContent = !supported ? t("自动切换与续任务仅支持 Windows 桌面版。") : showNotice ? t(recovery.message) : "";
-  els.switchEffect.textContent = snapshot?.settings?.restartAfterSwitch !== false
-    ? t("切换账号将重启 Codex") : t("切换后需手动重启 Codex 才能生效");
+  renderSwitchHint(snapshot);
   document.dispatchEvent(new Event("settingschange"));
 }
 
+function renderSwitchHint(snapshot) {
+  els.switchEffect.textContent = document.getElementById("resumeTasks").checked
+    ? t("重启后仅续做最近 30 分钟内额度或登录中断的任务")
+    : snapshot?.settings?.restartAfterSwitch !== false
+      ? t("切换账号将重启 Codex") : t("切换后需手动重启 Codex 才能生效");
+}
+
 export function wireSettings(render) {
+  document.getElementById("resumeTasks").addEventListener("change", () => renderSwitchHint(state.snapshot));
   function bindOptions(inputs, key) {
     inputs.forEach((input) => input.addEventListener("change", async () => {
       if (!input.checked) return;

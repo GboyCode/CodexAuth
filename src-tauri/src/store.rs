@@ -293,6 +293,7 @@ impl Store {
             data::mkdir(&self.root.join(dir))?
         }
         if self.last.is_some() {
+            self.finish_purge()?;
             data::backup(&self.root)?
         } else {
             self.rebuild()?

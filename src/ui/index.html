@@ -117,7 +117,13 @@
           <button id="openAccountLoginBtn" class="ghost-btn" type="button" hidden data-i18n="重新打开登录页">重新打开登录页</button>
           <button id="cancelAccountLoginBtn" class="ghost-btn" type="button" hidden data-i18n="取消登录">取消登录</button>
         </section>
-        <p id="switchEffect" class="action-hint" data-i18n="切换账号将重启 Codex">切换账号将重启 Codex</p>
+        <div class="action-hint switch-options">
+          <span id="switchEffect" data-i18n="切换账号将重启 Codex">切换账号将重启 Codex</span>
+          <label class="resume-option" data-i18n-title="仅本次。重启 Codex，继续最近 30 分钟内因额度用尽或登录失效中断的任务。" title="仅本次。重启 Codex，继续最近 30 分钟内因额度用尽或登录失效中断的任务。">
+            <input type="checkbox" id="resumeTasks" autocomplete="off" />
+            <span data-i18n="本次换号后续任务">本次换号后续任务</span>
+          </label>
+        </div>
         <div class="account-list scrolling-cards" id="accountList" role="region" aria-labelledby="savedAccountsTitle" tabindex="0"></div>
       </section>
 
@@ -246,7 +252,7 @@
       <button id="accountDetailsBtn" type="button" data-i18n="查看详情">查看详情</button>
       <button id="renameAccountBtn" type="button" data-i18n="重命名">重命名</button>
       <button id="reauthAccountBtn" type="button" data-i18n="重新登录">重新登录</button>
-      <button id="deleteAccountBtn" class="menu-danger" type="button" data-i18n="删除账号">删除账号</button>
+      <button id="deleteAccountBtn" class="menu-danger" type="button" data-i18n="清除本机账号…">清除本机账号…</button>
     </div>
     <div id="gravityAuthMenu" class="action-menu" popover aria-label="账号操作" data-i18n-aria-label="账号操作">
       <button id="gravityAuthMenuUsage" type="button" data-i18n="刷新额度">刷新额度</button>
@@ -461,6 +467,20 @@
           <button id="renameOk" value="ok" class="primary-btn" data-i18n="保存">保存</button>
         </div>
       </form>
+    </dialog>
+    <dialog id="purgeDialog" class="confirm-dialog" aria-labelledby="purgeTitle" aria-describedby="purgeBody">
+      <div class="dialog-content">
+        <h3 id="purgeTitle"></h3>
+        <p id="purgeBody" role="status"></p>
+        <label id="purgeChallenge">
+          <span id="purgeLabel"></span>
+          <input id="purgeInput" class="dialog-input" autocomplete="off" spellcheck="false" maxlength="12" />
+        </label>
+        <div class="dialog-actions">
+          <button id="purgeCancel" type="button" class="ghost-btn" autofocus data-i18n="取消">取消</button>
+          <button id="purgeCommit" type="button" class="danger-btn" disabled data-i18n="永久清除">永久清除</button>
+        </div>
+      </div>
     </dialog>
     <dialog id="confirmDialog" class="confirm-dialog" aria-labelledby="confirmTitle" aria-describedby="confirmBody">
       <form method="dialog">

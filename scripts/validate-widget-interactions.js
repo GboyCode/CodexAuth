@@ -47,7 +47,8 @@ function installFixture() {
       fixture.snapshot.accounts = ids.map((id) => fixture.snapshot.accounts.find((account) => account.id === id));
       return fixture.snapshot;
     },
-    switchAccount: (id) => new Promise((resolve) => {
+    switchAccount: (id, options) => new Promise((resolve) => {
+      fixture.options = options;
       fixture.switches.push(id);
       fixture.finishSwitch = resolve;
     }),
@@ -229,7 +230,11 @@ async function run() {
       document.querySelector('#toast').classList.remove('show');
       const canceledButton = rows()[0].querySelector('button');
       const previousLabel = canceledButton.textContent;
+      const resume = document.querySelector('#resumeTasks');
+      resume.click();
       canceledButton.click();
+      check(!resume.checked && widgetFixture.options.resumeTasks && widgetFixture.options.restartCodex,
+        'resume is a one-shot option and requires restart');
       widgetFixture.finishSwitch({ canceled: true });
       await new Promise(resolve => setTimeout(resolve, 0));
       check(!canceledButton.disabled && !canceledButton.hasAttribute('aria-busy') && canceledButton.textContent === previousLabel,

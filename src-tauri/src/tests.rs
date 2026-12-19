@@ -175,7 +175,11 @@ fn store_compatibility() {
     let s = call(&e, "state:get", json!([false]));
     assert_eq!(s["accounts"][1]["displayName"], "test");
     assert_eq!(s["settings"]["language"], "en");
-    let deleted = call(&e, "account:delete", json!([ids[0]]));
+    let deleted = call(
+        &e,
+        "account:delete",
+        json!([ids[0], {"active":false,"confirmation":"确认清除"}]),
+    );
     assert_eq!(deleted["accounts"].as_array().unwrap().len(), 1);
     assert_eq!(fs::read_to_string(&live).unwrap(), auth("B"));
     call(&e, "shutdown", json!([]));

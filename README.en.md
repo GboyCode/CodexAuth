@@ -169,6 +169,12 @@ If a saved account's refresh token becomes invalid, the app can start a reauth f
 
 This does not bypass or replace official login. The real login still happens inside Codex App.
 
+### Resume after a manual switch and clear a local account
+
+- Opt in per switch from the panel or widget. Confirm the destination and task count before restarting Codex. Only eligible quota or sign-in interruptions from the last 30 minutes can resume.
+- Clearing a local account requires a second, typed confirmation. Clearing the active account closes Codex and removes the matching `auth.json` without creating a logout backup. Clearing a standby account leaves the current login intact.
+- This operation removes matching vault entries and identifiable backups. It cannot revoke remote sessions. Sign out of all devices if credentials may have been exposed.
+
 ### Automatic Switching and Continuation
 
 The optional recovery toggle is off by default. Every 3 seconds it checks local tasks for new quota failures, revoked login interruptions or goals in `usageLimited`. A nearly empty widget estimate alone does not trigger switching.

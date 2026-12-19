@@ -36,13 +36,18 @@ pub struct Recovery {
     retry: i64,
     #[cfg(test)]
     quotas: Option<V>,
+    #[cfg(all(test, windows))]
+    pub desktop: Option<crate::windows_bridge::SimulatedDesktop>,
 }
 impl Recovery {
     pub fn counting(&self) -> bool {
         self.warning.is_some()
     }
+    pub fn manual(&self) -> bool {
+        self.journal["pending"]["manual"] == true
+    }
     pub fn status(&self, enabled: bool) -> V {
-        if !enabled {
+        if !enabled && self.status["manual"] != true {
             json!({"state":"disabled","message":"自动切换已关闭。"})
         } else if self.status.is_null() {
             json!({"state":"watching","message":"正在监听额度耗尽的任务。"})
@@ -95,8 +100,20 @@ fn pending_switch(
     })
 }
 
+fn manual_jobs(jobs: Vec<V>, handled: &V) -> Vec<V> {
+    jobs.into_iter()
+        .filter(|j| {
+            j["switchOnly"] != true
+                && j["phase"] == "waiting"
+                && !handled
+                    .as_array()
+                    .is_some_and(|items| items.contains(&json!(jobs::id(j))))
+        })
+        .collect()
+}
+
 fn fallback_jobs(p: &V, q: &V) -> Option<V> {
-    if quota::available(q) != Some(false) {
+    if p["manual"] == true || quota::available(q) != Some(false) {
         return None;
     }
     let jobs: Vec<_> = p["jobs"]
@@ -205,7 +222,8 @@ impl Core {
             Ok(j) => {
                 self.recovery.journal = j;
                 self.recovery.generation = self.signal.load(Ordering::SeqCst);
-                if self.store.setting("autoSwitchOnLimit") != true {
+                // A one-shot manual request is never replayed on application startup.
+                if self.recovery.manual() || self.store.setting("autoSwitchOnLimit") != true {
                     self.invalidate()?
                 }
             }
@@ -265,7 +283,7 @@ impl Core {
     pub fn assert_active(&self, id: &str) -> Result<()> {
         self.store.writable()?;
         if self.store.profile.isolated
-            || self.store.setting("autoSwitchOnLimit") != true
+            || (!self.recovery.manual() && self.store.setting("autoSwitchOnLimit") != true)
             || self.signal.load(Ordering::SeqCst) != self.recovery.generation
             || self.store.index["activeAccountId"] != id
             || self.store.current()?.key()
@@ -276,6 +294,11 @@ impl Core {
         Ok(())
     }
     fn cutoff(&self) -> Result<i64> {
+        if self.recovery.manual() {
+            return self.recovery.journal["pending"]["cutoff"]
+                .as_i64()
+                .ok_or_else(|| UNKNOWN.into());
+        }
         let i = self.store.pos(text(&self.store.index["activeAccountId"]))?;
         let enabled = self
             .store
@@ -582,11 +605,85 @@ impl Core {
         self.status("resuming", "已切换账号，正在核对原任务。");
         Ok(())
     }
+    // Manual switching authorizes only the chosen account and this batch.
+    // It never enables automatic account selection or spends reset credits.
+    pub fn switch_and_resume(&mut self, target: &str) -> Result<bool> {
+        if self.store.profile.isolated || self.login.busy() || self.recovery.journal.is_null() {
+            return Err(UNKNOWN.into());
+        }
+        let source = text(&self.store.index["activeAccountId"]).to_owned();
+        let i = self.store.pos(&source)?;
+        let dest = &self.store.rows()[self.store.pos(target)?];
+        if target == source
+            || dest["needsReauth"] == true
+            || self.store.current()?.key() != key(&self.store.rows()[i]["identity"])
+        {
+            return Err(UNKNOWN.into());
+        }
+        self.recovery.generation = self.signal.load(Ordering::SeqCst);
+        let cutoff = time(&self.store.rows()[i]["lastSwitchedAt"]).max(ms() - 30 * 60_000);
+        let jobs = manual_jobs(
+            self.scan_jobs(cutoff, false)?,
+            &self.recovery.journal["handled"],
+        );
+        if jobs.is_empty() {
+            if !self.confirm(
+                self.tr("没有找到可续做的任务。", "No eligible tasks found."),
+                self.tr("最近 30 分钟内没有可恢复的额度或登录中断。是否只切换并重启 Codex？",
+                        "No eligible quota or sign-in failures in the last 30 minutes. Switch and restart Codex only?"),
+                self.tr("仅切换", "Switch only"),
+            )? { return Ok(false); }
+            return self.switch(target, true, false);
+        }
+        let name = text(&dest["displayName"]);
+        let message = if self.store.setting("language") == "en" {
+            format!("Switch to {name} and resume {} task(s)?", jobs.len())
+        } else {
+            format!("切换到 {name} 并继续 {} 个任务？", jobs.len())
+        };
+        if !self.confirm(&message,
+            self.tr("将重启 Codex，并用新账号在原会话中发送继续指令。请确认新账号可以访问这些任务的上下文。",
+                    "Codex will restart and send a continuation in the original threads. Confirm that the new account may access their context."),
+            self.tr("切换并续做", "Switch and resume"))? {
+            return Ok(false);
+        }
+        let batch = V::Array(jobs);
+        let mut pending = pending_switch(
+            &V::Null,
+            &source,
+            target,
+            &batch,
+            &json!(cutoff),
+            cutoff,
+            false,
+        );
+        pending["manual"] = json!(true);
+        self.recovery.journal["pending"] = pending;
+        let result = (|| {
+            self.assert_active(&source)?;
+            // automatic_stop validates all turns again before closing the client.
+            self.switch(target, true, true)?;
+            let mut next = self.recovery.journal.clone();
+            next["pending"]["stage"] = json!("switched");
+            next["pending"]["createdAt"] = json!(ms());
+            remember(&mut next, &batch)?;
+            atomic(&self.store.root.join(PATH), &next.to_string())?;
+            self.recovery.journal = next;
+            self.status("resuming", "已切换账号，正在核对原任务。");
+            self.recovery.status["manual"] = json!(true);
+            Ok(true)
+        })();
+        if result.is_err() {
+            self.recovery.journal["pending"] = V::Null;
+        }
+        result
+    }
+
     fn resume(&mut self) -> Result<()> {
         let p = self.recovery.journal["pending"].clone();
         let id = text(&p["targetId"]);
         if p["stage"] != "switched"
-            || p["enabledAt"] != *self.store.setting("autoSwitchEnabledAt")
+            || (p["manual"] != true && p["enabledAt"] != *self.store.setting("autoSwitchEnabledAt"))
             || self.store.index["activeAccountId"] != id
             || !(0..=120000).contains(&ms().saturating_sub(p["createdAt"].as_i64().unwrap_or(0)))
         {
@@ -693,6 +790,7 @@ impl Core {
         if self.recovery.journal.is_null() || ms() < self.recovery.retry {
             return;
         }
+        let manual = self.recovery.manual();
         let pending = !self.recovery.journal["pending"].is_null();
         let result = if self.recovery.counting() {
             self.countdown()
@@ -716,6 +814,9 @@ impl Core {
                 };
             self.status("waiting", if waiting { &e.message } else { UNKNOWN })
         }
+        if manual && self.recovery.status.is_object() {
+            self.recovery.status["manual"] = json!(true);
+        }
     }
 }
 fn same_goal(g: &V, other: Option<&V>) -> bool {
@@ -730,6 +831,47 @@ fn same_goal(g: &V, other: Option<&V>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn manual_selection_filters_ended_cancelled_old_and_handled_jobs() {
+        let mk = |id: &str, status: &str, error: V, at: i64| {
+            jobs::from_turn(
+                "thread",
+                &json!({"status":status,"id":id,"completedAt":at,"error":error}),
+                &V::Null,
+                true,
+                9000,
+            )
+        };
+        let limit = json!({"codexErrorInfo":"usageLimitExceeded"});
+        let expired = json!({"codexErrorInfo":"unauthorized","message":"Your access token could not be refreshed because your refresh token was revoked."});
+        let turns = [
+            mk("cancelled", "interrupted", V::Null, 11),
+            mk("old", "failed", limit.clone(), 8),
+            mk("finished", "completed", V::Null, 11),
+            mk("handled", "failed", limit.clone(), 12),
+            mk(
+                "unexpected",
+                "failed",
+                json!({"message":"network error"}),
+                14,
+            ),
+            mk("quota", "failed", limit, 11),
+            mk("login", "failed", expired, 12),
+        ];
+        let jobs = manual_jobs(
+            turns.into_iter().flatten().collect(),
+            &json!(["thread:handled"]),
+        );
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[0]["turnId"], "quota");
+        assert_eq!(jobs[1]["authRevoked"], true);
+        assert!(fallback_jobs(
+            &json!({"manual":true,"jobs":jobs}),
+            &json!({"allowed":false})
+        )
+        .is_none());
+    }
+
     #[test]
     fn fallback_only_retries_waiting_jobs_and_never_loops() {
         let q = json!({"allowed":false});
@@ -1055,5 +1197,111 @@ mod replay {
             core.recovery.journal["handled"],
             json!(["t:turn", "t:second"])
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod manual_replay {
+    use super::*;
+    use crate::{engine::Profile, tests::auth, windows_bridge::SimulatedDesktop};
+    use std::{fs, sync::mpsc};
+
+    // The simulated desktop replaces process control, dialogs and pipe I/O.
+    // The account store, transactions, SQLite reads and scheduler are real.
+    fn fixture() -> (tempfile::TempDir, Core, String) {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = Profile {
+            app_data: tmp.path().join("app"),
+            home: tmp.path().join("home"),
+            isolated: false,
+            verify: false,
+            vault: None,
+        };
+        let mut core = Core::new(None, profile, mpsc::channel().0, Default::default());
+        let desktop = SimulatedDesktop::default();
+        desktop.running.set(true);
+        *desktop.turn.borrow_mut() = json!({"id":"failed-turn","status":"failed","completedAt":ms()/1000,
+            "error":{"codexErrorInfo":"usageLimitExceeded"}});
+        core.recovery.desktop = Some(desktop);
+        fs::create_dir(&core.store.home).unwrap();
+        core.store.open().unwrap();
+        core.load_recovery().unwrap();
+        for name in ["standby", "origin"] {
+            fs::write(core.store.home.join("auth.json"), auth(name)).unwrap();
+            core.store.sync(Some(name)).unwrap();
+        }
+        core.store
+            .edit(|idx| {
+                idx["accounts"][1]["lastSwitchedAt"] = iso(ms() - 120000);
+                Ok(())
+            })
+            .unwrap();
+        let target = text(&core.store.rows()[0]["id"]).to_owned();
+        let db = rusqlite::Connection::open(core.store.home.join("state_1.sqlite")).unwrap();
+        db.execute_batch("CREATE TABLE threads(id,archived,updated_at);")
+            .unwrap();
+        db.execute("INSERT INTO threads VALUES('demo',0,?1)", [ms() / 1000])
+            .unwrap();
+        core.recovery.quotas =
+            Some(json!({(target.clone()):{"session":{"usedPercent":5,"resetsAt":ms()/1000+300}}}));
+        (tmp, core, target)
+    }
+    #[test]
+    fn manual_resume_is_one_shot_without_enabling_automatic_switches() {
+        let (_tmp, mut core, target) = fixture();
+        assert_eq!(core.store.setting("autoSwitchOnLimit"), false);
+        assert!(!core.switch_and_resume(&target).unwrap());
+        assert_eq!(core.store.current().unwrap().raw, auth("origin"));
+        core.recovery
+            .desktop
+            .as_ref()
+            .unwrap()
+            .confirmations
+            .set(true);
+        assert!(core.switch_and_resume(&target).unwrap());
+        assert_eq!(core.store.current().unwrap().raw, auth("standby"));
+        assert!(core.recovery.manual());
+        core.recover_tick();
+        core.recover_tick();
+        let desktop = core.recovery.desktop.as_ref().unwrap();
+        assert_eq!(desktop.sent.borrow().len(), 1);
+        assert_eq!(desktop.sent.borrow()[0]["threadId"], "demo");
+        *desktop.turn.borrow_mut() = json!({"id":"next","status":"completed"});
+        core.recover_tick();
+        core.recover_tick();
+        assert!(!core.recovery.manual());
+        assert_eq!(core.recovery.status(false)["state"], "resumed");
+        assert_eq!(core.store.setting("autoSwitchOnLimit"), false);
+    }
+
+    #[test]
+    fn changed_turn_or_restart_prevents_a_manual_send() {
+        for restart in [false, true] {
+            let (_tmp, mut core, target) = fixture();
+            core.recovery
+                .desktop
+                .as_ref()
+                .unwrap()
+                .confirmations
+                .set(true);
+            core.switch_and_resume(&target).unwrap();
+            if restart {
+                core.load_recovery().unwrap();
+            } else {
+                *core.recovery.desktop.as_ref().unwrap().turn.borrow_mut() =
+                    json!({"id":"different","status":"completed"});
+                core.recover_tick();
+                core.recover_tick();
+            }
+            assert!(!core.recovery.manual());
+            assert!(core
+                .recovery
+                .desktop
+                .as_ref()
+                .unwrap()
+                .sent
+                .borrow()
+                .is_empty());
+        }
     }
 }

@@ -199,7 +199,11 @@ function installFixture(appVersion, platform = "win32") {
     },
     updateAccount: async (id, patch) => { Object.assign(fixture.snapshot.accounts.find(a => a.id === id), patch); return copy(fixture.snapshot); },
     switchAccount: async (id, options) => { fixture.calls.push(["switch", id, options]); return fixture.cancelSwitch ? { canceled: true } : copy(fixture.snapshot); },
-    deleteAccount: async (id) => { fixture.calls.push(["delete", id]); return copy(fixture.snapshot); },
+    deleteAccount: async (id, options) => {
+      fixture.calls.push(["delete", id, options]);
+      if (fixture.rejectErase) throw new Error("登录或账号库已变化，已停止清除。请刷新后重新核对账号。");
+      return { ...copy(fixture.snapshot), purgeResult: { removed: 3, unknown: fixture.unknown || 0 } };
+    },
     reauthAccount: async (id) => { fixture.calls.push(["reauth", id]); return copy(fixture.snapshot); },
     importCurrent: async (name) => { fixture.calls.push(["save", name]); return copy(fixture.snapshot); },
     loginAccount: async (name) => { fixture.calls.push(["login", name]); fixture.snapshot.accountLogin = { state: "waiting", message: "请完成官方登录", canOpen: true, canCancel: true }; return copy(fixture.snapshot.accountLogin); },
@@ -470,6 +474,12 @@ async function run() {
     assert.equal(await evaluate("document.querySelector('#toast').classList.contains('show')"), false, "cancel does not show a success toast");
     assert.equal(await evaluate("document.querySelectorAll('.account-card').length"), 4, "cancel preserves the account list");
     await evaluate("panelFixture.cancelSwitch = false");
+    await click("#resumeTasks");
+    assert.match(await page.textContent("#switchEffect"), /30 分钟/);
+    await click('[data-account-id="backup"] .account-action.primary');
+    assert.deepEqual(await evaluate("panelFixture.calls.filter(c => c[0] === 'switch').at(-1)"),
+      ["switch", "backup", { restartCodex: true, resumeTasks: true }]);
+    assert.equal(await page.isChecked("#resumeTasks"), false);
     await click('[data-account-id="backup"] .account-more');
     await click('#renameAccountBtn');
     await evaluate("document.querySelector('#renameInput').value = '备用工作账号'");
@@ -487,10 +497,51 @@ async function run() {
     assert.equal(await evaluate("document.querySelector('[data-account-id=backup] .account-name').textContent"), "备用工作账号");
     await click('[data-account-id="current"] .account-more');
     await click('#deleteAccountBtn');
-    assert.match(await evaluate("document.querySelector('#confirmBody').textContent"), /退出当前登录、重启/);
+    assert.match(await page.textContent("#confirmBody"), /work@example.com.*关闭 Codex.*auth.json.*不创建新备份.*退出所有设备/s);
+    await capture("erase-warning");
     assert.equal(await evaluate("document.activeElement.value"), "cancel");
     await click('#confirmDialog [value="cancel"]');
     assert.equal(await evaluate("panelFixture.calls.some(call => call[0] === 'delete')"), false);
+    const openErase = async id => {
+      await click('[data-account-id="' + id + '"] .account-more');
+      await click("#deleteAccountBtn");
+      await click("#confirmOk");
+      await page.waitForSelector("#purgeDialog[open]");
+      assert.equal(await evaluate("document.activeElement.id"), "purgeCancel");
+      assert.equal(await page.isDisabled("#purgeCommit"), true);
+      assert.equal(await page.inputValue("#purgeInput"), "");
+    };
+    await openErase("current");
+    await page.fill("#purgeInput", "确认");
+    assert.equal(await page.isDisabled("#purgeCommit"), true);
+    await capture("erase-confirm");
+    await page.keyboard.press("Escape");
+    await settle();
+    assert.equal(await evaluate("panelFixture.calls.some(c => c[0] === 'delete')"), false);
+    await openErase("current");
+    await page.fill("#purgeInput", "确认清除");
+    await click("#purgeCommit");
+    assert.deepEqual(await evaluate("panelFixture.calls.filter(c => c[0] === 'delete')"),
+      [["delete","current",{active:true,confirmation:"确认清除"}]]);
+    assert.match(await page.textContent("#purgeBody"), /已删除当前 auth.json.*3 份.*退出所有设备/s);
+    assert.equal(await page.isVisible("#purgeCommit"), false);
+    await capture("erase-result");
+    await click("#purgeCancel");
+    await openErase("backup");
+    assert.match(await page.textContent("#purgeBody"), /当前账号的 auth.json 不会被删除/);
+    await evaluate("panelFixture.unknown = 1");
+    await page.fill("#purgeInput", "确认清除");
+    await click("#purgeCommit");
+    assert.match(await page.textContent("#purgeTitle"), /无法核实/);
+    assert.match(await page.textContent("#purgeBody"), /已保留当前账号/);
+    await click("#purgeCancel");
+    await openErase("current");
+    await evaluate("panelFixture.rejectErase = true");
+    await page.fill("#purgeInput", "确认清除");
+    await click("#purgeCommit");
+    assert.match(await page.textContent("#purgeTitle"), /未完成/);
+    assert.match(await page.textContent("#purgeBody"), /登录或账号库已变化/);
+    await click("#purgeCancel");
     await click('[data-account-id="reauth"] .account-action.primary');
     assert.match(await page.textContent("#confirmBody"), /不会中断当前 Codex/);
     assert.equal(await page.textContent("#confirmOk"), "重新登录");

@@ -178,6 +178,10 @@ impl Core {
         )
     }
     pub fn confirm(&self, message: &str, detail: &str, action: &str) -> Result<bool> {
+        #[cfg(all(test, windows))]
+        if let Some(desktop) = &self.recovery.desktop {
+            return Ok(desktop.confirmations.get());
+        }
         Ok(self.dialog("message",json!([{"language":self.store.setting("language"),"title":"CapySwitch","message":message,"detail":detail,"buttons":[self.tr("取消","Cancel"),action],"primaryId":1,"cancelId":0,"defaultId":0}]))?["response"]==1)
     }
     fn start(&mut self, quiet: bool) -> Result<V> {
@@ -278,12 +282,24 @@ impl Core {
                 self.flush()?;
                 self.store.sync(Some(id))?;
             }
-            "account:switch" | "account:delete" | "account:reauth" | "codex:restart" => {
+            "account:delete" => {
+                let result = self.purge_account(id, &a[1]);
+                self.changed();
+                let mut snapshot = self.state(false);
+                snapshot["purgeResult"] = result?;
+                return Ok(snapshot);
+            }
+            "account:switch" | "account:reauth" | "codex:restart" => {
                 self.flush()?;
                 self.invalidate()?;
                 match op {
                     "account:switch" => {
-                        if !self.switch(id, a[1]["restartCodex"] == true, false)? {
+                        let switched = if a[1]["resumeTasks"] == true {
+                            self.switch_and_resume(id)?
+                        } else {
+                            self.switch(id, a[1]["restartCodex"] == true, false)?
+                        };
+                        if !switched {
                             return Ok(json!({"canceled":true}));
                         }
                         return Ok(self.state(false));
@@ -292,7 +308,7 @@ impl Core {
                         self.stop_client(false)?;
                         return self.start_client();
                     }
-                    _ => self.remove_or_reauth(id, op == "account:reauth", a[1] == true)?,
+                    _ => self.reauth(id, a[1] == true)?,
                 }
             }
             "account:update" => {

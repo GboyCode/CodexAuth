@@ -31,6 +31,13 @@ fn valid(path: &str) -> bool {
 }
 impl<'a> Bridge<'a> {
     fn connect(core: &'a Core) -> Result<Self> {
+        #[cfg(test)]
+        if core.recovery.desktop.is_some() {
+            return Ok(Self {
+                core,
+                path: String::new(),
+            });
+        }
         let mut paths = HashSet::new();
         if let Ok(p) = std::env::var("CODEX_APP_TOOLS_PIPE_PATH") {
             paths.insert(p);
@@ -103,6 +110,13 @@ impl<'a> Bridge<'a> {
         Ok(message["result"].clone())
     }
     fn call(&self, tool: &str, args: V, id: &str, account: Option<&str>) -> Result<V> {
+        #[cfg(test)]
+        if let Some(desktop) = &self.core.recovery.desktop {
+            if let Some(id) = account {
+                self.core.assert_active(id)?;
+            }
+            return desktop.call(tool, args);
+        }
         let v=self.request("tools/call",json!({"namespace":"codex_app","tool":tool,"arguments":args,"threadId":id,"callerSource":"codex","callId":format!("codexauth-{}",uuid()),"turnId":"codexauth-auto-recovery"}),account)?;
         let items = v["contentItems"].as_array().ok_or(BUSY)?;
         if v["success"] != true {
@@ -252,5 +266,33 @@ impl Core {
     }
     pub fn confirmed(&self, job: &V, turn: &V) -> Result<bool> {
         Ok(turn["id"].is_string() && turn["id"] != job["turnId"])
+    }
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct SimulatedDesktop {
+    pub turn: std::cell::RefCell<V>,
+    pub confirmations: std::cell::Cell<bool>,
+    pub running: std::cell::Cell<bool>,
+    pub sent: std::cell::RefCell<Vec<V>>,
+}
+
+#[cfg(test)]
+impl SimulatedDesktop {
+    fn call(&self, tool: &str, args: V) -> Result<V> {
+        assert!(self.running.get());
+        Ok(match tool {
+            "list_threads" => json!({"threads":[]}),
+            "read_thread" => {
+                json!({"thread":{"id":args["threadId"],"hostId":"local","kind":"codex","status":{"type":"idle"}},"turns":[*self.turn.borrow()]})
+            }
+            "send_message_to_thread" => {
+                self.sent.borrow_mut().push(args);
+                V::Null
+            }
+            "navigate_to_codex_page" => V::Null,
+            _ => panic!("Unexpected tool {tool}"),
+        })
     }
 }
