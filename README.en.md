@@ -172,6 +172,7 @@ This does not bypass or replace official login. The real login still happens ins
 ### Resume after a manual switch and clear a local account
 
 - Opt in per switch from the panel or widget. Confirm the destination and task count before restarting Codex. Only eligible quota or sign-in interruptions from the last 30 minutes can resume.
+- If the new account also lacks quota, CapySwitch checks other standby accounts. Each further switch has a cancellable countdown. A manual batch skips previously tried accounts, never spends reset credits, and stops with a notice when no verified account is available.
 - Clearing a local account requires a second, typed confirmation. Clearing the active account closes Codex and removes the matching `auth.json` without creating a logout backup. Clearing a standby account leaves the current login intact.
 - This operation removes matching vault entries and identifiable backups. It cannot revoke remote sessions. Sign out of all devices if credentials may have been exposed.
 

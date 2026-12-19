@@ -5,6 +5,11 @@ header { display: flex; align-items: center; gap: 8px; -webkit-app-region: drag;
 header img { flex-shrink: 0; width: 22px; height: 22px; }
 h1 { min-width: 0; overflow: hidden; margin: 0; font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 header > span { flex-shrink: 0; margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+main:has(#fallbackInfo:not([hidden])) { padding: 10px 16px; }
+#fallbackInfo:not([hidden]) { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; font-size: 12px; }
+#fallbackTarget { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#fallbackCount { flex-shrink: 0; color: var(--muted); }
+#fallbackInfo:not([hidden]) + .countdown-row { margin-top: 3px; }
 .countdown-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; animation: surface-in 240ms var(--ease-out); }
 .timer { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
 .timer strong { min-width: 39px; color: var(--ink); font-size: 34px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.2; letter-spacing: -1px; }

@@ -380,6 +380,52 @@ async function checkBridge(init, output) {
   }
 }
 
+async function checkFallbackCountdown(output) {
+  function installCountdown() {
+    window.pendingSwitch = { provider: "codex", manual: true, fallback: true, seconds: 30, targetLabel: "备用工作账号", taskCount: 2 };
+    window.cancellations = 0;
+    window.codexAuth = {
+      onRecoveryCountdown(fn) { window.refreshCountdown = fn; },
+      onStateChanged(fn) { window.changeLanguage = fn; },
+      async readyRecoveryCountdown() { return window.pendingSwitch; },
+      async cancelRecoveryCountdown() { window.cancellations++; },
+      async getState() { return { settings: { language: window.testLanguage || "zh-CN" } }; },
+    };
+  }
+  const { page, errors, close } = await fixture(320, 112, "(" + installCountdown.toString() + ")();");
+  try {
+    await page.goto("https://ui.test/recovery-countdown.html");
+    await page.waitForSelector("#fallbackTarget", { timeout: 3000 });
+    assert.match(await page.textContent("#title"), /额度不足，继续换号/);
+    assert.match(await page.textContent("#fallbackTarget"), /备用工作账号/);
+    assert.match(await page.textContent("#fallbackCount"), /待续任务 2/);
+    assert.match(await page.getAttribute("#cancelBtn", "title"), /后续换号/);
+    await page.screenshot({ path: path.join(output, "resume-countdown.png"), animations: "disabled" });
+    await page.evaluate(async () => {
+      window.testLanguage = "en";
+      await window.changeLanguage({ scope: "accounts" });
+      window.refreshCountdown({ ...window.pendingSwitch, seconds: 300, targetLabel: "very-long-label-".repeat(5) });
+    });
+    assert.match(await page.textContent("#title"), /Low quota/);
+    assert.match(await page.textContent("#fallbackCount"), /Tasks 2/);
+    assert.equal(await page.evaluate(() => {
+      const rect = selector => document.querySelector(selector).getBoundingClientRect();
+      return rect("#fallbackTarget").right <= rect("#fallbackCount").left
+        && rect("#countdownAction").right <= rect("#cancelBtn").left
+        && rect("#cancelBtn").bottom <= innerHeight && rect("#cancelBtn").right <= innerWidth;
+    }), true, "320 x 112 countdown keeps task count and cancel button visible");
+    await page.screenshot({ path: path.join(output, "resume-countdown-en.png"), animations: "disabled" });
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    assert.equal(await page.evaluate(() => window.cancellations), 1);
+    await page.evaluate(() => window.refreshCountdown({ ...window.pendingSwitch, provider: "antigravity", manual: false, fallback: false }));
+    assert.equal(await page.isVisible("#fallbackInfo"), false);
+    assert.deepEqual(errors, []);
+  } finally {
+    await close();
+  }
+}
+
 async function run() {
 
   const output = path.resolve(__dirname, "../output/playwright/panel");
@@ -389,6 +435,7 @@ async function run() {
   const gravityOnly = process.argv.includes("--gravity-only");
   if (!gravityOnly) {
     await checkBridge(init, output);
+    await checkFallbackCountdown(output);
   }
   let {page, errors, close} = await fixture(1040, 720, init);
 
@@ -475,11 +522,30 @@ async function run() {
     assert.equal(await evaluate("document.querySelectorAll('.account-card').length"), 4, "cancel preserves the account list");
     await evaluate("panelFixture.cancelSwitch = false");
     await click("#resumeTasks");
-    assert.match(await page.textContent("#switchEffect"), /30 分钟/);
+    assert.match(await page.textContent("#switchEffect"), /30 分钟.*额度不足时继续换号/);
     await click('[data-account-id="backup"] .account-action.primary');
     assert.deepEqual(await evaluate("panelFixture.calls.filter(c => c[0] === 'switch').at(-1)"),
       ["switch", "backup", { restartCodex: true, resumeTasks: true }]);
     assert.equal(await page.isChecked("#resumeTasks"), false);
+    await evaluate("panelFixture.snapshot.autoRecovery = {manual:true,state:'countdown',message:'当前账号额度不足，即将切换到下一个账号。可在倒计时窗口取消。'}; panelFixture.notify({scope:'recovery'})");
+    await settle();
+    assert.match(await page.textContent("#autoRecoverySummary"), /本次续做.*即将切换/);
+    assert.match(await page.textContent("#recoveryNotice"), /下一个账号.*取消/);
+    await evaluate(`(() => {
+      const { accounts } = panelFixture.snapshot;
+      panelFixture.savedQuotas = accounts.map(a => a.quotaSnapshot);
+      for (const a of accounts.filter(a => a.quotaSnapshot)) {
+        a.quotaSnapshot = { ...a.quotaSnapshot, session: { ...a.quotaSnapshot.session, usedPercent: 100 } };
+      }
+      panelFixture.snapshot.autoRecovery = {manual:true,state:'attention',message:'当前账号额度不足，未找到已确认可用的备用账号。本次续做已停止，请检查额度。'};
+      panelFixture.notify({scope:'recovery'});
+    })()`);
+    await settle();
+    assert.equal(await page.isVisible("#recoveryNotice"), true);
+    assert.match(await page.textContent("#recoveryNotice"), /续做已停止/);
+    await capture("resume-no-backup");
+    await evaluate("panelFixture.snapshot.accounts.forEach((a,i) => a.quotaSnapshot = panelFixture.savedQuotas[i]); panelFixture.snapshot.autoRecovery = {state:'disabled'}; panelFixture.notify({scope:'recovery'})");
+    await settle();
     await click('[data-account-id="backup"] .account-more');
     await click('#renameAccountBtn');
     await evaluate("document.querySelector('#renameInput').value = '备用工作账号'");

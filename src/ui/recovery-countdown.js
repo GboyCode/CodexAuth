@@ -10,6 +10,15 @@ function render(state) {
   if (!state) return;
   lastState = state;
   seconds.textContent = state.seconds;
+  const fallback = state.provider === "codex" && state.fallback === true;
+  document.querySelector("#fallbackInfo").hidden = !fallback;
+  if (fallback) {
+    document.querySelector("#fallbackTarget").textContent = t("下一账号 {0}", state.targetLabel);
+    document.querySelector("#fallbackCount").textContent = t("待续任务 {0}", state.taskCount);
+  }
+  const cancelHint = state.manual ? "取消本次续做和后续换号" : "仅取消本次，自动恢复保持开启";
+  cancel.dataset.i18nTitle = cancelHint;
+  cancel.title = t(cancelHint);
   if (state.provider === "antigravity") {
     title.textContent = t("Antigravity 额度用尽");
     if (badge) badge.textContent = state.restart === false ? t("切换 Antigravity") : t("重启 Antigravity");
@@ -24,7 +33,7 @@ function render(state) {
     ? t("将使用 1 张重置卡")
     : state.authRevoked
       ? t("登录已失效，自动切换账号")
-      : t("自动切换账号");
+      : state.fallback ? t("额度不足，继续换号") : t("自动切换账号");
   document.querySelector("#countdownAction").textContent = state.taskCount === 0 ? t("秒后切换账号") : t("秒后继续任务");
   card.title = state.taskCount === 0 ? t("切换到 {0} 并打开原对话", state.targetLabel) : t("切换到 {0}，重启 Codex 并继续 {1} 个任务", state.targetLabel, state.taskCount);
 }

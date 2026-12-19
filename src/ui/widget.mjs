@@ -122,6 +122,10 @@ api.onStateChanged(payload => {
     if (payload?.scope === "gravity") refreshGravityQuick();
     return;
   }
+  if (payload?.scope === "recovery" && payload.state === "attention" && payload.message) {
+    showToast(payload.message);
+    return;
+  }
   if (payload?.scope === "account-quota") {
     rememberAccountPatch(payload);
     if (!deferWhileDragging(false)) patchWidgetAccount(payload);

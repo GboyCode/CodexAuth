@@ -240,6 +240,8 @@ async function run() {
       check(!canceledButton.disabled && !canceledButton.hasAttribute('aria-busy') && canceledButton.textContent === previousLabel,
         'cancel must restore the switch button');
       check(!document.querySelector('#toast').classList.contains('show'), 'cancel must not show a success toast');
+      await widgetFixture.notify({ scope: "recovery", state: "attention", message: "本次续做已停止" });
+      check(document.querySelector('#toast').textContent === '本次续做已停止', 'widget should report exhausted fallback accounts');
       rows()[0].click();
       widgetFixture.snapshot.accounts.shift();
       await widgetFixture.notify({ scope: "accounts" });

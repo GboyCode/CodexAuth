@@ -13,6 +13,9 @@ use std::{
 };
 const PATH: &str = "auto-recovery.json";
 const UNKNOWN: &str = "未能确认账号或任务状态，已暂缓自动切换。";
+const NO_BACKUP: &str =
+    "当前账号额度不足，未找到已确认可用的备用账号。本次续做已停止，请检查额度。";
+const CHECK_NEXT: &str = "当前账号额度不足，正在查找下一个可用账号。";
 const MANUAL: &str = "未能确认恢复结果，请在 Codex 检查任务。不会重复发送。";
 struct Candidate {
     id: String,
@@ -92,8 +95,15 @@ fn pending_switch(
             jobs.iter()
                 .any(|j| j["phase"] != "done" && j["phase"] != "waiting")
         });
+    // Keep the original time boundary and one-shot authorization on every hop.
+    let manual = previous["manual"] == true;
+    let enabled = if manual {
+        &previous["enabledAt"]
+    } else {
+        enabled
+    };
     json!({
-        "stage": "switching", "enabledAt": enabled, "cutoff": cutoff,
+        "stage": "switching", "enabledAt": enabled, "cutoff": cutoff, "manual": manual,
         "sourceId": source, "targetId": target, "createdAt": ms(), "jobs": batch,
         "attempted": attempted, "usedReset": used_reset || previous["usedReset"] == true,
         "navigationAttempted": previous["navigationAttempted"] == true, "attention": attention
@@ -113,7 +123,7 @@ fn manual_jobs(jobs: Vec<V>, handled: &V) -> Vec<V> {
 }
 
 fn fallback_jobs(p: &V, q: &V) -> Option<V> {
-    if p["manual"] == true || quota::available(q) != Some(false) {
+    if quota::available(q) != Some(false) {
         return None;
     }
     let jobs: Vec<_> = p["jobs"]
@@ -214,7 +224,10 @@ impl Core {
     fn status(&mut self, state: &str, message: &str) {
         if self.recovery.status["state"] != state || self.recovery.status["message"] != message {
             self.recovery.status = json!({"state":state,"message":message,"updatedAt":now()});
-            let _ = self.ui("emit", json!(["*","state:changed",{"scope":"recovery"}]));
+            let _ = self.ui(
+                "emit",
+                json!(["*","state:changed",{"scope":"recovery","state":state,"message":message}]),
+            );
         }
     }
     pub fn load_recovery(&mut self) -> Result<()> {
@@ -380,6 +393,11 @@ impl Core {
         Ok(())
     }
     fn candidate(&mut self, source: &str) -> Result<Option<Candidate>> {
+        // An explicit manual resume authorizes fallback for this batch only.
+        // It never grants permission to spend a reset credit.
+        let allow_reset = !self.recovery.manual()
+            && cfg!(windows)
+            && self.store.setting("autoResetOnWeeklyLimit") == true;
         let mut rows = vec![];
         for row in self.store.rows() {
             let id = text(&row["id"]);
@@ -397,8 +415,7 @@ impl Core {
                         .as_f64()
                         .is_none_or(|t| t <= 0. || t * 1000. > ms() as f64)
             });
-            if depleted && !(cfg!(windows) && self.store.setting("autoResetOnWeeklyLimit") == true)
-            {
+            if depleted && !allow_reset {
                 continue;
             }
             let next = windows(q)
@@ -414,7 +431,8 @@ impl Core {
         }
         rows.sort();
         let mut credits = vec![];
-        let unresolved = self.recovery.journal["pending"]["usedReset"] == true
+        let unresolved = !allow_reset
+            || self.recovery.journal["pending"]["usedReset"] == true
             || self.store.rows().iter().any(|r| {
                 !r["autoResetAttempt"].is_null()
                     && !matches!(
@@ -487,7 +505,18 @@ impl Core {
             && batch
                 .as_array()
                 .is_some_and(|a| a.iter().any(|j| j["authRevoked"] == true));
+        if fallback {
+            self.assert_active(&source)?;
+            self.validate_batch(&batch, true)?;
+            self.status("checking", CHECK_NEXT);
+        }
         let Some(target) = self.candidate(&source)? else {
+            self.assert_active(&source)?;
+            if self.recovery.manual() {
+                self.invalidate()?;
+                self.status("attention", NO_BACKUP);
+                return Ok(());
+            }
             if !fallback {
                 return Err("暂无已确认可用的备用账号。".into());
             }
@@ -509,7 +538,13 @@ impl Core {
         if self.gravity_auto.counting() {
             return Ok(());
         }
-        let details = json!({"provider":"codex","targetLabel":self.store.rows()[self.store.pos(&target.id)?]["displayName"],"taskCount":batch.as_array().map_or(0,|a|a.iter().filter(|j|j["switchOnly"]!=true).count()),"usesReset":!target.credit.is_null(),"authRevoked":revoked,"seconds":seconds});
+        let details = json!({
+            "provider":"codex",
+            "targetLabel":self.store.rows()[self.store.pos(&target.id)?]["displayName"],
+            "taskCount":batch.as_array().map_or(0,|a|a.iter().filter(|j|j["switchOnly"]!=true).count()),
+            "usesReset":!target.credit.is_null(), "authRevoked":revoked, "seconds":seconds,
+            "fallback":fallback, "manual":self.recovery.manual()
+        });
         self.ui("countdown", json!([]))?;
         self.recovery.warning = Some(Warning {
             source,
@@ -519,7 +554,14 @@ impl Core {
             deadline: None,
             last: ms(),
         });
-        self.status("countdown", "即将切换账号，可在倒计时窗口取消。");
+        self.status(
+            "countdown",
+            if fallback {
+                "当前账号额度不足，即将切换到下一个账号。可在倒计时窗口取消。"
+            } else {
+                "即将切换账号，可在倒计时窗口取消。"
+            },
+        );
         Ok(())
     }
     fn countdown(&mut self) -> Result<()> {
@@ -567,6 +609,25 @@ impl Core {
         if q["authFingerprint"] != target.fingerprint {
             return Err(UNKNOWN.into());
         }
+        if self.recovery.manual() && !target.credit.is_null() {
+            return Err(UNKNOWN.into());
+        }
+        if target.credit.is_null() && quota::available(&q) == Some(false) {
+            // The candidate ran out during the countdown. Do not restart
+            // Codex for a known-empty account. Let the old window close
+            // before the next tick opens another cancellable countdown.
+            self.assert_active(&source)?;
+            self.recovery.journal["excluded"][id] =
+                json!({"confirmedAt":ms(),"retryAt":retry_at(&q)});
+            // A user-selected countdown can exceed the 120 s verification
+            // timeout. Source and batch have just been revalidated above.
+            if self.recovery.journal["pending"]["stage"] == "switched" {
+                self.recovery.journal["pending"]["createdAt"] = json!(ms());
+            }
+            self.persist()?;
+            self.status("checking", "候选账号额度已不足，正在检查其他账号。");
+            return Ok(());
+        }
         let use_reset = quota::available(&q) != Some(true) && !target.credit.is_null();
         if use_reset {
             if !self.recovery.journal["pending"].is_null() {
@@ -601,12 +662,13 @@ impl Core {
         self.persist()?;
         self.switch(id, true, true)?;
         self.recovery.journal["pending"]["stage"] = json!("switched");
+        self.recovery.journal["pending"]["createdAt"] = json!(ms());
         self.persist()?;
         self.status("resuming", "已切换账号，正在核对原任务。");
         Ok(())
     }
-    // Manual switching authorizes only the chosen account and this batch.
-    // It never enables automatic account selection or spends reset credits.
+    // The chosen account is tried first. Each subsequent switch needs a
+    // verified quota failure, a fresh candidate and a cancellable countdown.
     pub fn switch_and_resume(&mut self, target: &str) -> Result<bool> {
         if self.store.profile.isolated || self.login.busy() || self.recovery.journal.is_null() {
             return Err(UNKNOWN.into());
@@ -642,8 +704,8 @@ impl Core {
             format!("切换到 {name} 并继续 {} 个任务？", jobs.len())
         };
         if !self.confirm(&message,
-            self.tr("将重启 Codex，并用新账号在原会话中发送继续指令。请确认新账号可以访问这些任务的上下文。",
-                    "Codex will restart and send a continuation in the original threads. Confirm that the new account may access their context."),
+            self.tr("将重启 Codex 并在原会话中继续任务。若新账号额度不足，将倒计时切换到其他可用账号，可随时取消倒计时。请确认备用账号可以访问这些任务的上下文。本次不使用重置卡。",
+                    "Codex will restart and resume in the original threads. If quota is insufficient, another verified account will be selected after a cancellable countdown. Confirm that standby accounts may access these threads. No reset credits will be used."),
             self.tr("切换并续做", "Switch and resume"))? {
             return Ok(false);
         }
@@ -677,6 +739,51 @@ impl Core {
             self.recovery.journal["pending"] = V::Null;
         }
         result
+    }
+
+    // A changed turn alone does not prove the desktop accepted our prompt.
+    // Only a new, attributable quota rejection can become a new waiting job.
+    fn quota_rejection(&self, job: &V, turn: &V) -> Result<Option<V>> {
+        let Some(sent_at) = job["sentAt"].as_i64().filter(|t| *t > 0) else {
+            return Ok(None);
+        };
+        if job["phase"] != "sent" || turn["status"] != "failed" {
+            return Ok(None);
+        }
+        let thread = text(&job["threadId"]);
+        // Some desktop versions expose only whole seconds.
+        let since = sent_at / 1000 * 1000;
+        let Some(failure) = jobs::from_turn(thread, turn, &V::Null, false, since) else {
+            return Ok(None);
+        };
+        if failure["authRevoked"] == true || !self.confirmed(job, turn)? {
+            return Ok(None);
+        }
+        // macOS confirmed() checks the first user item in history. The
+        // Windows bridge normally confirms only the turn ID, so require the
+        // actual user message here and fail closed if the API omits it.
+        #[cfg(windows)]
+        if !turn["items"].as_array().is_some_and(|items| {
+            let mut messages = items.iter().filter(|item| item["type"] == "userMessage");
+            messages.next().is_some_and(|message| {
+                message["content"].as_array().is_some_and(|content| {
+                    content.len() == 1 && content[0]["text"] == jobs::prompt(job)
+                })
+            }) && messages.next().is_none()
+        }) {
+            return Ok(None);
+        }
+        let goals = jobs::goals(&self.store.home)?;
+        let current = goals.get(thread).unwrap_or(&V::Null);
+        if job["goal"].is_null() != current.is_null() || !same_goal(&job["goal"], Some(current)) {
+            return Ok(None);
+        }
+        let retry = jobs::from_turn(thread, turn, current, false, since).filter(|j| {
+            !self.recovery.journal["handled"]
+                .as_array()
+                .is_some_and(|items| items.contains(&json!(jobs::id(j))))
+        });
+        Ok(retry)
     }
 
     fn resume(&mut self) -> Result<()> {
@@ -714,6 +821,22 @@ impl Core {
         let next = if turn["id"] != j["turnId"] {
             if !sent {
                 "skipped"
+            } else if matches!(text(&turn["status"]), "failed" | "interrupted") {
+                if let Some(retry) = self.quota_rejection(j, &turn)? {
+                    let q = self.recovery_quota(id)?;
+                    self.assert_active(id)?;
+                    if quota::available(&q) == Some(false) {
+                        let mut updated = self.recovery.journal.clone();
+                        remember(&mut updated, &json!([retry]))?;
+                        updated["pending"]["rejectedTurn"] = json!(jobs::id(&retry));
+                        updated["pending"]["jobs"][i] = retry;
+                        atomic(&self.store.root.join(PATH), &updated.to_string())?;
+                        self.recovery.journal = updated;
+                        self.status("checking", CHECK_NEXT);
+                        return Ok(());
+                    }
+                }
+                "uncertain"
             } else if self.confirmed(j, &turn)?
                 && same_goal(&j["goal"], jobs::goals(&self.store.home)?.get(thread))
             {
@@ -746,7 +869,11 @@ impl Core {
             if quota::available(&q) != Some(true) {
                 return Err(UNKNOWN.into());
             }
-            if j["switchOnly"] == true {
+            if p["rejectedTurn"] == jobs::id(j) {
+                // Never resend a rejected prompt on the same account, even
+                // if its quota report changes before the next scheduler tick.
+                "uncertain"
+            } else if j["switchOnly"] == true {
                 navigate = true;
                 "done"
             } else {
@@ -865,11 +992,12 @@ mod tests {
         assert_eq!(jobs.len(), 2);
         assert_eq!(jobs[0]["turnId"], "quota");
         assert_eq!(jobs[1]["authRevoked"], true);
-        assert!(fallback_jobs(
-            &json!({"manual":true,"jobs":jobs}),
-            &json!({"allowed":false})
-        )
-        .is_none());
+        let pending = json!({"manual":true,"jobs":jobs});
+        assert_eq!(
+            fallback_jobs(&pending, &json!({"allowed":false})),
+            Some(json!(jobs))
+        );
+        assert!(fallback_jobs(&pending, &json!({})).is_none());
     }
 
     #[test]
@@ -1303,5 +1431,343 @@ mod manual_replay {
                 .borrow()
                 .is_empty());
         }
+    }
+
+    fn add_backup(core: &mut Core, label: &str, reset_in: i64) -> String {
+        let raw = auth(label);
+        let saved = Auth::parse(raw.clone()).unwrap();
+        core.store
+            .save_batch(vec![(saved, label.into(), true, false)], false)
+            .unwrap();
+        let id = text(&core.store.rows().last().unwrap()["id"]).to_owned();
+        let q = json!({"session":{"usedPercent":4,"resetsAt":ms()/1000+reset_in},"authFingerprint":hash(&raw)});
+        core.store
+            .edit(|idx| {
+                idx["accounts"].as_array_mut().unwrap().last_mut().unwrap()["quotaSnapshot"] =
+                    q.clone();
+                Ok(())
+            })
+            .unwrap();
+        core.recovery.quotas.as_mut().unwrap()[&id] = q;
+        id
+    }
+
+    fn begin_manual(core: &mut Core, target: &str) {
+        core.recovery
+            .desktop
+            .as_ref()
+            .unwrap()
+            .confirmations
+            .set(true);
+        assert!(core.switch_and_resume(target).unwrap());
+        core.recovery.quotas.as_mut().unwrap()[target] = json!({"allowed":false});
+    }
+
+    fn expire(core: &mut Core, target: &str) {
+        let warning = core.recovery.warning.as_ref().expect("countdown");
+        assert_eq!(warning.target.id, target);
+        let details = core.ready_countdown().unwrap();
+        assert_eq!(details["taskCount"], 1);
+        assert_eq!(details["usesReset"], false);
+        assert_eq!(details["manual"], core.recovery.manual());
+        core.recovery.warning.as_mut().unwrap().deadline = Some(Instant::now());
+        core.recover_tick();
+    }
+
+    #[test]
+    fn manual_follows_multiple_empty_accounts_and_sends_once() {
+        let (_tmp, mut core, target) = fixture();
+        let original = text(&core.store.index["activeAccountId"]).to_owned();
+        let third = add_backup(&mut core, "third", 300);
+        let fourth = add_backup(&mut core, "fourth", 600);
+        let online = core.recovery.quotas.as_ref().unwrap()[&third].clone();
+        core.recovery.quotas.as_mut().unwrap()[&original] = online.clone();
+        begin_manual(&mut core, &target);
+        let cutoff = core.cutoff().unwrap();
+        core.recover_tick();
+        assert_eq!(
+            core.recovery.warning.as_ref().unwrap().details["fallback"],
+            true
+        );
+        expire(&mut core, &third);
+        assert_eq!(core.store.current().unwrap().raw, auth("third"));
+        assert!(core.recovery.manual());
+        assert_eq!(core.cutoff().unwrap(), cutoff);
+        assert_eq!(core.recovery.journal["pending"]["enabledAt"], cutoff);
+        // The standby API was optimistic. The active desktop sees an empty pool.
+        core.recovery.quotas.as_mut().unwrap()[&third] =
+            json!({"additional":[{"limitReached":true}]});
+        core.recover_tick();
+        expire(&mut core, &fourth);
+        assert_eq!(core.store.current().unwrap().raw, auth("fourth"));
+        assert!(core.recovery.manual());
+        let pending = &core.recovery.journal["pending"];
+        assert!([&original, &target, &third, &fourth]
+            .iter()
+            .all(|id| tried(pending, id)));
+        assert_eq!(pending["usedReset"], false);
+        assert!(core
+            .recovery
+            .desktop
+            .as_ref()
+            .unwrap()
+            .sent
+            .borrow()
+            .is_empty());
+        core.recover_tick();
+        core.recover_tick();
+        assert_eq!(
+            core.recovery.desktop.as_ref().unwrap().sent.borrow().len(),
+            1
+        );
+        *core.recovery.desktop.as_ref().unwrap().turn.borrow_mut() =
+            json!({"id":"continued","status":"completed"});
+        core.recover_tick();
+        core.recover_tick();
+        assert_eq!(core.recovery.status(false)["state"], "resumed");
+        assert!(!core.recovery.manual());
+        assert_eq!(core.store.setting("autoSwitchOnLimit"), false);
+        assert_eq!(
+            core.recovery.journal["handled"],
+            json!(["demo:failed-turn"])
+        );
+    }
+
+    #[test]
+    fn failed_preflight_skips_empty_candidate_without_restarting_codex() {
+        let (_tmp, mut core, target) = fixture();
+        let third = add_backup(&mut core, "third", 300);
+        let fourth = add_backup(&mut core, "fourth", 600);
+        begin_manual(&mut core, &target);
+        core.recover_tick();
+        core.recovery.quotas.as_mut().unwrap()[&third]["allowed"] = json!(false);
+        // Simulate a configured 3 minute countdown.
+        core.recovery.journal["pending"]["createdAt"] = json!(ms() - 180_000);
+        expire(&mut core, &third);
+        assert_eq!(core.store.current().unwrap().raw, auth("standby"));
+        assert!(!core.recovery.counting());
+        assert!(core.recovery.journal["excluded"][&third].is_object());
+        core.recover_tick();
+        expire(&mut core, &fourth);
+        core.recover_tick();
+        assert_eq!(core.store.current().unwrap().raw, auth("fourth"));
+        assert_eq!(
+            core.recovery.desktop.as_ref().unwrap().sent.borrow().len(),
+            1
+        );
+    }
+
+    fn rejected_prompt(core: &mut Core, target: &str) {
+        core.recovery
+            .desktop
+            .as_ref()
+            .unwrap()
+            .confirmations
+            .set(true);
+        assert!(core.switch_and_resume(target).unwrap());
+        core.recover_tick();
+        let desktop = core.recovery.desktop.as_ref().unwrap();
+        let prompt = desktop.sent.borrow()[0]["prompt"].clone();
+        *desktop.turn.borrow_mut() = json!({
+            "id":"rejected","status":"failed","completedAt":ms()/1000,
+            "error":{"codexErrorInfo":"usageLimitExceeded"},
+            "items":[{"type":"userMessage","content":[{"type":"text","text":prompt}]}]
+        });
+        core.recovery.quotas.as_mut().unwrap()[target] = json!({"allowed":false});
+    }
+
+    #[test]
+    fn confirmed_quota_rejection_after_send_moves_to_another_account() {
+        let (_tmp, mut core, target) = fixture();
+        let third = add_backup(&mut core, "third", 300);
+        rejected_prompt(&mut core, &target);
+        core.recover_tick();
+        assert_eq!(
+            core.recovery.journal["pending"]["rejectedTurn"],
+            "demo:rejected"
+        );
+        core.recover_tick();
+        expire(&mut core, &third);
+        assert_eq!(core.store.current().unwrap().raw, auth("third"));
+        core.recover_tick();
+        let desktop = core.recovery.desktop.as_ref().unwrap();
+        assert_eq!(desktop.sent.borrow().len(), 2);
+        *desktop.turn.borrow_mut() = json!({"id":"continued","status":"completed"});
+        core.recover_tick();
+        core.recover_tick();
+        assert_eq!(core.recovery.status(false)["state"], "resumed");
+        assert_eq!(
+            core.recovery.journal["handled"],
+            json!(["demo:failed-turn", "demo:rejected"])
+        );
+    }
+
+    #[test]
+    fn ambiguous_or_unrelated_failures_never_resend_or_report_success() {
+        for event in [
+            "different",
+            "unconfirmed",
+            "missing",
+            "old",
+            "network",
+            "interrupted",
+            "quota-recovered",
+        ] {
+            let (_tmp, mut core, target) = fixture();
+            add_backup(&mut core, "third", 300);
+            rejected_prompt(&mut core, &target);
+            {
+                let mut turn = core.recovery.desktop.as_ref().unwrap().turn.borrow_mut();
+                match event {
+                    "different" => turn["items"][0]["content"][0]["text"] = json!("my own task"),
+                    "unconfirmed" => {
+                        core.recovery.journal["pending"]["jobs"][0]["phase"] = json!("sending")
+                    }
+                    "missing" => turn["items"] = V::Null,
+                    "old" => turn["completedAt"] = json!(ms() / 1000 - 100),
+                    "network" => turn["error"]["codexErrorInfo"] = json!("network"),
+                    "interrupted" => turn["status"] = json!("interrupted"),
+                    _ => {}
+                }
+            }
+            core.recover_tick();
+            if event == "quota-recovered" {
+                core.recovery.quotas.as_mut().unwrap()[&target] =
+                    json!({"session":{"usedPercent":3,"resetsAt":ms()/1000+600}});
+            }
+            core.recover_tick();
+            if core.recovery.manual() {
+                core.recover_tick();
+            }
+            assert_eq!(core.recovery.status(false)["state"], "attention", "{event}");
+            assert!(!core.recovery.counting());
+            assert_eq!(core.store.current().unwrap().raw, auth("standby"));
+            assert_eq!(
+                core.recovery.desktop.as_ref().unwrap().sent.borrow().len(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn exhausted_or_unverified_backups_do_not_loop_or_use_reset_cards() {
+        let (_tmp, mut core, target) = fixture();
+        let third = add_backup(&mut core, "third", 300);
+        let fourth = add_backup(&mut core, "fourth", 600);
+        core.store
+            .edit(|idx| {
+                idx["settings"]["autoResetOnWeeklyLimit"] = json!(true);
+                idx["accounts"][3]["needsReauth"] = json!(true);
+                Ok(())
+            })
+            .unwrap();
+        core.recovery.quotas.as_mut().unwrap()[&third] =
+            json!({"allowed":false, "resetCredits":{"availableCount":1}});
+        begin_manual(&mut core, &target);
+        // Unknown active usage must never be interpreted as a quota failure.
+        core.recovery.quotas.as_mut().unwrap()[&target] = json!({});
+        core.recover_tick();
+        assert_eq!(core.recovery.status(false)["state"], "waiting");
+        assert!(core.recovery.manual() && !core.recovery.counting());
+        core.recovery.quotas.as_mut().unwrap()[&target] = json!({"limitReached":true});
+        core.recovery.retry = 0;
+        core.recover_tick();
+        assert_eq!(core.recovery.status(false)["message"], NO_BACKUP);
+        assert!(!core.recovery.manual() && !core.recovery.counting());
+        assert!(core.recovery.journal["pending"].is_null());
+        assert!(core
+            .store
+            .rows()
+            .iter()
+            .all(|r| r["autoResetAttempt"].is_null()));
+        assert_eq!(core.store.current().unwrap().raw, auth("standby"));
+        assert_ne!(core.store.index["activeAccountId"], fourth);
+        assert!(core
+            .recovery
+            .desktop
+            .as_ref()
+            .unwrap()
+            .sent
+            .borrow()
+            .is_empty());
+    }
+
+    #[test]
+    fn fallback_cancel_restart_and_changed_thread_block_further_switches() {
+        for event in ["cancel", "reload", "changed", "recovered"] {
+            let (_tmp, mut core, target) = fixture();
+            let third = add_backup(&mut core, "third", 300);
+            begin_manual(&mut core, &target);
+            core.recover_tick();
+            assert!(core.recovery.counting());
+            match event {
+                "cancel" => {
+                    assert_eq!(core.cancel_countdown().unwrap(), true);
+                }
+                "reload" => {
+                    core.load_recovery().unwrap();
+                }
+                "changed" => {
+                    *core.recovery.desktop.as_ref().unwrap().turn.borrow_mut() =
+                        json!({"id":"changed","status":"completed"});
+                    expire(&mut core, &third);
+                }
+                _ => {
+                    core.recovery.quotas.as_mut().unwrap()[&target] =
+                        json!({"session":{"usedPercent":3,"resetsAt":ms()/1000+600}});
+                    expire(&mut core, &third);
+                }
+            }
+            assert!(!core.recovery.counting());
+            assert_eq!(core.store.current().unwrap().raw, auth("standby"));
+            assert!(core
+                .recovery
+                .desktop
+                .as_ref()
+                .unwrap()
+                .sent
+                .borrow()
+                .is_empty());
+            core.load_recovery().unwrap();
+            assert!(core.recovery.journal["pending"].is_null());
+            assert_eq!(
+                core.recovery.journal["handled"],
+                json!(["demo:failed-turn"])
+            );
+        }
+    }
+
+    #[test]
+    fn global_auto_switch_also_rechecks_the_new_account_before_resuming() {
+        let (_tmp, mut core, target) = fixture();
+        let source = text(&core.store.index["activeAccountId"]).to_owned();
+        let third = add_backup(&mut core, "third", 600);
+        core.store
+            .edit(|idx| {
+                idx["settings"]["autoSwitchOnLimit"] = json!(true);
+                idx["settings"]["autoSwitchEnabledAt"] = json!(ms() - 90000);
+                idx["accounts"][0]["quotaSnapshot"] =
+                    json!({"session":{"usedPercent":10,"resetsAt":ms()/1000+90}});
+                Ok(())
+            })
+            .unwrap();
+        core.recovery.quotas.as_mut().unwrap()[&source] = json!({"limitReached":true});
+        core.recovery.quotas.as_mut().unwrap()[&target]["authFingerprint"] =
+            json!(hash(&auth("standby")));
+        core.recover_tick();
+        expire(&mut core, &target);
+        assert_eq!(core.store.current().unwrap().raw, auth("standby"));
+        core.recovery.quotas.as_mut().unwrap()[&target] = json!({"allowed":false});
+        core.recover_tick();
+        expire(&mut core, &third);
+        assert_eq!(core.store.current().unwrap().raw, auth("third"));
+        assert!(!core.recovery.manual());
+        core.recover_tick();
+        core.recover_tick();
+        assert_eq!(
+            core.recovery.desktop.as_ref().unwrap().sent.borrow().len(),
+            1
+        );
+        assert_eq!(core.store.setting("autoSwitchOnLimit"), true);
     }
 }

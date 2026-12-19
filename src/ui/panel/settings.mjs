@@ -62,7 +62,9 @@ export function renderSettings(snapshot) {
   const enabled = snapshot?.settings?.autoSwitchOnLimit === true;
   const recovery = snapshot?.autoRecovery;
   const labels = { checking: t("检查中"), countdown: t("即将切换"), waiting: t("等待中"), switching: t("切换中"), resuming: t("恢复中"), attention: t("需处理") };
-  els.autoRecoverySummary.textContent = supported && !enabled ? t("自动切换：关闭")
+  els.autoRecoverySummary.textContent = supported && recovery?.manual && labels[recovery.state]
+    ? t("本次续做：{0}", labels[recovery.state])
+    : supported && !enabled ? t("自动切换：关闭")
     : t("自动切换：{0}", !supported ? t("不支持") : labels[recovery?.state] || t("开启"));
   const showNotice = supported && (enabled || recovery?.manual) && recovery?.message && !["disabled", "watching"].includes(recovery.state);
   els.recoveryNotice.hidden = !showNotice;
@@ -75,7 +77,7 @@ export function renderSettings(snapshot) {
 
 function renderSwitchHint(snapshot) {
   els.switchEffect.textContent = document.getElementById("resumeTasks").checked
-    ? t("重启后仅续做最近 30 分钟内额度或登录中断的任务")
+    ? t("续做近 30 分钟的额度或登录中断，额度不足时继续换号")
     : snapshot?.settings?.restartAfterSwitch !== false
       ? t("切换账号将重启 Codex") : t("切换后需手动重启 Codex 才能生效");
 }
