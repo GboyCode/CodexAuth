@@ -12,6 +12,23 @@ use std::{
     time::{Duration, Instant},
 };
 pub const BUSY: &str = "其他任务仍在运行、排队或状态未确认，已暂缓切换。";
+// Discovery and preflight deliberately have different selection rules.
+// In particular, preflight must not resolve "most recent" a second time.
+#[derive(Clone, Copy)]
+pub enum Scan<'a> {
+    Automatic,
+    Manual,
+    Verify(&'a V),
+}
+impl<'a> Scan<'a> {
+    pub fn expected(self) -> Option<&'a V> {
+        match self {
+            Self::Verify(batch) => Some(batch),
+            _ => None,
+        }
+    }
+}
+
 pub fn prompt(job: &V) -> &'static str {
     match (job["authRevoked"] == true, job["goal"].is_object()) {
         (true, true) => AUTH_REVOKED_GOAL_CONTINUE_PROMPT,

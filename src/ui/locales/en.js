@@ -1,8 +1,13 @@
 (function (root) {
   const messages = {
-    "换号后继续最近任务": "Resume latest task",
+    "换号后继续中断任务": "Resume interrupted task",
+    "待续任务 {0} · 剩余 {1}%": "Tasks {0} · {1}% left",
+    "Codex 中仍有排队消息，队列清空后将重新检查中断任务。": "Codex has queued messages. Recovery will be checked again once the queue is empty.",
+    "暂无已核实有额度的备用账号。保留中断任务，1 分钟后重新检查。": "No standby account has verified quota. CapySwitch will recheck the interrupted task in one minute.",
+    "倒计时显示中断。将在重新核实任务和额度后再次倒计时。": "The countdown was interrupted. CapySwitch will recheck the task and quota before trying again.",
+    "未能核实候选账号的身份或额度，正在检查其他账号。": "Could not verify the selected account or its quota. Checking other accounts.",
     "仅续最近首条任务，限 30 分钟内中断，额度不足时继续换号": "Resume the first recent task (30 min). Switch again if needed.",
-    "Windows 仅续做“最近”第一条本机 Codex 任务。额度或登录中断后，先关闭桌面端，换号并重启，再打开原会话发送继续指令。": "Windows resumes only the first local Codex task in Recent. After a quota or sign-in failure, it closes the desktop, switches accounts, restarts and sends a continuation in the original thread.",
+    "Windows 自动查找最近因额度或登录失效中断的本机任务，包含后台任务。等其他任务结束，核实备用账号额度后再重启 Codex，回到原会话继续。手动续做只检查“最近”首条。": "Windows finds the most recent local quota or sign-in interruption, including background tasks. It waits for other work to finish and verifies standby quota before restarting Codex and resuming the same thread. Manual recovery only checks the first task in Recent.",
     "检测到独立的 Codex 命令行或无法核实的进程。请先退出该进程，桌面端会由程序自动关闭。": "Close the independent Codex CLI or unverified process first. CapySwitch will close the desktop app.",
     "正在等待 Codex 桌面端就绪。": "Waiting for the Codex desktop app.",
     "正在关闭 Codex，确认退出后换号并重启。": "Closing Codex. CapySwitch will switch accounts and restart after it exits.",

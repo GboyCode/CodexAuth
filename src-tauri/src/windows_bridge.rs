@@ -11,6 +11,7 @@ use crate::{
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde_json::{json, Value as V};
 use std::{collections::HashSet, fs, sync::mpsc, time::Duration};
+mod interruptions;
 const PREFIX: &str = r"\\.\pipe\";
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReadMode {
@@ -244,20 +245,35 @@ impl Core {
         }
         Ok(q)
     }
-    pub fn scan_jobs(&self, cutoff: i64, strict: bool) -> Result<Vec<V>> {
+    pub fn scan_jobs(&self, cutoff: i64, scan: jobs::Scan<'_>) -> Result<Vec<V>> {
+        let expected = scan.expected();
+        let strict = expected.is_some();
         let (anchor, mut unseen) = metadata(self, strict)?;
         let bridge = Bridge::connect(self)?;
         let list = bridge.call("list_threads", json!({"limit":50}), &anchor, None)?;
+        if matches!(scan, jobs::Scan::Automatic) {
+            return interruptions::discover(&bridge, &list, &anchor, cutoff);
+        }
         check_list(&list, &mut unseen)?;
         let pending = &self.recovery.journal["pending"];
         let already_switched = pending["stage"] == "switched"
             || pending["attempted"]
                 .as_array()
                 .is_some_and(|ids| ids.len() > 1);
-        let id = if already_switched {
-            // After restart, order may change. Keep the original thread even
-            // through further switches if the next account also lacks quota.
-            pending["jobs"][0]["threadId"].as_str().ok_or(BUSY)?
+        let id = if let Some(batch) = expected {
+            let id = batch[0]["threadId"].as_str().ok_or(BUSY)?;
+            // The manual dialog promises the first recent task. Automatic
+            // discovery pins the actual failure, even if it ran in background.
+            if self.recovery.manual() && !already_switched && first_recent(&list) != Some(id) {
+                return Err(BUSY.into());
+            }
+            if !already_switched
+                && !interruptions::listed(&list, id)
+                && !interruptions::desktop_thread(&self.store.home, id, cutoff)?
+            {
+                return Err(BUSY.into());
+            }
+            id
         } else if let Some(id) = first_recent(&list) {
             id
         } else {
@@ -283,6 +299,7 @@ impl Core {
             for other in unseen {
                 bridge.read(&other, &anchor, ReadMode::Status)?;
             }
+            interruptions::check_queue(&self.store.home)?;
         }
         let goals = jobs::goals(&self.store.home)?;
         let goal = goals.get(id).unwrap_or(&V::Null);
@@ -303,7 +320,7 @@ impl Core {
         Ok(turn)
     }
     pub fn automatic_stop(&mut self, source: &str) -> Result<()> {
-        self.validate_batch(&self.recovery.journal["pending"]["jobs"], true)?;
+        self.validate_batch(&self.recovery.journal["pending"]["jobs"])?;
         self.assert_active(source)?;
         self.check_recovery_restart()?;
         self.assert_active(source)?;

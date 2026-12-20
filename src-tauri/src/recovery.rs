@@ -15,6 +15,7 @@ const PATH: &str = "auto-recovery.json";
 const UNKNOWN: &str = "未能确认账号或任务状态，已暂缓自动切换。";
 const NO_BACKUP: &str =
     "当前账号额度不足，未找到已确认可用的备用账号。本次续做已停止，请检查额度。";
+const UNVERIFIED: &str = "未能核实候选账号的身份或额度，正在检查其他账号。";
 const CHECK_NEXT: &str = "当前账号额度不足，正在查找下一个可用账号。";
 const START_AGAIN: &str = "已换号，正在重试启动 Codex。";
 const OPEN_CLIENT: &str = "已换号，未能自动启动 Codex。请打开桌面端，程序会继续核对原任务。";
@@ -23,6 +24,7 @@ struct Candidate {
     id: String,
     fingerprint: String,
     credit: V,
+    remaining: Option<u8>,
 }
 struct Warning {
     source: String,
@@ -39,6 +41,9 @@ pub struct Recovery {
     warning: Option<Warning>,
     generation: u64,
     retry: i64,
+    // An unreadable live check is not proof of depletion. Cool it down
+    // briefly so a broken candidate cannot monopolize every countdown.
+    check_after: std::collections::HashMap<String, i64>,
     #[cfg(test)]
     quotas: Option<V>,
     #[cfg(all(test, windows))]
@@ -329,13 +334,12 @@ impl Core {
         };
         Ok(enabled.max(since))
     }
-    pub fn validate_batch(&self, batch: &V, strict: bool) -> Result<()> {
-        let fresh = self.scan_jobs(self.cutoff()?, strict)?;
+    pub fn validate_batch(&self, batch: &V) -> Result<()> {
+        let fresh = self.scan_jobs(self.cutoff()?, jobs::Scan::Verify(batch))?;
         // An active goal between turns may appear as an idle thread.
-        if strict
-            && jobs::goals(&self.store.home)?
-                .values()
-                .any(|g| g["status"] == "active" && !fresh.iter().any(|j| j["goal"] == *g))
+        if jobs::goals(&self.store.home)?
+            .values()
+            .any(|g| g["status"] == "active" && !fresh.iter().any(|j| j["goal"] == *g))
         {
             return Err(BUSY.into());
         }
@@ -395,41 +399,58 @@ impl Core {
         Ok(())
     }
     fn candidate(&mut self, source: &str) -> Result<Option<Candidate>> {
+        let now = ms();
+        self.recovery.check_after.retain(|_, until| *until > now);
         // An explicit manual resume authorizes fallback for this batch only.
         // It never grants permission to spend a reset credit.
         let allow_reset = !self.recovery.manual()
             && cfg!(windows)
             && self.store.setting("autoResetOnWeeklyLimit") == true;
         let mut rows = vec![];
-        for row in self.store.rows() {
+        for (position, row) in self.store.rows().iter().enumerate() {
             let id = text(&row["id"]);
-            if id == source
+            if id.is_empty()
+                || id == source
                 || tried(&self.recovery.journal["pending"], id)
                 || row["needsReauth"] == true
-                || excluded(row, &self.recovery.journal["excluded"][id])
+                || self.recovery.check_after.contains_key(id)
+                || row["onlineQuotaStatus"]["retryAt"]
+                    .as_i64()
+                    .unwrap_or_default()
+                    > now
             {
                 continue;
             }
             let q = &row["quotaSnapshot"];
-            let depleted = windows(q).any(|w| {
-                w["usedPercent"].as_f64().is_some_and(|p| p >= 98.)
-                    && w["resetsAt"]
-                        .as_f64()
-                        .is_none_or(|t| t <= 0. || t * 1000. > ms() as f64)
-            });
-            if depleted && !allow_reset {
+            let record = &self.recovery.journal["excluded"][id];
+            let recently_empty = excluded(row, record);
+            let cached = quota::available(q);
+            let depleted = cached == Some(false);
+            // Avoid polling a recently exhausted account continuously. Once
+            // the evidence ages, put it at the tail for a new live check:
+            // credits and limits can change before the estimated reset.
+            if recently_empty && record["confirmedAt"].as_i64().unwrap_or_default() > now - 300_000
+                || depleted && !allow_reset && time(&q["checkedAt"]) > now - 60_000
+            {
                 continue;
             }
+            let rank = if recently_empty || depleted {
+                2
+            } else if cached.is_none() {
+                1
+            } else {
+                0
+            };
             let next = windows(q)
                 .filter_map(|w| w["resetsAt"].as_f64().map(|v| v as i64))
-                .filter(|s| *s > ms() / 1000)
+                .filter(|s| *s > now / 1000)
                 .min()
                 .unwrap_or(i64::MAX);
             let used = windows(q)
                 .filter_map(|w| w["usedPercent"].as_f64().map(|v| (v * 100.) as i64))
                 .max()
                 .unwrap_or(10001);
-            rows.push((tier(row), next, used, id.to_owned()))
+            rows.push((rank, tier(row), used, next, position, id.to_owned()))
         }
         rows.sort();
         let mut credits = vec![];
@@ -442,7 +463,7 @@ impl Core {
                         "verified" | "not-sent"
                     )
             });
-        for (priority, _, _, id) in rows {
+        for (_, priority, _, _, _, id) in rows {
             self.assert_active(source)?;
             let Ok(q) = self.recovery_quota(&id) else {
                 continue;
@@ -453,6 +474,10 @@ impl Core {
                     id,
                     fingerprint,
                     credit: V::Null,
+                    remaining: windows(&q)
+                        .filter_map(|w| w["usedPercent"].as_f64())
+                        .map(|used| (100. - used).clamp(0., 100.).floor() as u8)
+                        .min(),
                 }));
             }
             if unresolved {
@@ -469,6 +494,7 @@ impl Core {
                 id,
                 fingerprint,
                 credit,
+                remaining: None,
             }))
     }
     fn watch(&mut self) -> Result<()> {
@@ -477,7 +503,7 @@ impl Core {
         if source.is_empty() {
             return Ok(());
         }
-        let mut list = self.scan_jobs(self.cutoff()?, false)?;
+        let mut list = self.scan_jobs(self.cutoff()?, jobs::Scan::Automatic)?;
         list.retain(|j| {
             !self.recovery.journal["handled"]
                 .as_array()
@@ -489,6 +515,10 @@ impl Core {
             }
             return Ok(());
         }
+        // Windows resumes a single verified task. The desktop scan orders
+        // by interruption time, not by the sidebar or the account position.
+        #[cfg(windows)]
+        list.truncate(1);
         if list.iter().any(|j| j["switchOnly"] != true) {
             list.retain(|j| j["switchOnly"] != true)
         } else {
@@ -497,7 +527,7 @@ impl Core {
         let batch = V::Array(list);
         // Check the whole desktop before querying accounts, then again after
         // network activity, before switching and immediately before exit.
-        self.validate_batch(&batch, true)?;
+        self.validate_batch(&batch)?;
         self.confirm_source(&source, &batch, false)?;
         self.warn_switch(source, batch)
     }
@@ -511,7 +541,7 @@ impl Core {
                 .is_some_and(|a| a.iter().any(|j| j["authRevoked"] == true));
         if fallback {
             self.assert_active(&source)?;
-            self.validate_batch(&batch, true)?;
+            self.validate_batch(&batch)?;
             self.status("checking", CHECK_NEXT);
         }
         let Some(target) = self.candidate(&source)? else {
@@ -521,18 +551,19 @@ impl Core {
                 self.status("attention", NO_BACKUP);
                 return Ok(());
             }
-            if !fallback {
-                return Err("暂无已确认可用的备用账号。".into());
-            }
             self.recovery.retry = ms() + 60000;
             self.status(
                 "waiting",
-                "备用账号的实际额度仍不可用，等待账号额度恢复后重试。",
+                if fallback {
+                    "备用账号的实际额度仍不可用，等待账号额度恢复后重试。"
+                } else {
+                    "暂无已核实有额度的备用账号。保留中断任务，1 分钟后重新检查。"
+                },
             );
             return Ok(());
         };
         self.assert_active(&source)?;
-        self.validate_batch(&batch, true)?;
+        self.validate_batch(&batch)?;
         let seconds = self
             .store
             .setting("autoSwitchCountdownSeconds")
@@ -545,6 +576,7 @@ impl Core {
         let details = json!({
             "provider":"codex",
             "targetLabel":self.store.rows()[self.store.pos(&target.id)?]["displayName"],
+            "remainingPercent":target.remaining,
             "taskCount":batch.as_array().map_or(0,|a|a.iter().filter(|j|j["switchOnly"]!=true).count()),
             "usesReset":!target.credit.is_null(), "authRevoked":revoked, "seconds":seconds,
             "fallback":fallback, "manual":self.recovery.manual(), "recent":cfg!(windows)
@@ -568,17 +600,45 @@ impl Core {
         );
         Ok(())
     }
+    // A delayed WebView or a sleeping PC did not receive a full visible
+    // countdown. Retry only automatic work, never replay a manual opt-in.
+    fn defer_countdown(&mut self) -> Result<()> {
+        if self.recovery.manual() {
+            self.cancel_countdown()?;
+        } else if self.recovery.warning.take().is_some() {
+            let _ = self.ui("destroy", json!([]));
+            self.recovery.retry = ms() + 10_000;
+            self.status(
+                "waiting",
+                "倒计时显示中断。将在重新核实任务和额度后再次倒计时。",
+            );
+        }
+        Ok(())
+    }
+
+    fn defer_candidate(&mut self, id: &str, message: &str) -> Result<()> {
+        self.recovery
+            .check_after
+            .insert(id.to_owned(), ms() + 60_000);
+        if self.recovery.journal["pending"]["stage"] == "switched" {
+            self.recovery.journal["pending"]["createdAt"] = json!(ms());
+            self.persist()?;
+        }
+        self.status("checking", message);
+        Ok(())
+    }
+
     fn countdown(&mut self) -> Result<()> {
         let w = self.recovery.warning.as_mut().ok_or(UNKNOWN)?;
         let gap = ms() - w.last;
         let Some(deadline) = w.deadline else {
             if gap > 10000 {
-                self.cancel_countdown()?;
+                self.defer_countdown()?;
             }
             return Ok(());
         };
         if !(0..=5000).contains(&gap) {
-            self.cancel_countdown()?;
+            self.defer_countdown()?;
             return Ok(());
         }
         w.last = ms();
@@ -589,7 +649,7 @@ impl Core {
         w.details["seconds"] = json!(left);
         let details = w.details.clone();
         if self.ui("visible", json!(["countdown"]))? != true {
-            self.cancel_countdown()?;
+            self.defer_countdown()?;
             return Ok(());
         }
         if left > 0 {
@@ -607,11 +667,15 @@ impl Core {
         } = self.recovery.warning.take().ok_or(UNKNOWN)?;
         self.ui("destroy", json!([]))?;
         self.confirm_source(&source, &batch, !target.credit.is_null())?;
-        self.validate_batch(&batch, true)?;
+        self.validate_batch(&batch)?;
         let id = &target.id;
-        let mut q = self.recovery_quota(id)?;
-        if q["authFingerprint"] != target.fingerprint {
-            return Err(UNKNOWN.into());
+        let Ok(mut q) = self.recovery_quota(id) else {
+            self.assert_active(&source)?;
+            return self.defer_candidate(id, UNVERIFIED);
+        };
+        if q["authFingerprint"] != target.fingerprint || quota::available(&q).is_none() {
+            self.assert_active(&source)?;
+            return self.defer_candidate(id, UNVERIFIED);
         }
         if self.recovery.manual() && !target.credit.is_null() {
             return Err(UNKNOWN.into());
@@ -623,14 +687,8 @@ impl Core {
             self.assert_active(&source)?;
             self.recovery.journal["excluded"][id] =
                 json!({"confirmedAt":ms(),"retryAt":retry_at(&q)});
-            // A user-selected countdown can exceed the 120 s verification
-            // timeout. Source and batch have just been revalidated above.
-            if self.recovery.journal["pending"]["stage"] == "switched" {
-                self.recovery.journal["pending"]["createdAt"] = json!(ms());
-            }
             self.persist()?;
-            self.status("checking", "候选账号额度已不足，正在检查其他账号。");
-            return Ok(());
+            return self.defer_candidate(id, "候选账号额度已不足，正在检查其他账号。");
         }
         #[cfg(windows)]
         self.check_recovery_restart()?;
@@ -650,7 +708,7 @@ impl Core {
             return Err(UNKNOWN.into());
         }
         self.assert_active(&source)?;
-        self.validate_batch(&batch, true)?;
+        self.validate_batch(&batch)?;
         let retry = retry_at(&self.store.rows()[self.store.pos(&source)?]["quotaSnapshot"]);
         let cutoff = self.cutoff()?;
         let previous = self.recovery.journal.clone();
@@ -727,7 +785,7 @@ impl Core {
         self.recovery.generation = self.signal.load(Ordering::SeqCst);
         let cutoff = time(&self.store.rows()[i]["lastSwitchedAt"]).max(ms() - 30 * 60_000);
         let jobs = manual_jobs(
-            self.scan_jobs(cutoff, false)?,
+            self.scan_jobs(cutoff, jobs::Scan::Manual)?,
             &self.recovery.journal["handled"],
         );
         if jobs.is_empty() {
@@ -1012,7 +1070,7 @@ impl Core {
         };
         if let Err(e) = result {
             if self.recovery.warning.is_some() {
-                let _ = self.cancel_countdown();
+                let _ = self.defer_countdown();
             }
             let waiting = e.code == "RECOVERY_WAIT" || e.message == BUSY;
             self.recovery.retry = ms()
@@ -1403,6 +1461,7 @@ mod replay {
             target: Candidate {
                 id: "alt".into(),
                 fingerprint: "synthetic".into(),
+                remaining: None,
                 credit: V::Null,
             },
             batch: json!([{"threadId":"t","turnId":"second"}]),
@@ -1423,6 +1482,7 @@ mod replay {
 
 #[cfg(all(test, windows))]
 mod manual_replay {
+    mod background;
     mod recent;
     use super::*;
     use crate::{engine::Profile, tests::auth, windows_bridge::SimulatedDesktop};
@@ -1844,7 +1904,7 @@ mod manual_replay {
                 idx["settings"]["autoSwitchOnLimit"] = json!(true);
                 idx["settings"]["autoSwitchEnabledAt"] = json!(ms() - 90000);
                 idx["accounts"][0]["quotaSnapshot"] =
-                    json!({"session":{"usedPercent":10,"resetsAt":ms()/1000+90}});
+                    json!({"session":{"usedPercent":3,"resetsAt":ms()/1000+90}});
                 Ok(())
             })
             .unwrap();

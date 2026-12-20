@@ -401,18 +401,18 @@ async function checkFallbackCountdown(output) {
     assert.match(await page.textContent("#fallbackCount"), /待续任务 2/);
     assert.match(await page.getAttribute("#cancelBtn", "title"), /后续换号/);
     await page.screenshot({ path: path.join(output, "resume-countdown.png"), animations: "disabled" });
-    await page.evaluate(() => window.refreshCountdown({ ...window.pendingSwitch, recent: true, manual: false, fallback: false, taskCount: 1 }));
-    assert.match(await page.textContent("#title"), /换号后继续最近任务/);
-    assert.match(await page.textContent("#fallbackCount"), /待续任务 1/);
+    await page.evaluate(() => window.refreshCountdown({ ...window.pendingSwitch, recent: true, manual: false, fallback: false, taskCount: 1, remainingPercent: 83 }));
+    assert.match(await page.textContent("#title"), /换号后继续中断任务/);
+    assert.match(await page.textContent("#fallbackCount"), /待续任务 1 · 剩余 83%/);
     assert.equal(await page.isVisible("#fallbackTarget"), true);
     await page.screenshot({ path: path.join(output, "resume-recent.png"), animations: "disabled" });
     await page.evaluate(async () => {
       window.testLanguage = "en";
       await window.changeLanguage({ scope: "accounts" });
-      window.refreshCountdown({ ...window.pendingSwitch, seconds: 300, targetLabel: "very-long-label-".repeat(5) });
+      window.refreshCountdown({ ...window.pendingSwitch, seconds: 300, remainingPercent: 100, targetLabel: "very-long-label-".repeat(5) });
     });
     assert.match(await page.textContent("#title"), /Low quota/);
-    assert.match(await page.textContent("#fallbackCount"), /Tasks 2/);
+    assert.match(await page.textContent("#fallbackCount"), /Tasks 2 · 100% left/);
     assert.equal(await page.evaluate(() => {
       const rect = selector => document.querySelector(selector).getBoundingClientRect();
       return rect("#fallbackTarget").right <= rect("#fallbackCount").left
@@ -702,7 +702,7 @@ async function run() {
     assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').value"), "30");
     await click('#autoSwitchOnLimit');
     assert.equal(await page.isVisible("#recentResumeHelp"), true);
-    assert.match(await page.textContent("#recentResumeHelp"), /第一条本机.*先关闭.*换号并重启.*原会话/);
+    assert.match(await page.textContent("#recentResumeHelp"), /后台任务.*核实备用账号额度.*重启 Codex.*原会话.*手动续做.*首条/);
     await page.locator("#recentResumeHelp").scrollIntoViewIfNeeded();
     await capture("settings-recent");
     assert.equal(await evaluate("document.querySelector('#autoResetOnWeeklyLimit').disabled"), false);

@@ -206,7 +206,14 @@ impl Core {
         if row["needsReauth"] == true {
             return Err("此账号需要重新登录。".into());
         }
-        if query != Query::DesktopPoll
+        // HTTP throttling must not suppress verification of the current
+        // account on the local desktop pipe. Recovery never falls back to
+        // HTTP for that account. Standby probes still respect both backoffs.
+        let desktop_only = query == Query::DesktopPoll
+            || (query == Query::Recovery
+                && desktop.is_some()
+                && self.store.index["activeAccountId"] == id);
+        if !desktop_only
             && (self.schedule.backoff > ms()
                 || row["onlineQuotaStatus"]["retryAt"].as_i64().unwrap_or(0) > ms())
         {
@@ -548,6 +555,13 @@ mod tests {
             .online_with(&id, Query::DesktopPoll, Some(running), no_network)
             .unwrap();
         assert_eq!(q["source"], "local-desktop");
+        let verified = core
+            .online_with(&id, Query::Recovery, Some(running), no_network)
+            .unwrap();
+        assert_eq!(verified["source"], "local-desktop");
+        assert!(core
+            .online_with(&id, Query::Recovery, None, no_network)
+            .is_err());
         assert!(core
             .online_with(&id, Query::Scheduled, Some(closed), no_network)
             .is_err());

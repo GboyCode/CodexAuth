@@ -182,7 +182,8 @@ impl Core {
     pub fn desktop_quota(&mut self, _workspace: &str) -> Result<V> {
         Err("请使用在线额度查询。".into())
     }
-    pub fn scan_jobs(&self, cutoff: i64, strict: bool) -> Result<Vec<V>> {
+    pub fn scan_jobs(&self, cutoff: i64, scan: jobs::Scan<'_>) -> Result<Vec<V>> {
+        let strict = scan.expected().is_some();
         let home = &self.store.home;
         let db = open(home)?;
         // Discovery only finds work to recover. A running task is normal
@@ -311,7 +312,7 @@ impl Core {
                 parent = table.get(&parent).ok_or(BUSY)?.0
             }
         }
-        self.validate_batch(&self.recovery.journal["pending"]["jobs"], true)?;
+        self.validate_batch(&self.recovery.journal["pending"]["jobs"])?;
         self.assert_active(source)?;
         self.worker("terminateDesktop", json!([pid, "SIGTERM"]))?;
         self.client = Some(app.to_string_lossy().to_string());

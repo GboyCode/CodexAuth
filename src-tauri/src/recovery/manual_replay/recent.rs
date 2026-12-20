@@ -91,7 +91,7 @@ fn a_completed_cancelled_or_unrelated_first_thread_never_selects_an_older_failur
 }
 
 #[test]
-fn changed_recent_thread_or_an_active_pinned_task_cancels_the_preflight() {
+fn reordering_keeps_the_original_target_but_an_active_pin_blocks_restart() {
     for pin_busy in [true, false] {
         let (_tmp, mut core, target) = fixture();
         auto(&mut core, &target);
@@ -102,8 +102,13 @@ fn changed_recent_thread_or_an_active_pinned_task_cancels_the_preflight() {
             json!({"threads":[local("new-first"),local("demo")]})
         };
         expire(&mut core, &target);
-        assert_eq!(core.store.current().unwrap().raw, auth("origin"));
-        assert!(client(&core).events.borrow().is_empty());
+        if pin_busy {
+            assert_eq!(core.store.current().unwrap().raw, auth("origin"));
+            assert!(client(&core).events.borrow().is_empty());
+        } else {
+            core.recover_tick();
+            assert_eq!(client(&core).sent.borrow()[0]["threadId"], "demo");
+        }
     }
 }
 
@@ -245,7 +250,7 @@ fn a_reordered_recent_list_cannot_redirect_multi_account_recovery() {
     core.store
         .edit(|idx| {
             idx["accounts"][0]["quotaSnapshot"] =
-                json!({"session":{"usedPercent":10,"resetsAt":ms()/1000+90}});
+                json!({"session":{"usedPercent":3,"resetsAt":ms()/1000+90}});
             Ok(())
         })
         .unwrap();
