@@ -16,6 +16,21 @@ fn running(name: &str) -> Result<bool> {
     }
 }
 impl Core {
+    #[cfg(windows)]
+    pub fn check_recovery_restart(&self) -> Result<()> {
+        #[cfg(test)]
+        if let Some(desktop) = &self.recovery.desktop {
+            return if desktop.conflict.get() {
+                Err(crate::Fail::new(
+                    "RECOVERY_WAIT",
+                    crate::win_client::EXTERNAL,
+                ))
+            } else {
+                Ok(())
+            };
+        }
+        crate::win_client::check_restart()
+    }
     pub fn stopped(&self) -> Result<()> {
         #[cfg(all(test, windows))]
         if let Some(desktop) = &self.recovery.desktop {
@@ -46,6 +61,13 @@ impl Core {
     pub fn stop_client(&mut self, _interactive: bool) -> Result<bool> {
         #[cfg(all(test, windows))]
         if let Some(desktop) = &self.recovery.desktop {
+            if desktop.blocked_stop.get() {
+                return Err(crate::Fail::new(
+                    "RECOVERY_WAIT",
+                    crate::win_client::EXTERNAL,
+                ));
+            }
+            desktop.events.borrow_mut().push("close".to_owned());
             desktop.running.set(false);
             return Ok(true);
         }
@@ -91,6 +113,10 @@ impl Core {
     pub fn start_client(&self) -> Result<V> {
         #[cfg(all(test, windows))]
         if let Some(desktop) = &self.recovery.desktop {
+            desktop.events.borrow_mut().push("start".to_owned());
+            if desktop.failed_start.get() {
+                return Err("simulated launch failure".into());
+            }
             desktop.running.set(true);
             return Ok(json!({"ok":true}));
         }

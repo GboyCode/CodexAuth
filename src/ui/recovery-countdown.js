@@ -10,9 +10,10 @@ function render(state) {
   if (!state) return;
   lastState = state;
   seconds.textContent = state.seconds;
-  const fallback = state.provider === "codex" && state.fallback === true;
-  document.querySelector("#fallbackInfo").hidden = !fallback;
-  if (fallback) {
+  const recent = state.provider === "codex" && state.recent && state.taskCount === 1;
+  const showTarget = state.provider === "codex" && (state.fallback || recent);
+  document.querySelector("#fallbackInfo").hidden = !showTarget;
+  if (showTarget) {
     document.querySelector("#fallbackTarget").textContent = t("下一账号 {0}", state.targetLabel);
     document.querySelector("#fallbackCount").textContent = t("待续任务 {0}", state.taskCount);
   }
@@ -33,7 +34,8 @@ function render(state) {
     ? t("将使用 1 张重置卡")
     : state.authRevoked
       ? t("登录已失效，自动切换账号")
-      : state.fallback ? t("额度不足，继续换号") : t("自动切换账号");
+      : state.fallback ? t("额度不足，继续换号")
+        : recent ? t("换号后继续最近任务") : t("自动切换账号");
   document.querySelector("#countdownAction").textContent = state.taskCount === 0 ? t("秒后切换账号") : t("秒后继续任务");
   card.title = state.taskCount === 0 ? t("切换到 {0} 并打开原对话", state.targetLabel) : t("切换到 {0}，重启 Codex 并继续 {1} 个任务", state.targetLabel, state.taskCount);
 }

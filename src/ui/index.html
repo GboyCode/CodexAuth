@@ -371,7 +371,8 @@
             <label class="toggle-row"><span data-i18n="登录时启动">登录时启动</span><input id="launchAtLogin" type="checkbox" /></label>
             <p id="loginItemStatus" class="small-copy" role="status"></p>
           </div>
-          <label class="toggle-row"><span><span data-i18n="额度用尽时自动切换">额度用尽时自动切换</span><small class="setting-note" data-i18n="Codex 自动切号并续任务；Antigravity 额度归零时核验备用账号，倒计时后切换（不续任务）">Codex 自动切号并续任务；Antigravity 额度归零时核验备用账号，倒计时后切换（不续任务）</small></span><input id="autoSwitchOnLimit" type="checkbox" aria-describedby="autoSwitchHelp" /></label>
+          <label class="toggle-row"><span><span data-i18n="额度用尽时自动切换">额度用尽时自动切换</span><small class="setting-note" data-i18n="Codex 自动切号并续任务；Antigravity 额度归零时核验备用账号，倒计时后切换（不续任务）">Codex 自动切号并续任务；Antigravity 额度归零时核验备用账号，倒计时后切换（不续任务）</small></span><input id="autoSwitchOnLimit" type="checkbox" aria-describedby="recentResumeHelp autoSwitchHelp" /></label>
+          <p id="recentResumeHelp" data-windows-only class="small-copy" data-i18n="Windows 仅续做“最近”第一条本机 Codex 任务。额度或登录中断后，先关闭桌面端，换号并重启，再打开原会话发送继续指令。">Windows 仅续做“最近”第一条本机 Codex 任务。额度或登录中断后，先关闭桌面端，换号并重启，再打开原会话发送继续指令。</p>
           <div class="countdown-setting">
             <label for="autoSwitchCountdownSeconds" data-i18n="切换倒计时">切换倒计时</label>
             <div class="countdown-controls">

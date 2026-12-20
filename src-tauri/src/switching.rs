@@ -215,10 +215,19 @@ impl Core {
             self.assert_active(&auto_source)?;
         }
         self.apply(changes, idx)?;
+        #[cfg(all(test, windows))]
+        if let Some(desktop) = &self.recovery.desktop {
+            assert!(!desktop.running.get());
+            assert_eq!(
+                self.store.current()?.key(),
+                key(&self.store.rows()[i]["identity"])
+            );
+            desktop.events.borrow_mut().push("switched".to_owned());
+        }
         self.changed();
         if restart {
             self.start_client()
-                .map_err(|_| "账号已切换，但重启 Codex 失败。")?;
+                .map_err(|_| crate::Fail::new("CLIENT_START", "账号已切换，但重启 Codex 失败。"))?;
         }
         Ok(true)
     }

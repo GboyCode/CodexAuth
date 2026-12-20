@@ -122,14 +122,16 @@ fn registered_app() -> Option<String> {
     }
 }
 pub fn start() -> Result<()> {
-    if let Some(dir) = app_data() {
-        let alias = dir.join(r"Microsoft\WindowsApps\Codex.exe");
-        if alias.exists() && launch(&alias.to_string_lossy()) {
+    // The current Store desktop can be registered as ChatGPT.exe with no
+    // Codex.exe alias. Prefer its verified application ID over a CLI alias.
+    if let Some(app_id) = package().map(|p| p.app_id).or_else(registered_app) {
+        if launch(&format!(r"shell:AppsFolder\{app_id}")) {
             return Ok(());
         }
     }
-    if let Some(app_id) = package().map(|p| p.app_id).or_else(registered_app) {
-        if launch(&format!(r"shell:AppsFolder\{app_id}")) {
+    if let Some(dir) = app_data() {
+        let alias = dir.join(r"Microsoft\WindowsApps\Codex.exe");
+        if alias.exists() && launch(&alias.to_string_lossy()) {
             return Ok(());
         }
     }
@@ -235,7 +237,36 @@ fn scan() -> Result<Plan> {
     let local = app_data()
         .map(|p| p.join("OpenAI").join("Codex"))
         .unwrap_or_default();
-    Ok(plan(&snapshot()?, &root, &local.to_string_lossy()))
+    // MSIX can register a junction on C: while QueryFullProcessImageNameW
+    // reports the physical installation on another drive. Only trust aliases
+    // resolved from this user's registered OpenAI.Codex package.
+    let physical = if root.is_empty() {
+        None
+    } else {
+        std::fs::canonicalize(&root).ok()
+    };
+    let mut roots = vec![root.as_str()];
+    if let Some(path) = physical.as_deref().and_then(Path::to_str) {
+        roots.push(path);
+    }
+    Ok(plan(&snapshot()?, &roots, &local.to_string_lossy()))
+}
+
+pub(crate) const EXTERNAL: &str =
+    "检测到独立的 Codex 命令行或无法核实的进程。请先退出该进程，桌面端会由程序自动关闭。";
+
+pub fn check_restart() -> Result<()> {
+    let plan = scan()?;
+    if !plan.conflicts.is_empty() {
+        return Err(crate::Fail::new("RECOVERY_WAIT", EXTERNAL));
+    }
+    if plan.desktop.is_empty() {
+        return Err(crate::Fail::new(
+            "RECOVERY_WAIT",
+            "正在等待 Codex 桌面端就绪。",
+        ));
+    }
+    Ok(())
 }
 
 struct Target {
@@ -324,7 +355,7 @@ pub fn stop_client(core: &Core, interactive: bool) -> Result<bool> {
                 .iter()
                 .all(|p| p.can_confirm() && Path::new(&p.path).is_absolute())
         {
-            return Err("其他进程正在使用 Codex，请先关闭后重试。".into());
+            return Err(crate::Fail::new("RECOVERY_WAIT", EXTERNAL));
         }
         let detail = first
             .conflicts
@@ -342,9 +373,55 @@ pub fn stop_client(core: &Core, interactive: bool) -> Result<bool> {
         stop(&first.conflicts, false)?;
     }
     let fresh = scan()?;
-    if !fresh.conflicts.is_empty() || fresh.desktop.iter().any(|p| !first.desktop.contains(p)) {
-        return Err(CHANGED.into());
+    if !fresh.conflicts.is_empty() {
+        return Err(crate::Fail::new("RECOVERY_WAIT", EXTERNAL));
+    }
+    if fresh.desktop.iter().any(|p| !first.desktop.contains(p)) {
+        return Err(crate::Fail::new("RECOVERY_WAIT", CHANGED));
     }
     stop(&fresh.desktop, true)?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::{io::AsRawHandle, process::CommandExt};
+    use std::process::{Command, Stdio};
+
+    // Exercise the real Win32 close path only against a private child of
+    // this test binary. Never discover or close the user's desktop processes.
+    #[test]
+    fn stop_verifies_creation_time_and_waits_for_our_child_to_exit() {
+        const CHILD: &str = "CAPYSWITCH_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            std::thread::sleep(Duration::from_secs(15));
+            return;
+        }
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "win_client::tests::stop_verifies_creation_time_and_waits_for_our_child_to_exit",
+            ])
+            .env(CHILD, "1")
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let (path, created) = inspect(HANDLE(child.as_raw_handle())).unwrap();
+        let mut target = Process {
+            pid: child.id(),
+            parent: std::process::id(),
+            name: "test-child.exe".into(),
+            path,
+            created: created + 1,
+        };
+        assert!(stop(&[target.clone()], true).is_err());
+        assert!(child.try_wait().unwrap().is_none());
+        target.created = created;
+        stop(&[target], true).unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(1));
+    }
 }

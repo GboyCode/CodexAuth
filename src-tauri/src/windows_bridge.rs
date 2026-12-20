@@ -10,13 +10,15 @@ use crate::{
 };
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde_json::{json, Value as V};
-use std::{
-    collections::{BTreeMap, HashSet},
-    fs,
-    sync::mpsc,
-    time::Duration,
-};
+use std::{collections::HashSet, fs, sync::mpsc, time::Duration};
 const PREFIX: &str = r"\\.\pipe\";
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadMode {
+    Status,
+    Turn,
+    Receipt,
+}
+
 struct Bridge<'a> {
     core: &'a Core,
     path: String,
@@ -61,6 +63,7 @@ impl<'a> Bridge<'a> {
                 "list_threads",
                 "send_message_to_thread",
                 "get_usage_limits",
+                "navigate_to_codex_page",
             ]
             .iter()
             .all(|name| {
@@ -74,7 +77,7 @@ impl<'a> Bridge<'a> {
                 found = Some(bridge)
             }
         }
-        found.ok_or_else(|| BUSY.into())
+        found.ok_or_else(|| crate::Fail::new("RECOVERY_WAIT", "正在等待 Codex 桌面端就绪。"))
     }
     fn request(&self, method: &str, params: V, account: Option<&str>) -> Result<V> {
         let bytes =
@@ -135,52 +138,102 @@ impl<'a> Bridge<'a> {
             .find_map(|i| serde_json::from_str(text(&i["text"])).ok())
             .ok_or_else(|| BUSY.into())
     }
-    fn read(&self, id: &str, anchor: &str, status_only: bool) -> Result<V> {
-        let mut args = json!({"threadId":id,"hostId":"local","turnLimit":1,"includeOutputs":false,"maxOutputCharsPerItem":0});
-        if status_only {
-            args["cursor"]=json!(json!({"requestedThreadId":id,"rolloutOrdinal":1,"includeAnchor":false,"scope":{"kind":"turns"}}).to_string())
-        }
-        let result = match self.call("read_thread", args, anchor, None) {
-            Err(e) if status_only && e.code == "CURSOR" => return self.read(id, anchor, false),
-            r => r?,
-        };
+    fn read(&self, id: &str, anchor: &str, mode: ReadMode) -> Result<V> {
+        let args = json!({"threadId":id,"hostId":"local","turnLimit":1,"includeTurns":mode!=ReadMode::Status,
+            "itemLimit":if mode==ReadMode::Receipt {100} else {1},
+            "includeOutputs":false,"maxOutputCharsPerItem":0});
+        let result = self.call("read_thread", args, anchor, None)?;
         let t = &result["thread"];
-        if t["id"] != id
-            || t["kind"] != "codex"
-            || t["hostId"] != "local"
-            || !matches!(
-                text(&t["status"]["type"]),
-                "idle" | "notLoaded" | "systemError"
-            )
-            || !result["turns"].is_array()
-            || matches!(
-                text(&result["turns"][0]["status"]),
-                "inProgress" | "running"
-            )
+        let turn = &result["turns"][0];
+        let in_progress = mode == ReadMode::Receipt
+            && t["status"]["type"] == "active"
+            && turn["status"] == "inProgress";
+        if t["id"] != id || !local(t) || (!idle(t) && !in_progress) {
+            return Err(BUSY.into());
+        }
+        if mode == ReadMode::Status {
+            return Ok(V::Null);
+        }
+        if !turn["id"].is_string()
+            || !in_progress
+                && !matches!(
+                    text(&turn["status"]),
+                    "failed" | "interrupted" | "completed"
+                )
         {
             return Err(BUSY.into());
         }
-        Ok(result["turns"][0].clone())
+        Ok(turn.clone())
     }
 }
-fn metadata(core: &Core) -> Result<(String, BTreeMap<String, i64>)> {
+
+fn local(t: &V) -> bool {
+    t["kind"] == "codex" && t["hostId"] == "local"
+}
+
+fn idle(t: &V) -> bool {
+    matches!(
+        t["status"]["type"].as_str().unwrap_or(text(&t["status"])),
+        "idle" | "notLoaded" | "systemError"
+    )
+}
+
+// The database supplies a routing anchor, never the choice of task. The
+// desktop's Recent list is ordered independently of SQLite and thread IDs.
+fn metadata(core: &Core, strict: bool) -> Result<(String, HashSet<String>)> {
     let db = data::readonly(&data::database(&core.store.home, "state")?)?;
     let mut stmt =
-        db.prepare("SELECT id,updated_at FROM threads WHERE archived=0 ORDER BY updated_at DESC")?;
-    let mut rows = stmt.query([])?;
-    let mut map = BTreeMap::new();
+        db.prepare("SELECT id FROM threads WHERE archived=0 ORDER BY updated_at DESC LIMIT ?1")?;
+    let mut rows = stmt.query([if strict { -1 } else { 1 }])?;
+    let mut ids = HashSet::new();
     let mut anchor = None;
     while let Some(row) = rows.next()? {
         let id: String = row.get(0)?;
         anchor.get_or_insert(id.clone());
-        map.insert(id, row.get::<_, i64>(1)?.saturating_mul(1000));
+        ids.insert(id);
     }
-    Ok((anchor.ok_or(BUSY)?, map))
+    Ok((anchor.ok_or(BUSY)?, ids))
 }
+
+fn check_list(list: &V, unseen: &mut HashSet<String>) -> Result<()> {
+    if !list["threads"].is_array()
+        || ["unavailableHosts", "unavailableSources"]
+            .iter()
+            .any(|k| !list[*k].is_null() && !list[*k].as_array().is_some_and(Vec::is_empty))
+    {
+        return Err(BUSY.into());
+    }
+    for t in ["threads", "pinnedThreads"]
+        .iter()
+        .flat_map(|k| list[*k].as_array().into_iter().flatten())
+        .filter(|t| local(t))
+    {
+        if !idle(t) {
+            return Err(BUSY.into());
+        }
+        unseen.remove(t["id"].as_str().ok_or(BUSY)?);
+    }
+    Ok(())
+}
+
+fn first_recent(list: &V) -> Option<&str> {
+    let pinned = list["pinnedThreads"].as_array();
+    list["threads"]
+        .as_array()?
+        .iter()
+        .find(|t| local(t) && !pinned.is_some_and(|a| a.iter().any(|p| p["id"] == t["id"])))?["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+}
+
 impl Core {
     pub fn desktop_quota(&mut self, workspace: &str) -> Result<V> {
-        let v =
-            Bridge::connect(self)?.call("get_usage_limits", json!({}), &metadata(self)?.0, None)?;
+        let v = Bridge::connect(self)?.call(
+            "get_usage_limits",
+            json!({}),
+            &metadata(self, false)?.0,
+            None,
+        )?;
         if v["accountId"] != workspace {
             return Err(BUSY.into());
         }
@@ -192,54 +245,67 @@ impl Core {
         Ok(q)
     }
     pub fn scan_jobs(&self, cutoff: i64, strict: bool) -> Result<Vec<V>> {
-        let (anchor, mut map) = metadata(self)?;
+        let (anchor, mut unseen) = metadata(self, strict)?;
         let bridge = Bridge::connect(self)?;
         let list = bridge.call("list_threads", json!({"limit":50}), &anchor, None)?;
-        if !list["threads"].is_array()
-            || ["unavailableHosts", "unavailableSources"]
-                .iter()
-                .any(|k| !list[*k].is_null() && !list[*k].as_array().is_some_and(Vec::is_empty))
-        {
-            return Err(BUSY.into());
-        }
-        for t in ["threads", "pinnedThreads"]
-            .iter()
-            .flat_map(|k| list[*k].as_array().into_iter().flatten())
-        {
-            if t["kind"] != "codex" || t["hostId"] != "local" {
-                continue;
+        check_list(&list, &mut unseen)?;
+        let pending = &self.recovery.journal["pending"];
+        let already_switched = pending["stage"] == "switched"
+            || pending["attempted"]
+                .as_array()
+                .is_some_and(|ids| ids.len() > 1);
+        let id = if already_switched {
+            // After restart, order may change. Keep the original thread even
+            // through further switches if the next account also lacks quota.
+            pending["jobs"][0]["threadId"].as_str().ok_or(BUSY)?
+        } else if let Some(id) = first_recent(&list) {
+            id
+        } else {
+            return Ok(vec![]);
+        };
+        if strict {
+            // Check other local work before closing the desktop. History
+            // pages provide statuses in batches without reading chat text.
+            unseen.remove(id);
+            let mut args = json!({"mode":"history","hostId":"local","source":"codex","limit":50});
+            let mut cursors = HashSet::new();
+            while !unseen.is_empty() {
+                let page = bridge.call("list_threads", args.clone(), &anchor, None)?;
+                check_list(&page, &mut unseen)?;
+                let Some(next) = page["nextCursor"].as_str().filter(|v| !v.is_empty()) else {
+                    break;
+                };
+                if !cursors.insert(next.to_owned()) || cursors.len() > 200 {
+                    return Err(BUSY.into());
+                }
+                args["cursor"] = json!(next);
             }
-            if matches!(
-                t["status"]["type"].as_str().unwrap_or(text(&t["status"])),
-                "active" | "running" | "inProgress"
-            ) {
-                return Err(BUSY.into());
+            for other in unseen {
+                bridge.read(&other, &anchor, ReadMode::Status)?;
             }
-            map.entry(t["id"].as_str().ok_or(BUSY)?.into())
-                .or_insert(ms());
         }
         let goals = jobs::goals(&self.store.home)?;
-        let mut found = vec![];
-        for (id, t) in map {
-            let goal = goals.get(&id).unwrap_or(&V::Null);
-            if t.max(goal["updatedAt"].as_i64().unwrap_or(0)) < cutoff {
-                if strict {
-                    bridge.read(&id, &anchor, true)?;
-                }
-                continue;
-            }
-            let turn = bridge.read(&id, &anchor, false)?;
-            if let Some(j) = jobs::from_turn(&id, &turn, goal, false, cutoff) {
-                found.push(j)
-            }
-        }
-        Ok(found)
+        let goal = goals.get(id).unwrap_or(&V::Null);
+        let turn = bridge.read(id, &anchor, ReadMode::Turn)?;
+        Ok(jobs::from_turn(id, &turn, goal, false, cutoff)
+            .into_iter()
+            .collect())
     }
     pub fn read_turn(&self, id: &str) -> Result<V> {
-        Bridge::connect(self)?.read(id, id, false)
+        Bridge::connect(self)?.read(id, id, ReadMode::Turn)
+    }
+    pub fn read_receipt(&self, job: &V) -> Result<V> {
+        let id = text(&job["threadId"]);
+        let turn = Bridge::connect(self)?.read(id, id, ReadMode::Receipt)?;
+        if turn["status"] == "inProgress" && !self.confirmed(job, &turn)? {
+            return Err(BUSY.into());
+        }
+        Ok(turn)
     }
     pub fn automatic_stop(&mut self, source: &str) -> Result<()> {
         self.validate_batch(&self.recovery.journal["pending"]["jobs"], true)?;
+        self.assert_active(source)?;
+        self.check_recovery_restart()?;
         self.assert_active(source)?;
         if !self.stop_client(false)? {
             return Err(BUSY.into());
@@ -252,9 +318,11 @@ impl Core {
     }
     pub fn send_job(&self, job: &V, account: &str) -> Result<()> {
         let id = text(&job["threadId"]);
-        let bridge = Bridge::connect(self)?;
-        if bridge.read(id, id, false)?["id"] != job["turnId"] {
-            return Err(BUSY.into());
+        // Only failures before the write can safely return to the waiting phase.
+        let not_sent = |_| crate::Fail::new("NOT_SENT", BUSY);
+        let bridge = Bridge::connect(self).map_err(not_sent)?;
+        if bridge.read(id, id, ReadMode::Turn).map_err(not_sent)?["id"] != job["turnId"] {
+            return Err(crate::Fail::new("NOT_SENT", BUSY));
         }
         bridge.call(
             "send_message_to_thread",
@@ -265,7 +333,29 @@ impl Core {
         Ok(())
     }
     pub fn confirmed(&self, job: &V, turn: &V) -> Result<bool> {
-        Ok(turn["id"].is_string() && turn["id"] != job["turnId"])
+        if !turn["id"].is_string() || turn["id"] == job["turnId"] {
+            return Ok(false);
+        }
+        // A running task must be attributable to this exact continuation.
+        // Some older clients omit items on completed turns.
+        if turn["status"] == "completed" && turn.get("items").is_none() {
+            return Ok(true);
+        }
+        let sent = job["sentAt"].as_i64().unwrap_or_default();
+        let started = turn["startedAt"]
+            .as_f64()
+            .or_else(|| turn["completedAt"].as_f64());
+        if sent <= 0 || !started.is_some_and(|t| t >= (sent / 1000) as f64) {
+            return Ok(false);
+        }
+        Ok(turn["items"].as_array().is_some_and(|items| {
+            let mut messages = items.iter().filter(|item| item["type"] == "userMessage");
+            messages.next().is_some_and(|message| {
+                message["content"].as_array().is_some_and(|content| {
+                    content.len() == 1 && content[0]["text"] == jobs::prompt(job)
+                })
+            }) && messages.next().is_none()
+        }))
     }
 }
 
@@ -273,6 +363,16 @@ impl Core {
 #[derive(Default)]
 pub(crate) struct SimulatedDesktop {
     pub turn: std::cell::RefCell<V>,
+    pub recent: std::cell::RefCell<V>,
+    pub history: std::cell::RefCell<V>,
+    pub turns: std::cell::RefCell<V>,
+    pub events: std::cell::RefCell<Vec<String>>,
+    pub unavailable: std::cell::Cell<bool>,
+    pub conflict: std::cell::Cell<bool>,
+    pub blocked_stop: std::cell::Cell<bool>,
+    pub failed_start: std::cell::Cell<bool>,
+    pub missing_after_open: std::cell::Cell<bool>,
+    pub lost_ack: std::cell::Cell<bool>,
     pub confirmations: std::cell::Cell<bool>,
     pub running: std::cell::Cell<bool>,
     pub sent: std::cell::RefCell<Vec<V>>,
@@ -281,17 +381,42 @@ pub(crate) struct SimulatedDesktop {
 #[cfg(test)]
 impl SimulatedDesktop {
     fn call(&self, tool: &str, args: V) -> Result<V> {
-        assert!(self.running.get());
+        if !self.running.get() || self.unavailable.get() {
+            return Err(BUSY.into());
+        }
+        let id = text(&args["threadId"]);
         Ok(match tool {
-            "list_threads" => json!({"threads":[]}),
+            "list_threads" if args["mode"] == "history" => self.history.borrow().clone(),
+            "list_threads" => self.recent.borrow().clone(),
             "read_thread" => {
-                json!({"thread":{"id":args["threadId"],"hostId":"local","kind":"codex","status":{"type":"idle"}},"turns":[*self.turn.borrow()]})
+                let turn = self
+                    .turns
+                    .borrow()
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| self.turn.borrow().clone());
+                let state = if turn["status"] == "inProgress" {
+                    "active"
+                } else {
+                    "idle"
+                };
+                json!({"thread":{"id":id,"hostId":"local","kind":"codex","status":{"type":state}},"turns":[turn]})
             }
             "send_message_to_thread" => {
+                self.events.borrow_mut().push(format!("send:{id}"));
                 self.sent.borrow_mut().push(args);
+                if self.lost_ack.get() {
+                    return Err(BUSY.into());
+                }
                 V::Null
             }
-            "navigate_to_codex_page" => V::Null,
+            "navigate_to_codex_page" => {
+                self.events.borrow_mut().push(format!("open:{id}"));
+                if self.missing_after_open.get() {
+                    self.unavailable.set(true);
+                }
+                V::Null
+            }
             _ => panic!("Unexpected tool {tool}"),
         })
     }

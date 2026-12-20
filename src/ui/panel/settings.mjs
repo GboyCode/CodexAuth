@@ -77,7 +77,9 @@ export function renderSettings(snapshot) {
 
 function renderSwitchHint(snapshot) {
   els.switchEffect.textContent = document.getElementById("resumeTasks").checked
-    ? t("续做近 30 分钟的额度或登录中断，额度不足时继续换号")
+    ? snapshot?.platform === "win32"
+      ? t("仅续最近首条任务，限 30 分钟内中断，额度不足时继续换号")
+      : t("续做近 30 分钟的额度或登录中断，额度不足时继续换号")
     : snapshot?.settings?.restartAfterSwitch !== false
       ? t("切换账号将重启 Codex") : t("切换后需手动重启 Codex 才能生效");
 }

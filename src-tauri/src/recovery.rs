@@ -16,6 +16,8 @@ const UNKNOWN: &str = "未能确认账号或任务状态，已暂缓自动切换
 const NO_BACKUP: &str =
     "当前账号额度不足，未找到已确认可用的备用账号。本次续做已停止，请检查额度。";
 const CHECK_NEXT: &str = "当前账号额度不足，正在查找下一个可用账号。";
+const START_AGAIN: &str = "已换号，正在重试启动 Codex。";
+const OPEN_CLIENT: &str = "已换号，未能自动启动 Codex。请打开桌面端，程序会继续核对原任务。";
 const MANUAL: &str = "未能确认恢复结果，请在 Codex 检查任务。不会重复发送。";
 struct Candidate {
     id: String,
@@ -500,6 +502,8 @@ impl Core {
         self.warn_switch(source, batch)
     }
     fn warn_switch(&mut self, source: String, batch: V) -> Result<()> {
+        #[cfg(windows)]
+        self.check_recovery_restart()?;
         let fallback = !self.recovery.journal["pending"].is_null();
         let revoked = !fallback
             && batch
@@ -543,7 +547,7 @@ impl Core {
             "targetLabel":self.store.rows()[self.store.pos(&target.id)?]["displayName"],
             "taskCount":batch.as_array().map_or(0,|a|a.iter().filter(|j|j["switchOnly"]!=true).count()),
             "usesReset":!target.credit.is_null(), "authRevoked":revoked, "seconds":seconds,
-            "fallback":fallback, "manual":self.recovery.manual()
+            "fallback":fallback, "manual":self.recovery.manual(), "recent":cfg!(windows)
         });
         self.ui("countdown", json!([]))?;
         self.recovery.warning = Some(Warning {
@@ -628,6 +632,8 @@ impl Core {
             self.status("checking", "候选账号额度已不足，正在检查其他账号。");
             return Ok(());
         }
+        #[cfg(windows)]
+        self.check_recovery_restart()?;
         let use_reset = quota::available(&q) != Some(true) && !target.credit.is_null();
         if use_reset {
             if !self.recovery.journal["pending"].is_null() {
@@ -647,6 +653,7 @@ impl Core {
         self.validate_batch(&batch, true)?;
         let retry = retry_at(&self.store.rows()[self.store.pos(&source)?]["quotaSnapshot"]);
         let cutoff = self.cutoff()?;
+        let previous = self.recovery.journal.clone();
         let j = &mut self.recovery.journal;
         j["pending"] = pending_switch(
             &j["pending"],
@@ -660,11 +667,46 @@ impl Core {
         remember(j, &batch)?;
         j["excluded"][&source] = json!({"confirmedAt":ms(),"retryAt":retry});
         self.persist()?;
-        self.switch(id, true, true)?;
-        self.recovery.journal["pending"]["stage"] = json!("switched");
-        self.recovery.journal["pending"]["createdAt"] = json!(ms());
+        if let Err(e) = self.restart_for_recovery(id) {
+            // A conflict can appear after the countdown. If closing has not
+            // started, put the original batch back instead of losing the job
+            // to the crash-safe "switching" marker and its handled IDs.
+            if (e.code == "RECOVERY_WAIT" || e.message == BUSY)
+                && self.store.index["activeAccountId"] == source
+            {
+                self.recovery.journal = previous;
+                self.persist()?;
+            }
+            return Err(e);
+        }
         self.persist()?;
-        self.status("resuming", "已切换账号，正在核对原任务。");
+        Ok(())
+    }
+
+    fn restart_for_recovery(&mut self, target: &str) -> Result<()> {
+        self.status("switching", "正在关闭 Codex，确认退出后换号并重启。");
+        let retry = match self.switch(target, true, true) {
+            Ok(true) => false,
+            Ok(false) => return Err(BUSY.into()),
+            Err(e) if e.code == "CLIENT_START" && self.store.index["activeAccountId"] == target => {
+                true
+            }
+            Err(e) => return Err(e),
+        };
+        let p = &mut self.recovery.journal["pending"];
+        p["stage"] = json!("switched");
+        p["createdAt"] = json!(ms());
+        if retry {
+            p["retryLaunch"] = json!(true);
+        }
+        self.status(
+            "resuming",
+            if retry {
+                START_AGAIN
+            } else {
+                "已切换账号，正在核对原任务。"
+            },
+        );
         Ok(())
     }
     // The chosen account is tried first. Each subsequent switch needs a
@@ -691,12 +733,19 @@ impl Core {
         if jobs.is_empty() {
             if !self.confirm(
                 self.tr("没有找到可续做的任务。", "No eligible tasks found."),
-                self.tr("最近 30 分钟内没有可恢复的额度或登录中断。是否只切换并重启 Codex？",
-                        "No eligible quota or sign-in failures in the last 30 minutes. Switch and restart Codex only?"),
+                if cfg!(windows) {
+                    self.tr("“最近”第一条本机 Codex 任务没有符合条件的中断。是否只切换并重启 Codex？",
+                            "The first local Codex task in Recent has no eligible interruption. Switch and restart Codex only?")
+                } else {
+                    self.tr("最近 30 分钟内没有可恢复的额度或登录中断。是否只切换并重启 Codex？",
+                            "No eligible quota or sign-in failures in the last 30 minutes. Switch and restart Codex only?")
+                },
                 self.tr("仅切换", "Switch only"),
             )? { return Ok(false); }
             return self.switch(target, true, false);
         }
+        #[cfg(windows)]
+        self.check_recovery_restart()?;
         let name = text(&dest["displayName"]);
         let message = if self.store.setting("language") == "en" {
             format!("Switch to {name} and resume {} task(s)?", jobs.len())
@@ -724,14 +773,11 @@ impl Core {
         let result = (|| {
             self.assert_active(&source)?;
             // automatic_stop validates all turns again before closing the client.
-            self.switch(target, true, true)?;
+            self.restart_for_recovery(target)?;
             let mut next = self.recovery.journal.clone();
-            next["pending"]["stage"] = json!("switched");
-            next["pending"]["createdAt"] = json!(ms());
             remember(&mut next, &batch)?;
             atomic(&self.store.root.join(PATH), &next.to_string())?;
             self.recovery.journal = next;
-            self.status("resuming", "已切换账号，正在核对原任务。");
             self.recovery.status["manual"] = json!(true);
             Ok(true)
         })();
@@ -757,20 +803,6 @@ impl Core {
             return Ok(None);
         };
         if failure["authRevoked"] == true || !self.confirmed(job, turn)? {
-            return Ok(None);
-        }
-        // macOS confirmed() checks the first user item in history. The
-        // Windows bridge normally confirms only the turn ID, so require the
-        // actual user message here and fail closed if the API omits it.
-        #[cfg(windows)]
-        if !turn["items"].as_array().is_some_and(|items| {
-            let mut messages = items.iter().filter(|item| item["type"] == "userMessage");
-            messages.next().is_some_and(|message| {
-                message["content"].as_array().is_some_and(|content| {
-                    content.len() == 1 && content[0]["text"] == jobs::prompt(job)
-                })
-            }) && messages.next().is_none()
-        }) {
             return Ok(None);
         }
         let goals = jobs::goals(&self.store.home)?;
@@ -799,6 +831,25 @@ impl Core {
             return Ok(());
         }
         self.assert_active(id)?;
+        if p["retryLaunch"] == true {
+            // Only an explicit launch failure is retried. A slow client or
+            // an existing writer must never cause a duplicate desktop.
+            self.recovery.journal["pending"]["retryLaunch"] = json!(false);
+            self.persist()?;
+            if self.stopped().is_ok() {
+                self.assert_active(id)?;
+                if self.start_client().is_err() {
+                    self.recovery.journal["pending"]["launchFailed"] = json!(true);
+                    self.persist()?;
+                    return Err(crate::Fail::new("RECOVERY_WAIT", OPEN_CLIENT));
+                }
+                self.status("resuming", "已切换账号，正在核对原任务。");
+                return Ok(());
+            }
+        }
+        if p["launchFailed"] == true && self.stopped().is_ok() {
+            return Err(crate::Fail::new("RECOVERY_WAIT", OPEN_CLIENT));
+        }
         let list = p["jobs"].as_array().ok_or(UNKNOWN)?;
         let Some(i) = list
             .iter()
@@ -815,8 +866,56 @@ impl Core {
         let j = &list[i];
         let thread = text(&j["threadId"]);
         let phase = text(&j["phase"]);
-        let turn = self.read_turn(thread)?;
+        if phase == "waiting" {
+            let q = self.recovery_quota(id)?;
+            self.assert_active(id)?;
+            if let Some(batch) = fallback_jobs(&p, &q) {
+                if !excluded(
+                    &self.store.rows()[self.store.pos(id)?],
+                    &self.recovery.journal["excluded"][id],
+                ) {
+                    self.recovery.journal["excluded"][id] =
+                        json!({"confirmedAt":ms(),"retryAt":retry_at(&q)});
+                    self.persist()?;
+                }
+                return self.warn_switch(id.to_owned(), batch);
+            }
+            if quota::available(&q) != Some(true) {
+                return Err(UNKNOWN.into());
+            }
+            #[cfg(windows)]
+            if j["switchOnly"] != true && p["rejectedTurn"] != jobs::id(j) && p["openedOn"] != id {
+                // Pin the destination before sending anything. Opening a
+                // lazy-loaded thread can take a tick. Its turn is re-read
+                // and compared immediately below, then again before sending.
+                self.navigate(thread, false)?;
+                self.assert_active(id)?;
+                self.recovery.journal["pending"]["navigationAttempted"] = json!(true);
+                self.recovery.journal["pending"]["openedOn"] = json!(id);
+                self.persist()?;
+                self.status("resuming", "已打开原任务，正在核对会话和续做条件。");
+            }
+        }
         let sent = matches!(phase, "sent" | "sending");
+        #[cfg(windows)]
+        let turn = if sent {
+            self.read_receipt(j)?
+        } else {
+            self.read_turn(thread)?
+        };
+        #[cfg(not(windows))]
+        let turn = self.read_turn(thread)?;
+        // Keep observing the first seconds of a confirmed live turn to catch
+        // an immediate quota rejection. Long tasks need not finish to count
+        // as resumed. Never issue a second prompt while awaiting a receipt.
+        #[cfg(windows)]
+        if sent
+            && turn["status"] == "inProgress"
+            && ms().saturating_sub(j["sentAt"].as_i64().unwrap_or_default()) < 15000
+        {
+            self.status("resuming", "续做指令已送达，原任务正在运行。");
+            return Ok(());
+        }
         let mut navigate = false;
         let next = if turn["id"] != j["turnId"] {
             if !sent {
@@ -850,55 +949,40 @@ impl Core {
                 return Ok(());
             }
             "uncertain"
-        } else if phase != "waiting" {
+        } else if phase != "waiting" || p["rejectedTurn"] == jobs::id(j) {
+            // Do not resend a rejected prompt on the same account.
             "uncertain"
+        } else if j["switchOnly"] == true {
+            navigate = true;
+            "done"
         } else {
-            let q = self.recovery_quota(id)?;
-            self.assert_active(id)?;
-            if let Some(batch) = fallback_jobs(&p, &q) {
-                if !excluded(
-                    &self.store.rows()[self.store.pos(id)?],
-                    &self.recovery.journal["excluded"][id],
-                ) {
-                    self.recovery.journal["excluded"][id] =
-                        json!({"confirmedAt":ms(),"retryAt":retry_at(&q)});
-                    self.persist()?;
-                }
-                return self.warn_switch(id.to_owned(), batch);
-            }
-            if quota::available(&q) != Some(true) {
-                return Err(UNKNOWN.into());
-            }
-            if p["rejectedTurn"] == jobs::id(j) {
-                // Never resend a rejected prompt on the same account, even
-                // if its quota report changes before the next scheduler tick.
-                "uncertain"
-            } else if j["switchOnly"] == true {
-                navigate = true;
-                "done"
+            let goal = jobs::goals(&self.store.home)?;
+            let fresh = jobs::from_turn(
+                thread,
+                &self.read_turn(thread)?,
+                goal.get(thread).unwrap_or(&V::Null),
+                false,
+                p["enabledAt"].as_i64().ok_or(UNKNOWN)?,
+            );
+            if fresh.as_ref() != Some(j) {
+                "skipped"
             } else {
-                let goal = jobs::goals(&self.store.home)?;
-                let fresh = jobs::from_turn(
-                    thread,
-                    &self.read_turn(thread)?,
-                    goal.get(thread).unwrap_or(&V::Null),
-                    false,
-                    p["enabledAt"].as_i64().ok_or(UNKNOWN)?,
-                );
-                if fresh.as_ref() != Some(j) {
-                    "skipped"
-                } else {
-                    // After this commit, only an acknowledgement can advance the job.
-                    let record = &mut self.recovery.journal["pending"]["jobs"][i];
-                    record["phase"] = json!("sending");
-                    record["sentAt"] = json!(ms());
-                    self.persist()?;
-                    if j["goal"]["status"] == "usageLimited" {
-                        self.resume_goal(&j["goal"], id)?
-                    }
-                    self.send_job(j, id)?;
-                    "sent"
+                // After this commit, only an acknowledgement can advance the job.
+                let record = &mut self.recovery.journal["pending"]["jobs"][i];
+                record["phase"] = json!("sending");
+                record["sentAt"] = json!(ms());
+                self.persist()?;
+                if j["goal"]["status"] == "usageLimited" {
+                    self.resume_goal(&j["goal"], id)?
                 }
+                if let Err(e) = self.send_job(j, id) {
+                    if e.code == "NOT_SENT" && j["goal"]["status"] != "usageLimited" {
+                        self.recovery.journal["pending"]["jobs"][i] = j.clone();
+                        self.persist()?;
+                    }
+                    return Err(e);
+                }
+                "sent"
             }
         };
         let record = &mut self.recovery.journal["pending"];
@@ -939,7 +1023,16 @@ impl Core {
                 } else {
                     60000
                 };
-            self.status("waiting", if waiting { &e.message } else { UNKNOWN })
+            let starting = self.recovery.journal["pending"]["stage"] == "switched"
+                && self.recovery.journal["pending"]["jobs"][0]["phase"] == "waiting";
+            let message = if waiting {
+                &e.message
+            } else if starting {
+                "正在等待 Codex 确认新账号和额度，暂未发送续做指令。"
+            } else {
+                UNKNOWN
+            };
+            self.status("waiting", message)
         }
         if manual && self.recovery.status.is_object() {
             self.recovery.status["manual"] = json!(true);
@@ -1330,6 +1423,7 @@ mod replay {
 
 #[cfg(all(test, windows))]
 mod manual_replay {
+    mod recent;
     use super::*;
     use crate::{engine::Profile, tests::auth, windows_bridge::SimulatedDesktop};
     use std::{fs, sync::mpsc};
@@ -1348,6 +1442,9 @@ mod manual_replay {
         let mut core = Core::new(None, profile, mpsc::channel().0, Default::default());
         let desktop = SimulatedDesktop::default();
         desktop.running.set(true);
+        *desktop.recent.borrow_mut() =
+            json!({"threads":[{"id":"demo","kind":"codex","hostId":"local","status":"idle"}]});
+        *desktop.history.borrow_mut() = json!({"threads":[]});
         *desktop.turn.borrow_mut() = json!({"id":"failed-turn","status":"failed","completedAt":ms()/1000,
             "error":{"codexErrorInfo":"usageLimitExceeded"}});
         core.recovery.desktop = Some(desktop);

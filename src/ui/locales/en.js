@@ -1,5 +1,17 @@
 (function (root) {
   const messages = {
+    "换号后继续最近任务": "Resume latest task",
+    "仅续最近首条任务，限 30 分钟内中断，额度不足时继续换号": "Resume the first recent task (30 min). Switch again if needed.",
+    "Windows 仅续做“最近”第一条本机 Codex 任务。额度或登录中断后，先关闭桌面端，换号并重启，再打开原会话发送继续指令。": "Windows resumes only the first local Codex task in Recent. After a quota or sign-in failure, it closes the desktop, switches accounts, restarts and sends a continuation in the original thread.",
+    "检测到独立的 Codex 命令行或无法核实的进程。请先退出该进程，桌面端会由程序自动关闭。": "Close the independent Codex CLI or unverified process first. CapySwitch will close the desktop app.",
+    "正在等待 Codex 桌面端就绪。": "Waiting for the Codex desktop app.",
+    "正在关闭 Codex，确认退出后换号并重启。": "Closing Codex. CapySwitch will switch accounts and restart after it exits.",
+    "已换号，正在重试启动 Codex。": "Account switched. Retrying Codex startup.",
+    "已换号，未能自动启动 Codex。请打开桌面端，程序会继续核对原任务。": "Account switched. Open Codex to let CapySwitch finish checking the original task.",
+    "已打开原任务，正在核对会话和续做条件。": "Opened the original task. Verifying the conversation before resuming.",
+    "续做指令已送达，原任务正在运行。": "Continuation received. The original task is running.",
+    "正在等待 Codex 确认新账号和额度，暂未发送续做指令。": "Waiting for Codex to verify the new account and quota before sending a continuation.",
+    "Codex 进程已变化或无法核实，请关闭后重试。": "Codex processes changed or could not be verified. Close them and try again.",
     "本机账号库已清除，但登录文件再次出现。请关闭其他客户端并检查 auth.json。": "The vault entry was erased, but the sign-in file reappeared. Close other clients and check auth.json.",
     "仅本次。重启 Codex，继续最近 30 分钟内因额度用尽或登录失效中断的任务。若额度不足，将倒计时切换到其他可用账号。": "Restart Codex and resume quota or sign-in failures from the last 30 minutes. If quota is insufficient, switch to another verified account after a countdown. This batch only.",
     "本次换号后续任务": "Resume tasks on this switch",

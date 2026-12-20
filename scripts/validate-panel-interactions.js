@@ -401,6 +401,11 @@ async function checkFallbackCountdown(output) {
     assert.match(await page.textContent("#fallbackCount"), /待续任务 2/);
     assert.match(await page.getAttribute("#cancelBtn", "title"), /后续换号/);
     await page.screenshot({ path: path.join(output, "resume-countdown.png"), animations: "disabled" });
+    await page.evaluate(() => window.refreshCountdown({ ...window.pendingSwitch, recent: true, manual: false, fallback: false, taskCount: 1 }));
+    assert.match(await page.textContent("#title"), /换号后继续最近任务/);
+    assert.match(await page.textContent("#fallbackCount"), /待续任务 1/);
+    assert.equal(await page.isVisible("#fallbackTarget"), true);
+    await page.screenshot({ path: path.join(output, "resume-recent.png"), animations: "disabled" });
     await page.evaluate(async () => {
       window.testLanguage = "en";
       await window.changeLanguage({ scope: "accounts" });
@@ -696,6 +701,10 @@ async function run() {
     assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').disabled"), true);
     assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').value"), "30");
     await click('#autoSwitchOnLimit');
+    assert.equal(await page.isVisible("#recentResumeHelp"), true);
+    assert.match(await page.textContent("#recentResumeHelp"), /第一条本机.*先关闭.*换号并重启.*原会话/);
+    await page.locator("#recentResumeHelp").scrollIntoViewIfNeeded();
+    await capture("settings-recent");
     assert.equal(await evaluate("document.querySelector('#autoResetOnWeeklyLimit').disabled"), false);
     assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').disabled"), false);
     await click('#countdownIncrease');
@@ -1333,6 +1342,7 @@ async function run() {
     await click("#autoRecoverySummary");
     assert.equal(await evaluate("document.querySelector('#settingsDialog').open"), true);
     assert.equal(await evaluate("document.querySelector('#autoSwitchOnLimit').checkVisibility()"), true);
+    assert.equal(await page.isVisible("#recentResumeHelp"), false);
     await click("#autoSwitchOnLimit");
     assert.equal(await evaluate("panelFixture.snapshot.settings.autoSwitchOnLimit"), true);
     assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').disabled"), false);
