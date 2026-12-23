@@ -119,14 +119,18 @@ impl Core {
         Ok(())
     }
     fn failed(&mut self, id: &str, status: &V, reauth: bool, uncertain: bool) -> Fail {
-        let msg = if reauth {
-            "官方已吊销此登录凭证，请在 Codex 中重新登录。"
+        let (code, msg) = if reauth {
+            ("reauth", "官方已吊销此登录凭证，请在 Codex 中重新登录。")
         } else if uncertain {
-            "续期结果不确定，稍后再试。"
+            ("timeout", "续期结果不确定，稍后再试。")
         } else if status["status"] == 401 && self.store.index["activeAccountId"] == id {
-            "当前登录未通过验证，请打开 Codex 更新登录后重试。"
+            ("http", "当前登录未通过验证，请打开 Codex 更新登录后重试。")
+        } else if status["network"] == "NETWORK_TIMEOUT" {
+            ("timeout", "连接官方接口超时，请检查网络或代理设置。")
+        } else if status["status"].is_null() {
+            ("network", "无法连接官方接口，请检查网络或代理设置。")
         } else {
-            "官方额度接口暂不可用，请稍后重试。"
+            ("http", "官方额度接口暂不可用，请稍后重试。")
         };
         let mut until = ms() + retry(status);
         if uncertain {
@@ -137,11 +141,19 @@ impl Core {
             until = self.schedule.backoff
         }
         if let Ok(i) = self.store.pos(id) {
-            let _=self.store.edit(|idx|{
-            let r=&mut idx["accounts"][i];let mut failure=json!({"source":"online-account","checkedAt":now(),"error":msg,"code":if reauth{"reauth"}else if uncertain{"timeout"}else{"http"},"httpStatus":status["status"],"retryAt":until});
-            failure["lastFailure"]=failure.clone();r["onlineQuotaStatus"]=failure;
-            if reauth{r["needsReauth"]=json!(true);r["reauthMarkedAt"]=now();r["reauthReason"]=json!(msg)}Ok(())
-        });
+            let _ = self.store.edit(|idx| {
+                let r = &mut idx["accounts"][i];
+                let mut failure = json!({"source":"online-account","checkedAt":now(),"error":msg,
+                    "code":code,"httpStatus":status["status"],"retryAt":until});
+                failure["lastFailure"] = failure.clone();
+                r["onlineQuotaStatus"] = failure;
+                if reauth {
+                    r["needsReauth"] = json!(true);
+                    r["reauthMarkedAt"] = now();
+                    r["reauthReason"] = json!(msg);
+                }
+                Ok(())
+            });
         }
         Fail::from(msg)
     }
@@ -266,10 +278,12 @@ impl Core {
                 // A late 401 for an old login must not mark a new login revoked.
                 self.ensure_current_context(id, &auth, true)?;
             }
-            let mut res = res.map_err(|_| self.failed(id, &V::Null, false, false))?;
+            let mut res =
+                res.map_err(|e| self.failed(id, &json!({"network":e.code}), false, false))?;
             if res["status"] == 401 && !renew && !active {
                 auth = self.renew(id, &auth)?;
-                res = get(&auth)?
+                res = get(&auth)
+                    .map_err(|e| self.failed(id, &json!({"network":e.code}), false, false))?
             }
             if res["status"] != 200 {
                 return Err(self.failed(id, &res, revoked(&res, false), false));
@@ -524,6 +538,26 @@ mod tests {
     }
 
     #[test]
+    fn timeout_and_service_error_have_distinct_statuses() {
+        for (code, status) in [("timeout", V::Null), ("http", json!(503))] {
+            let (_dir, mut core, id) = fixture();
+            let err = core
+                .online_with(&id, Query::Scheduled, Some(closed), |_| {
+                    if status.is_null() {
+                        Err(Fail::new("NETWORK_TIMEOUT", "test"))
+                    } else {
+                        Ok(json!({"status":status}))
+                    }
+                })
+                .unwrap_err();
+            let stored = &core.store.rows()[0]["onlineQuotaStatus"];
+            assert_eq!(stored["code"], code);
+            assert_eq!(stored["httpStatus"], status);
+            assert_eq!(err.message.contains("超时"), code == "timeout");
+        }
+    }
+
+    #[test]
     fn network_failure_preserves_cached_windows_and_respects_backoff() {
         let (_dir, mut core, id) = fixture();
         let before = core
@@ -545,6 +579,7 @@ mod tests {
             "one retry on the first check, none during backoff"
         );
         assert_eq!(core.store.rows()[0]["quotaSnapshot"], before);
+        assert_eq!(core.store.rows()[0]["onlineQuotaStatus"]["code"], "network");
         let dashboard = core.refresh_current_quota().unwrap();
         assert!(dashboard["refreshError"].is_string());
         assert_eq!(dashboard["quota"]["checkedAt"], before["checkedAt"]);

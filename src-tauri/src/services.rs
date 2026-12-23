@@ -46,7 +46,16 @@ pub fn http(a: &V) -> Result<V> {
     if !valid(url, method) {
         return Err("不支持的服务地址。".into());
     }
-    let network = |_: reqwest::Error| Fail::from("无法连接官方接口，请检查网络后重试。");
+    let network = |e: reqwest::Error| {
+        if e.is_timeout() {
+            Fail::new(
+                "NETWORK_TIMEOUT",
+                "连接官方接口超时，请检查网络或代理设置。",
+            )
+        } else {
+            Fail::new("NETWORK", "无法连接官方接口，请检查网络或代理设置。")
+        }
+    };
     let client = reqwest::blocking::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())

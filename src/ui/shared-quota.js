@@ -28,13 +28,20 @@
     return used === null ? null : Math.max(0, 100 - used);
   }
 
+  function windowExpired(window) {
+    const reset = Number(window?.resetsAt);
+    return reset > 0 && reset * 1000 <= Date.now();
+  }
+
   function isEstimatedWindow(window) {
+    if (windowExpired(window)) return false;
     const estimated = clampPercent(window?.estimatedUsedPercent);
     const delta = Number(window?.estimatedDeltaPercent);
     return estimated !== null && Number.isFinite(delta) && delta > 0;
   }
 
   function displayRemainingPercent(window) {
+    if (windowExpired(window)) return null;
     const estimated = clampPercent(window?.estimatedRemainingPercent);
     const delta = Number(window?.estimatedDeltaPercent);
     if (estimated !== null && Number.isFinite(delta) && delta > 0) return estimated;
@@ -159,6 +166,7 @@
   }
 
   function formatRemainingText(window) {
+    if (windowExpired(window)) return t("待刷新");
     const remaining = displayRemainingPercent(window);
     if (remaining === null) return "--";
     const prefix = isEstimatedWindow(window) ? t("≈剩余") : t("剩余");
@@ -166,6 +174,7 @@
   }
 
   function formatUsedFootnote(window, options = {}) {
+    if (windowExpired(window)) return t("上次额度已过期");
     if (clampPercent(window?.usedPercent) === null) return window?.resetsAt ? relativeReset(window.resetsAt) : t("暂无数据");
     const used = displayUsedPercent(window);
     const prefix = isEstimatedWindow(window) ? t("≈已用") : t("已用");
