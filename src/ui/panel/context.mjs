@@ -58,6 +58,8 @@ export const els = {
   importBtn: document.querySelector("#importBtn"),
   loginAccountBtn: document.querySelector("#loginAccountBtn"),
   accountLoginStatus: document.querySelector("#accountLoginStatus"),
+  manualBrowser: document.querySelector("#manualBrowser"),
+  copyAccountLoginBtn: document.querySelector("#copyAccountLoginBtn"),
   openAccountLoginBtn: document.querySelector("#openAccountLoginBtn"),
   cancelAccountLoginBtn: document.querySelector("#cancelAccountLoginBtn"),
   exportCredentialsBtn: document.querySelector("#exportCredentialsBtn"),
