@@ -10,6 +10,8 @@
 
 ## Upgrade from CodexAuth
 
+> **Windows users** If other files share the old CodexAuth installation folder, back them up elsewhere and verify the backup. Some older uninstallers can remove the entire folder. You can upgrade without running the old uninstaller. Installing CapySwitch leaves that uninstaller in place.
+
 1. Quit CodexAuth from the tray or menu bar. Install CapySwitch separately. Existing Coding Auth installations can reuse their folder and account store.
 2. With the same computer and OS user, choose Import on first launch or later under More. Allow Keychain access on Mac when prompted.
 3. Check your saved accounts, names and active login. Valid credentials carry over. The original library and current Codex login stay in place. Retry failed entries and sign in again for expired credentials. For a different machine use password-protected Codex exports.
