@@ -58,9 +58,18 @@ export function wireLogin(render) {
   els.copyAccountLoginBtn.addEventListener("click", async () => {
     els.copyAccountLoginBtn.disabled = true;
     try {
-      const url = await api.getAccountLoginLink();
-      if (state.accountLoginState !== "waiting") return;
-      await navigator.clipboard.writeText(url);
+      const readLink = async () => {
+        const url = await api.getAccountLoginLink();
+        if (state.accountLoginState !== "waiting") throw new Error("cancelled");
+        return url;
+      };
+      // Start the clipboard write during the click, before the native IPC round trip.
+      if (navigator.clipboard.write && window.ClipboardItem) {
+        const data = readLink().then(url => new Blob([url], { type: "text/plain" }));
+        await navigator.clipboard.write([new ClipboardItem({ "text/plain": data })]);
+      } else {
+        await navigator.clipboard.writeText(await readLink());
+      }
       showToast(t("登录链接已复制，请在本机浏览器打开"));
     } catch {
       showToast(t("复制失败，请确认登录仍在等待并重试"));

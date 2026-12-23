@@ -518,7 +518,10 @@ async function run() {
     await evaluate("Object.defineProperty(navigator, 'clipboard', {value: {writeText: async url => {panelFixture.copied = url}}})");
     await click('#copyAccountLoginBtn');
     assert.equal(await evaluate("panelFixture.copied"), "https://auth.openai.com/example");
-    await evaluate("navigator.clipboard.writeText = async () => {throw Error('denied')}");
+    await evaluate("navigator.clipboard.write = async ([item]) => { panelFixture.clipboardItem = await (await item.getType('text/plain')).text() }");
+    await click('#copyAccountLoginBtn');
+    assert.equal(await evaluate("panelFixture.clipboardItem"), "https://auth.openai.com/example");
+    await evaluate("navigator.clipboard.write = async () => {throw Error('denied')}");
     await click('#copyAccountLoginBtn');
     assert.equal(await evaluate("document.querySelector('#copyAccountLoginBtn').disabled"), false);
     assert.equal(await evaluate("document.querySelector('#accountLoginPanel').hidden"), false);

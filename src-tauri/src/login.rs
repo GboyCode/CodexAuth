@@ -145,8 +145,7 @@ impl Core {
         self.changed()
     }
     pub fn reopen(&self) -> Result<V> {
-        official(&self.login.url)?;
-        self.dialog("open", json!([self.login.url]))?;
+        self.dialog("open", json!([self.login.link()?]))?;
         Ok(self.login.status.clone())
     }
     pub fn login_line(&mut self, line: &str) -> Result<()> {

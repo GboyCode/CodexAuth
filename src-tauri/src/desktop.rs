@@ -865,6 +865,11 @@ mod tests {
         assert!(valid("updates:check", &json!([])));
         assert!(!valid("updates:check", &json!(["url"])));
         assert!(!permitted("countdown", "provider:select"));
+        assert!(permitted("main", "account:login-link"));
+        assert!(!permitted("widget", "account:login-link"));
+        assert!(!permitted("countdown", "account:login-link"));
+        assert!(valid("account:login-link", &json!([])));
+        assert!(!valid("account:login-link", &json!(["other"])));
         assert!(!permitted("widget", "settings:update"));
         assert!(valid("provider:select", &json!(["gravity"])));
         assert!(valid("provider:select", &json!(["codex"])));
