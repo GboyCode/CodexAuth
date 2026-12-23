@@ -324,6 +324,8 @@
     "再次点击确认重启 Codex": "Click again to restart Codex",
     "请先把浮窗贴近屏幕边缘": "Move the widget near a screen edge first",
     "重置时间未知": "Reset time unknown",
+    "最低剩余 {0}%": "Min. left {0}%",
+    "换号并重启 Codex": "Switch & restart Codex",
     "待刷新": "Refresh needed",
     "上次额度已过期": "Quota snapshot expired",
     "连接官方接口超时，请检查网络或代理设置。": "Request timed out. Check your network or proxy settings.",

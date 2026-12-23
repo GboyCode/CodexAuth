@@ -18,6 +18,7 @@ struct Candidate {
     id: String,
     fingerprint: String,
     credit: V,
+    remaining: Option<u8>,
 }
 struct Warning {
     source: String,
@@ -120,6 +121,12 @@ fn windows(q: &V) -> impl Iterator<Item = &V> {
         .chain(q["additional"].as_array().into_iter().flatten())
         .flat_map(|b| [&b["session"], &b["weekly"]])
         .filter(|w| w.is_object())
+}
+fn minimum_remaining(q: &V) -> Option<u8> {
+    windows(q)
+        .filter_map(|w| w["usedPercent"].as_f64())
+        .map(|used| (100. - used).floor().clamp(0., 100.) as u8)
+        .min()
 }
 fn tier(row: &V) -> u8 {
     let q = &row["quotaSnapshot"];
@@ -390,9 +397,16 @@ impl Core {
     }
     fn candidate(&mut self, source: &str) -> Result<Option<Candidate>> {
         let mut rows = vec![];
+        let mut seen = std::collections::HashSet::new();
+        let now = ms();
         for row in self.store.rows() {
             let id = text(&row["id"]);
-            if id == source
+            if id.is_empty()
+                || id == source
+                || !seen.insert(id)
+                || row["onlineQuotaStatus"]["retryAt"]
+                    .as_i64()
+                    .is_some_and(|t| t > now)
                 || tried(&self.recovery.journal["pending"], id)
                 || row["needsReauth"] == true
                 || excluded(row, &self.recovery.journal["excluded"][id])
@@ -400,26 +414,30 @@ impl Core {
                 continue;
             }
             let q = &row["quotaSnapshot"];
-            let depleted = windows(q).any(|w| {
+            // Old low balances can change before a predicted reset. Check them
+            // last, without bypassing the confirmed exclusion or retry window.
+            let low = windows(q).any(|w| {
                 w["usedPercent"].as_f64().is_some_and(|p| p >= 98.)
                     && w["resetsAt"]
                         .as_f64()
-                        .is_none_or(|t| t <= 0. || t * 1000. > ms() as f64)
+                        .is_none_or(|t| t <= 0. || t * 1000. > now as f64)
             });
-            if depleted && !(cfg!(windows) && self.store.setting("autoResetOnWeeklyLimit") == true)
+            if low
+                && time(&q["checkedAt"]) > now - 300_000
+                && !(cfg!(windows) && self.store.setting("autoResetOnWeeklyLimit") == true)
             {
                 continue;
             }
             let next = windows(q)
                 .filter_map(|w| w["resetsAt"].as_f64().map(|v| v as i64))
-                .filter(|s| *s > ms() / 1000)
+                .filter(|s| *s > now / 1000)
                 .min()
                 .unwrap_or(i64::MAX);
             let used = windows(q)
                 .filter_map(|w| w["usedPercent"].as_f64().map(|v| (v * 100.) as i64))
                 .max()
                 .unwrap_or(10001);
-            rows.push((tier(row), next, used, id.to_owned()))
+            rows.push((low, tier(row), next, used, id.to_owned()))
         }
         rows.sort();
         let mut credits = vec![];
@@ -431,7 +449,7 @@ impl Core {
                         "verified" | "not-sent"
                     )
             });
-        for (priority, _, _, id) in rows {
+        for (_, priority, _, _, id) in rows {
             self.assert_active(source)?;
             let Ok(q) = self.recovery_quota(&id) else {
                 continue;
@@ -442,6 +460,7 @@ impl Core {
                     id,
                     fingerprint,
                     credit: V::Null,
+                    remaining: minimum_remaining(&q),
                 }));
             }
             if unresolved {
@@ -458,6 +477,7 @@ impl Core {
                 id,
                 fingerprint,
                 credit,
+                remaining: None,
             }))
     }
     fn watch(&mut self) -> Result<()> {
@@ -526,7 +546,7 @@ impl Core {
         if self.gravity_auto.counting() {
             return Ok(());
         }
-        let details = json!({"provider":"codex","targetLabel":self.store.rows()[self.store.pos(&target.id)?]["displayName"],"taskCount":batch.as_array().map_or(0,|a|a.iter().filter(|j|j["switchOnly"]!=true).count()),"usesReset":!target.credit.is_null(),"authRevoked":revoked,"seconds":seconds});
+        let details = json!({"provider":"codex","remainingPercent":target.remaining,"targetLabel":self.store.rows()[self.store.pos(&target.id)?]["displayName"],"taskCount":batch.as_array().map_or(0,|a|a.iter().filter(|j|j["switchOnly"]!=true).count()),"usesReset":!target.credit.is_null(),"authRevoked":revoked,"seconds":seconds});
         self.ui("countdown", json!([]))?;
         self.recovery.warning = Some(Warning {
             source,
@@ -772,6 +792,14 @@ fn same_goal(g: &V, other: Option<&V>) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn countdown_uses_lowest_remaining_window_without_rounding_up() {
+        let q = json!({"session":{"usedPercent":7},"weekly":{"usedPercent":40},
+            "additional":[{"session":{"usedPercent":86.3}}]});
+        assert_eq!(minimum_remaining(&q), Some(13));
+        assert_eq!(minimum_remaining(&V::Null), None);
+    }
+
+    #[test]
     fn fallback_only_retries_waiting_jobs_and_never_loops() {
         let q = json!({"allowed":false});
         let jobs = json!([
@@ -832,6 +860,28 @@ mod replay {
         let auth = crate::tests::auth("test");
         fs::write(home.join("auth.json"), &auth).unwrap();
         (tmp, core, auth)
+    }
+
+    #[test]
+    fn only_live_verification_can_restore_an_old_low_balance() {
+        let (_tmp, mut core, auth) = fixture();
+        let live = Auth::parse(auth).unwrap();
+        let limit =
+            json!({"session":{"usedPercent":100,"resetsAt":ms()/1000+3600},"checkedAt": now()});
+        core.store.index = json!({"accounts":[{"id":"live","identity":live.identity},
+            {"id":"old","quotaSnapshot":limit},{"id":"other"}],
+            "activeAccountId":"live","settings":{"autoSwitchOnLimit":true}});
+        core.recovery.journal = parse(None).unwrap();
+        let available = json!({"session":{"usedPercent":15,"resetsAt":ms()/1000+3600},"authFingerprint":"mock"});
+        core.recovery.quotas = Some(json!({"old":available,"other":limit}));
+        assert!(core.candidate("live").unwrap().is_none());
+        core.store.index["accounts"][1]["quotaSnapshot"]["checkedAt"] = iso(ms() - 301000);
+        core.recovery.quotas = Some(json!({"old":available,"other":available}));
+        assert_eq!(core.candidate("live").unwrap().unwrap().id, "other");
+        core.recovery.quotas = Some(json!({"old":available,"other":limit}));
+        assert_eq!(core.candidate("live").unwrap().unwrap().remaining, Some(85));
+        core.recovery.quotas = Some(json!({"old":{},"other":limit}));
+        assert!(core.candidate("live").unwrap().is_none());
     }
 
     #[test]
@@ -1093,6 +1143,7 @@ mod replay {
         core.recover_tick();
         let warning = core.recovery.warning.as_ref().unwrap();
         assert_eq!(warning.target.id, "c");
+        assert_eq!(warning.details["remainingPercent"], 98);
         assert_eq!(warning.batch, batch);
         core.recovery.quotas.as_mut().unwrap()["b"] = available;
         assert!(core.confirm_source("b", &batch, false).is_err());
@@ -1147,6 +1198,7 @@ mod replay {
             target: Candidate {
                 id: "alt".into(),
                 fingerprint: "synthetic".into(),
+                remaining: None,
                 credit: V::Null,
             },
             batch: json!([{"threadId":"t","turnId":"second"}]),

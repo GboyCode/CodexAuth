@@ -25,6 +25,8 @@ Install the [official agy CLI](https://antigravity.google/docs/install/) to add 
 
 ## Account storage and transfers
 
+If Windows restores the system drive on each reboot, installing on another drive still leaves the account store in the user profile. Version 0.3.3 uses a fixed data directory. Use **More → Export credentials** to save encrypted files on a persistent drive and import them after a reset. The export excludes settings, chats and recovery history. A raw copy of the account directory depends on the original Windows user's DPAPI keys.
+
 The shared data root is `%APPDATA%\coding-auth` on Windows and `~/Library/Application Support/coding-auth` on macOS. Codex uses `accounts.json`, `accounts/` and `backups/`. Antigravity uses `antigravity/vault.json` and keeps a current copy plus up to two earlier copies under `antigravity/backups/`. Windows DPAPI or a key from the macOS Keychain protects credentials. Account names, email addresses and quota metadata remain readable. Keep these folders private.
 
 - Quit the old version before upgrading. On Windows the app reads the former `%LOCALAPPDATA%\Coding Auth\Antigravity\vault.json` once and adds missing accounts. Existing entries in the new vault take precedence. The original stays in place and is no longer synced. On Mac the app reuses the existing folder.
@@ -60,7 +62,7 @@ Codex account switcher, Codex multi account, Codex App account manager, OpenAI C
 - **Sign-in and account management**: official browser authentication from the panel, automatic encrypted import without logging out, existing-login import, account names and switching.
 - **Credential protection and migration**: Windows DPAPI / macOS Keychain snapshots, backups before changes, password-encrypted `.codexauth` import/export, and stale-credential warnings.
 - **Automatic recovery (Windows and macOS, opt-in)**: native quota-failure detection, a customizable cancellable countdown (30 seconds by default), idle-task and live-quota checks, and continuation of eligible tasks and goals.
-- **Account selection**: Plus, five-hour Business, then weekly-only Business; skip unreset windows with at most 2% remaining, and try Business with unknown quota last.
+- **Account selection**: Plus, five-hour Business, then weekly-only Business. Older snapshots showing at most 2% remaining are rechecked last.
 - **Quota overview** shows session and weekly balances, reset times and saved account snapshots.
 - **Widget and privacy display**: main window, tray and quick-switch widget; hide emails in the quota overview and expand credential-storage or compatibility details.
 - **Updates and project links**: checks on startup and prompts when a newer release is available, with manual checks, GitHub and developer WeChat links.
@@ -183,11 +185,13 @@ On macOS, a persistent-mode chat waiting solely on a native `clock.sleep` timer 
 
 The Switch countdown setting accepts whole numbers from 1 to 300 seconds and defaults to 30. Adjust with − / + or type a value, then click Confirm (or press Enter) to save locally. A Saved label confirms success; closing settings discards unconfirmed edits. Changes apply to the next countdown; an already visible reminder keeps its original duration. Account switches and reset-card reminders share this setting.
 
-Candidates are grouped as Plus, Business with a five-hour limit, weekly-only Business, Business with unknown windows, then other plans. Within a group, the nearest reset comes first, with remaining balance breaking ties. Missing records can be checked online; reauthentication flags and known unreset exhaustion exclude accounts. Live availability is required before the cancellable countdown and queried again afterward, before closing Codex. Unknown or failed checks keep the current account. All returned model pools are retained and checked conservatively: a pool with 2% or less remaining or incomplete data blocks automatic switching. A passed reset is not proof of replenishment. Other work must finish first, and target identity and availability are still verified through Codex after switching. Goal objective, budget and accounting are preserved.
+Candidates are grouped as Plus, Business with a five-hour limit, weekly-only Business, Business with unknown windows, then other plans. Within a group, the nearest reset comes first, with remaining balance breaking ties. Missing records can be checked online. Accounts awaiting sign-in, retry or a confirmed exhaustion cooldown are skipped. Low balances of 2% or less can be rechecked last after five minutes. For a regular switch the countdown shows the lowest verified remaining percentage across quota windows, rounded down. Live availability is required before the cancellable countdown and queried again afterward, before closing Codex. Unknown or failed checks keep the current account. All returned model pools are retained and checked conservatively: a pool with 2% or less remaining or incomplete data blocks automatic switching. A passed reset is not proof of replenishment. Other work must finish first, and target identity and availability are still verified through Codex after switching. Goal objective, budget and accounting are preserved.
 
 This continues existing context rather than restoring process state. Manual account operations cancel pending recovery; uncertain sends are never replayed. Recovery tries to open the first confirmed task once. Requires a compatible desktop interface. Using reset credits requires separate opt-in on Windows.
 
 ### Quota Mode
+
+Standby quota checks support Windows manual proxy settings. Account details distinguish timeouts, connection failures and server errors. Expired quota windows and stale reset counts prompt a refresh instead of showing old figures.
 
 On Windows, active-account quota is read through Codex every 30 seconds, with local logs and timestamped snapshots as fallback. macOS supports both local and online checks. Requests share a one-minute cache, deduplicate concurrent reads and back off on failure. The post-countdown query bypasses the success cache. Quota sources use consistent online snapshot, local snapshot and local cache labels. Failed checks preserve the last successful snapshot and its timestamp, with an error; an old snapshot never authorizes automatic switching.
 
