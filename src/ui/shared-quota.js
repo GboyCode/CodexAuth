@@ -178,18 +178,16 @@
   }
 
   function resetCreditsLabel(reset, options = {}) {
-    if (!reset || !Number.isInteger(reset.availableCount)) return t("重置 --");
+    if (!Number.isInteger(reset?.availableCount) || reset.availableCount < 0) return t("重置待刷新");
     const now = Date.now();
     const age = now - Date.parse(reset.checkedAt);
     const stale = !Number.isFinite(age) || age < 0 || age > 5 * 60 * 1000;
     const hasExpired = reset.availableCount > 0 && (reset.credits ?? []).some((credit) =>
       credit?.status === "available" && Number.isFinite(credit.expiresAt) && credit.expiresAt * 1000 <= now);
-    const label = t("重置 {0} 次{1}", reset.availableCount,
-      stale || hasExpired || !["online-account", "local-desktop"].includes(reset.source) ? t(" · 缓存") : "");
-    if (stale || hasExpired) {
-      const pending = t("重置待刷新");
-      return options.compact ? pending : `${pending} · ${label} · ${formatSnapshotTime(reset.checkedAt)}`;
+    if (stale || hasExpired || !["online-account", "local-desktop"].includes(reset.source)) {
+      return t("重置待刷新");
     }
+    const label = t("重置 {0} 次", reset.availableCount);
     if (options.compact) return label;
     return `${label} · ${formatSnapshotTime(reset.checkedAt)}`;
   }

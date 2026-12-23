@@ -471,6 +471,31 @@ mod tests {
     }
 
     #[test]
+    fn missing_reset_count_does_not_reuse_previous_balance() {
+        let (_dir, mut core, id) = fixture();
+        for count in [json!(1), V::Null, json!(0)] {
+            let mut data = usage();
+            if !count.is_null() {
+                data["rate_limit_reset_credits"] = json!({"available_count":count});
+            }
+            let live = core
+                .online_with(&id, Query::Scheduled, Some(closed), |_| {
+                    Ok(json!({"status":200,"text":data.to_string()}))
+                })
+                .unwrap();
+            let view = quota::public(&core.store.rows()[0]);
+            if count.is_null() {
+                assert!(live["resetCredits"].is_null());
+                assert!(core.store.rows()[0]["quotaSnapshot"]["resetCredits"].is_null());
+                assert!(view["resetCredits"].is_null());
+            } else {
+                assert_eq!(view["resetCredits"]["availableCount"], count);
+                assert_eq!(view["resetCredits"]["source"], "online-account");
+            }
+        }
+    }
+
+    #[test]
     fn closed_desktop_allows_read_only_manual_and_scheduled_queries() {
         let (_dir, mut core, id) = fixture();
         for query in [Query::Manual, Query::Scheduled] {

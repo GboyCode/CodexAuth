@@ -12,13 +12,20 @@ use std::{
     time::{Duration, Instant},
 };
 pub const BUSY: &str = "其他任务仍在运行、排队或状态未确认，已暂缓切换。";
-pub fn prompt(job: &V) -> &'static str {
+pub fn prompt(job: &V) -> String {
+    if let Some(wake) = job["sleepUntil"]
+        .as_i64()
+        .and_then(chrono::DateTime::from_timestamp_millis)
+    {
+        return format!("CapySwitch 切换账号时中断了本对话的持续模式等待。原定唤醒时间为 {}。请先核对当前时间，若尚未到点，使用 clock.sleep 只等待剩余时间，到点后再继续原任务。若已到点，直接继续。遵守原有权限与审批要求，避免重复执行。", wake.to_rfc3339());
+    }
     match (job["authRevoked"] == true, job["goal"].is_object()) {
         (true, true) => AUTH_REVOKED_GOAL_CONTINUE_PROMPT,
         (true, false) => AUTH_REVOKED_CONTINUE_PROMPT,
         (false, true) => GOAL_CONTINUE_PROMPT,
         (false, false) => CONTINUE_PROMPT,
     }
+    .to_owned()
 }
 pub fn id(job: &V) -> String {
     job["failureKey"].as_str().map_or_else(

@@ -95,6 +95,13 @@ fn pending_switch(
     })
 }
 
+fn stopped_sleep(job: &V, turn: &V, goal: Option<&V>) -> bool {
+    job["sleepUntil"].is_i64()
+        && turn["id"] == job["turnId"]
+        && turn["status"] == "interrupted"
+        && goal.is_none()
+}
+
 fn fallback_jobs(p: &V, q: &V) -> Option<V> {
     if quota::available(q) != Some(false) {
         return None;
@@ -293,6 +300,9 @@ impl Core {
     }
     pub fn validate_batch(&self, batch: &V, strict: bool) -> Result<()> {
         let fresh = self.scan_jobs(self.cutoff()?, strict)?;
+        self.check_batch(batch, strict, &fresh)
+    }
+    fn check_batch(&self, batch: &V, strict: bool, fresh: &[V]) -> Result<()> {
         // An active goal between turns may appear as an idle thread.
         if strict
             && jobs::goals(&self.store.home)?
@@ -301,10 +311,32 @@ impl Core {
         {
             return Err(BUSY.into());
         }
-        if !batch
-            .as_array()
-            .is_some_and(|a| !a.is_empty() && a.iter().all(|j| fresh.contains(j)))
+        let jobs = batch.as_array().filter(|a| !a.is_empty()).ok_or(BUSY)?;
+        // A new sleeper during the countdown must never be left behind.
+        if fresh
+            .iter()
+            .any(|j| j["sleepUntil"].is_number() && !jobs.contains(j))
         {
+            return Err(BUSY.into());
+        }
+        for j in jobs {
+            if fresh.contains(j) {
+                continue;
+            }
+            // On a fallback switch the first restart already stopped this sleep.
+            let p = &self.recovery.journal["pending"];
+            if j["sleepUntil"].is_number()
+                && (p["stage"] == "switched"
+                    || p["attempted"].as_array().is_some_and(|a| a.len() > 1))
+                && p["jobs"].as_array().is_some_and(|a| a.contains(j))
+                && stopped_sleep(
+                    j,
+                    &self.read_turn(text(&j["threadId"]))?,
+                    jobs::goals(&self.store.home)?.get(text(&j["threadId"])),
+                )
+            {
+                continue;
+            }
             return Err(BUSY.into());
         }
         Ok(())
@@ -451,10 +483,18 @@ impl Core {
         } else {
             list.truncate(1)
         }
+        // A timer accompanies an independently triggered switch, never starts one.
+        let fresh = self.scan_jobs(self.cutoff()?, true)?;
+        list.extend(
+            fresh
+                .iter()
+                .filter(|j| j["sleepUntil"].is_number())
+                .cloned(),
+        );
         let batch = V::Array(list);
         // Check the whole desktop before querying accounts, then again after
         // network activity, before switching and immediately before exit.
-        self.validate_batch(&batch, true)?;
+        self.check_batch(&batch, true, &fresh)?;
         self.confirm_source(&source, &batch, false)?;
         self.warn_switch(source, batch)
     }
@@ -654,14 +694,15 @@ impl Core {
                 "done"
             } else {
                 let goal = jobs::goals(&self.store.home)?;
+                let latest = self.read_turn(thread)?;
                 let fresh = jobs::from_turn(
                     thread,
-                    &self.read_turn(thread)?,
+                    &latest,
                     goal.get(thread).unwrap_or(&V::Null),
                     false,
                     p["enabledAt"].as_i64().ok_or(UNKNOWN)?,
                 );
-                if fresh.as_ref() != Some(j) {
+                if fresh.as_ref() != Some(j) && !stopped_sleep(j, &latest, goal.get(thread)) {
                     "skipped"
                 } else {
                     // After this commit, only an acknowledgement can advance the job.
@@ -906,8 +947,74 @@ mod replay {
             assert!(core.watch().unwrap_err().message.contains("同步"));
         }
         fs::write(path, log).unwrap();
+        // An old guardian can have a fully projected context but no turn.
+        let guard = uuid();
+        let guard_path = home.join(format!("{guard}.jsonl"));
+        let source = json!({"subagent":{"other":"guardian"}});
+        let meta = json!({"type":"session_meta","payload":{"source":source,"id":guard}});
+        let compact = json!({"type":"response_item","payload":{"type":"compaction"}});
+        let applied = json!({"type":"event_msg","payload":{"type":"thread_settings_applied","thread_id":guard}});
+        let context = format!("{meta}\n{compact}\n{applied}\n");
+        state
+            .execute(
+                "INSERT INTO threads VALUES(?1,0,?2,'Codex Desktop','paginated',?3,?4)",
+                rusqlite::params![guard, source.to_string(), guard_path.to_str(), recent],
+            )
+            .unwrap();
+        history
+            .execute(
+                "INSERT INTO thread_history_projection_state VALUES(?1,?2)",
+                rusqlite::params![guard, context.len()],
+            )
+            .unwrap();
+        fs::write(&guard_path, &context).unwrap();
+        assert!(core.watch().unwrap_err().message.contains("同步"));
+        state
+            .execute(
+                "UPDATE threads SET updated_at=? WHERE id=?",
+                rusqlite::params![old, guard],
+            )
+            .unwrap();
+        for invalid in [
+            context.replace(&guard, &uuid()),
+            context.replace("compaction", "tool_start"),
+            format!("{context}{marker}\n"),
+        ] {
+            fs::write(&guard_path, invalid).unwrap();
+            assert!(core.watch().unwrap_err().message.contains("同步"));
+        }
+        fs::write(&guard_path, context).unwrap();
+        let sleeper = uuid();
+        let timer = crate::history::waiting_log(&sleeper, ms() - 1000);
+        let timer_path = add(&sleeper, &sleeper, old, "inProgress", timer.len() as i64);
+        fs::write(&timer_path, &timer).unwrap();
         core.watch().unwrap();
-        assert_eq!(core.ready_countdown().unwrap()["taskCount"], 2);
+        assert_eq!(core.ready_countdown().unwrap()["taskCount"], 3);
+        let batch = core.recovery.warning.as_ref().unwrap().batch.clone();
+        let job = &batch[2];
+        assert_eq!(job["threadId"], sleeper);
+        assert!(stopped_sleep(
+            job,
+            &json!({"id":"turn","status":"interrupted"}),
+            None
+        ));
+        assert!(!stopped_sleep(
+            job,
+            &json!({"id":"new","status":"interrupted"}),
+            None
+        ));
+        assert!(!stopped_sleep(
+            job,
+            &json!({"id":"turn","status":"completed"}),
+            None
+        ));
+        assert!(core
+            .validate_batch(&json!([batch[0], batch[1]]), true)
+            .is_err());
+        fs::write(&timer_path, timer.replace("clock", "other")).unwrap();
+        assert!(core.validate_batch(&batch, true).is_err());
+        fs::write(&timer_path, timer).unwrap();
+        core.validate_batch(&batch, true).unwrap();
         assert_eq!(core.cancel_countdown().unwrap(), true);
         core.watch().unwrap();
         assert!(!core.recovery.counting());

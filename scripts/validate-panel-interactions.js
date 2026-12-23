@@ -1296,6 +1296,18 @@ async function run() {
     await click('[data-account-id=backup]');
     assert.match(await evaluate("document.querySelector('.account-quota-popover').textContent"), /剩余 80%/);
     assert.equal(await evaluate("document.querySelector('.account-quota-popover .account-reset-credits').textContent"), "重置待刷新");
+    assert.equal(await evaluate("document.querySelector('.account-quota-popover .account-reset-credits').title"), "重置待刷新");
+    const resetLabels = await evaluate(`(() => {
+      const fresh = { availableCount: 1, checkedAt: new Date().toISOString(), source: "online-account" };
+      return [
+        null,
+        { ...fresh, availableCount: 0, checkedAt: new Date(Date.now() - 301000).toISOString() },
+        { ...fresh, source: "account-cache" },
+        { ...fresh, credits: [{ status: "available", expiresAt: Date.now() / 1000 - 1 }] },
+        fresh,
+      ].map(reset => CodexQuotaUI.resetCreditsLabel(reset, { compact: true }));
+    })()`);
+    assert.deepEqual(resetLabels, ["重置待刷新", "重置待刷新", "重置待刷新", "重置待刷新", "重置 1 次"]);
     await click('.account-quota-popover [data-action=refresh-quota]');
     assert.deepEqual(await evaluate("panelFixture.calls.find(c => c[0] === 'quota')"), ["quota", "backup"]);
     assert.equal(await evaluate("document.querySelector('.account-quota-popover .account-reset-credits').textContent"), "重置 0 次");
