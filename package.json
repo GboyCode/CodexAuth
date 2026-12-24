@@ -1,6 +1,6 @@
 {
   "name": "capyswitch",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "private": true,
   "description": "CapySwitch manages Codex and Antigravity accounts on Windows and macOS.",
   "author": "GboyCode",
