@@ -247,7 +247,9 @@ impl Core {
             let _ = self.revocation();
         }
         if t >= self.schedule.recovery {
-            if self.store.setting("autoSwitchOnLimit") == true && !self.login.busy() {
+            if (self.store.setting("autoSwitchOnLimit") == true || self.recovery.manual())
+                && !self.login.busy()
+            {
                 self.recover_tick()
             }
             self.schedule.recovery = ms() + if self.recovery.counting() { 500 } else { 3000 };

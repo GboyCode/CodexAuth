@@ -1,3 +1,4 @@
+import { clearLocalAccount } from "./purge.mjs";
 import { closeMenu, menuOpen, wireMenus } from "./menus.mjs";
 import { api, t } from "../shared/ui.mjs";
 import { renderAccounts, toggleAccountDetails } from "./accounts.mjs";
@@ -14,13 +15,14 @@ function withMenuAccount(action) {
 export function wireAccountActions({ render, refresh }) {
   async function switchToAccount(account, button) {
     await withAction(button, t("切换中"), async () => {
-      const snapshot = await api.switchAccount(account.id, {
-        restartCodex: els.restartAfterSwitch.checked,
-      });
+      const resume = document.getElementById("resumeTasks");
+      const options = resume.checked ? { restartCodex: true, resumeTasks: true } : { restartCodex: els.restartAfterSwitch.checked };
+      const snapshot = await api.switchAccount(account.id, options);
       if (snapshot?.canceled) return;
       render(snapshot);
       if (state.activePage === "usage") await loadDashboard();
-      showToast(els.restartAfterSwitch.checked ? t("已切换并重启 Codex App") : t("已切换账号"));
+      showToast(snapshot.autoRecovery?.state === "resuming" ? t("已切换账号，正在核对原任务。")
+        : options.restartCodex ? t("已切换并重启 Codex App") : t("已切换账号"));
     });
   }
 
@@ -73,16 +75,6 @@ export function wireAccountActions({ render, refresh }) {
       render(snapshot);
       showToast(t("已重命名"));
     });
-  }
-
-  async function confirmDelete(account) {
-    const message = account.isActive
-      ? t("删除 {0} 的本地凭证，并退出当前登录、重启 Codex。再次使用需重新登录。", account.displayName)
-      : t("删除 {0} 的本地凭证。再次使用需重新登录。", account.displayName);
-    if (!await confirmAccount("删除账号", message, "删除", true)) return;
-    const snapshot = await api.deleteAccount(account.id, account.isActive === true);
-    render(snapshot);
-    showToast(t("已删除本地账号"));
   }
 
   async function restartAgent() {
@@ -140,7 +132,7 @@ export function wireAccountActions({ render, refresh }) {
     const row = [...els.accountList.children].find(item => item.dataset.accountId === account.id);
     reauthAccount(account, row?.querySelector(".account-more") || els.reauthAccountBtn);
   }));
-  els.deleteAccountBtn.addEventListener("click", () => withMenuAccount(account => confirmDelete(account).catch(error => showToast(error.message))));
+  els.deleteAccountBtn.addEventListener("click", () => withMenuAccount(account => clearLocalAccount(account, confirmAccount, render, refresh).catch(error => showToast(error.message))));
   els.restartBtn.addEventListener("click", () => restartAgent());
   els.renameDialog.addEventListener("close", () => {
     if (els.renameDialog.returnValue === "ok") {

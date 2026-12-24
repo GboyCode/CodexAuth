@@ -1,3 +1,4 @@
+import { renderResume, wireResume } from "../shared/resume.mjs";
 import { api, t } from "../shared/ui.mjs";
 import { els, state } from "./context.mjs";
 import { showToast } from "./feedback.mjs";
@@ -5,7 +6,7 @@ import { showToast } from "./feedback.mjs";
 const supportsRecovery = platform => ["darwin", "win32"].includes(platform);
 
 function renderCountdownSetting(snapshot) {
-  const saved = snapshot?.settings?.autoSwitchCountdownSeconds ?? 30;
+  const saved = snapshot?.settings?.autoSwitchCountdownSeconds ?? 5;
   const input = els.autoSwitchCountdownSeconds;
   if (!input) return;
   input.value = state.countdownDraft ?? saved;
@@ -13,7 +14,7 @@ function renderCountdownSetting(snapshot) {
   const dirty = state.countdownDraft !== null && seconds !== saved;
   const disabled = state.savingCountdown || !supportsRecovery(snapshot?.platform) || snapshot?.settings?.autoSwitchOnLimit !== true;
   input.disabled = disabled;
-  els.countdownDecrease.disabled = disabled || seconds <= 1;
+  els.countdownDecrease.disabled = disabled || seconds <= 0;
   els.countdownIncrease.disabled = disabled || seconds >= 300;
   els.countdownConfirm.disabled = disabled || !dirty;
   els.countdownConfirm.textContent = state.savingCountdown ? t("保存中") : state.countdownSaved && !dirty ? t("已保存") : t("确定");
@@ -53,28 +54,46 @@ export function renderSettings(snapshot) {
     els.autoSwitchOnLimit.checked = snapshot?.settings?.autoSwitchOnLimit === true;
     els.autoSwitchOnLimit.disabled = !supportsRecovery(snapshot?.platform);
   }
+  renderResume(snapshot);
+  const instant = snapshot?.platform === "win32" && snapshot?.settings?.switchOnExhaustion === true;
+  els.switchOnExhaustion.checked = instant;
+  els.switchOnExhaustion.disabled = snapshot?.platform !== "win32" || snapshot?.settings?.autoSwitchOnLimit !== true;
   if (els.autoResetOnWeeklyLimit) {
-    els.autoResetOnWeeklyLimit.checked = snapshot?.settings?.autoResetOnWeeklyLimit === true;
-    els.autoResetOnWeeklyLimit.disabled = snapshot?.platform !== "win32" || snapshot?.settings?.autoSwitchOnLimit !== true;
+    const help = document.getElementById("autoResetHelp");
+    help.dataset.i18n = instant ? "额度耗尽即换号时暂停用卡" : "无可用账号时，消耗一张卡";
+    help.textContent = t(help.dataset.i18n);
+    els.autoResetOnWeeklyLimit.checked = !instant && snapshot?.settings?.autoResetOnWeeklyLimit === true;
+    els.autoResetOnWeeklyLimit.disabled = instant || snapshot?.platform !== "win32" || snapshot?.settings?.autoSwitchOnLimit !== true;
   }
   renderCountdownSetting(snapshot);
   const supported = supportsRecovery(snapshot?.platform);
   const enabled = snapshot?.settings?.autoSwitchOnLimit === true;
   const recovery = snapshot?.autoRecovery;
   const labels = { checking: t("检查中"), countdown: t("即将切换"), waiting: t("等待中"), switching: t("切换中"), resuming: t("恢复中"), attention: t("需处理") };
-  els.autoRecoverySummary.textContent = supported && !enabled ? t("自动切换：关闭")
+  els.autoRecoverySummary.textContent = supported && recovery?.manual && labels[recovery.state]
+    ? t("本次续做：{0}", labels[recovery.state])
+    : supported && !enabled ? t("自动切换：关闭")
     : t("自动切换：{0}", !supported ? t("不支持") : labels[recovery?.state] || t("开启"));
-  const showNotice = supported && enabled && recovery?.message && !["disabled", "watching"].includes(recovery.state);
+  const showNotice = supported && (enabled || recovery?.manual) && recovery?.message && !["disabled", "watching"].includes(recovery.state);
   els.recoveryNotice.hidden = !showNotice;
   els.recoveryNotice.textContent = showNotice ? t(recovery.message) : "";
   els.autoRecoveryStatus.hidden = supported && !showNotice;
   els.autoRecoveryStatus.textContent = !supported ? t("自动切换与续任务仅支持 Windows 桌面版。") : showNotice ? t(recovery.message) : "";
-  els.switchEffect.textContent = snapshot?.settings?.restartAfterSwitch !== false
-    ? t("切换账号将重启 Codex") : t("切换后需手动重启 Codex 才能生效");
+  renderSwitchHint(snapshot);
   document.dispatchEvent(new Event("settingschange"));
 }
 
+function renderSwitchHint(snapshot) {
+  els.switchEffect.textContent = document.getElementById("resumeTasks").checked
+    ? snapshot?.platform === "win32"
+      ? t("仅续最近首条任务，限 30 分钟内中断，额度不足时继续换号")
+      : t("续做近 30 分钟的额度或登录中断，额度不足时继续换号")
+    : snapshot?.settings?.restartAfterSwitch !== false
+      ? t("切换账号将重启 Codex") : t("切换后需手动重启 Codex 才能生效");
+}
+
 export function wireSettings(render) {
+  wireResume(render, showToast);
   function bindOptions(inputs, key) {
     inputs.forEach((input) => input.addEventListener("change", async () => {
       if (!input.checked) return;
@@ -119,6 +138,7 @@ export function wireSettings(render) {
     });
   }
   bindToggle("restartAfterSwitch");
+  bindToggle("switchOnExhaustion");
   bindToggle("tokenKeepAlive");
   bindToggle("autoRefreshQuota", enabled => enabled ? t("已开启后台自动刷新额度") : t("已关闭后台自动刷新额度"));
   bindToggle("autoSwitchOnLimit", enabled => enabled ? t("已开启自动切换与续任务") : t("已关闭自动切换"));
@@ -134,8 +154,8 @@ export function wireSettings(render) {
   for (const [button, step] of [[els.countdownDecrease, -1], [els.countdownIncrease, 1]]) {
     button?.addEventListener("click", () => {
       const input = els.autoSwitchCountdownSeconds;
-      const value = Number.isFinite(input.valueAsNumber) ? input.valueAsNumber : state.snapshot?.settings?.autoSwitchCountdownSeconds ?? 30;
-      input.value = Math.max(1, Math.min(300, Math.round(value) + step));
+      const value = Number.isFinite(input.valueAsNumber) ? input.valueAsNumber : state.snapshot?.settings?.autoSwitchCountdownSeconds ?? 5;
+      input.value = Math.max(0, Math.min(300, Math.round(value) + step));
       editCountdown();
     });
   }
@@ -144,11 +164,11 @@ export function wireSettings(render) {
     if (state.savingCountdown || input.disabled) return;
     const seconds = input.valueAsNumber;
     if (!input.checkValidity() || !Number.isInteger(seconds)) {
-      showToast(t("请输入 1–300 的整数秒数。"));
+      showToast(t("请输入 0–300 的整数秒数。"));
       input.focus();
       return;
     }
-    if (seconds === (state.snapshot?.settings?.autoSwitchCountdownSeconds ?? 30)) return;
+    if (seconds === (state.snapshot?.settings?.autoSwitchCountdownSeconds ?? 5)) return;
     state.savingCountdown = true;
     renderCountdownSetting(state.snapshot);
     try {

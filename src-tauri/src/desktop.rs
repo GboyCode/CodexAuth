@@ -40,7 +40,7 @@ pub struct Shell {
     pub pending_provider: Mutex<Option<String>>,
     pub pending_settings: AtomicBool,
     home: std::path::PathBuf,
-    root: std::path::PathBuf,
+    pub(crate) root: std::path::PathBuf,
 }
 impl Shell {
     pub fn finish(&self, id: &str, answer: Option<usize>) {
@@ -289,6 +289,7 @@ fn permitted(label: &str, op: &str) -> bool {
     }
     match op {
         "provider:select"
+        | "settings:resume"
         | "gravity:auth-state"
         | "gravity:auth-switch"
         | "gravity:auth-usage"
@@ -373,6 +374,9 @@ fn valid(op: &str, a: &V) -> bool {
         "gravity:auth-rename" => a[0].is_string() && a[1].is_string(),
         "gravity:auth-delete" => a[0].is_string() && a[1].is_null(),
         "gravity:open" => a[0] == "primary" && a[1].is_null(),
+        "settings:resume" => a
+            .as_array()
+            .is_some_and(|v| v.len() == 1 && v[0].is_boolean()),
         "settings:update" => a[0].as_object().is_some_and(|p| {
             p.iter().all(|(k, v)| match k.as_str() {
                 "language" => v == "zh-CN" || v == "en",
@@ -382,8 +386,10 @@ fn valid(op: &str, a: &V) -> bool {
                 | "autoResetOnWeeklyLimit"
                 | "autoRefreshQuota"
                 | "tokenKeepAlive"
+                | "resumeOnSwitch"
                 | "restartAfterSwitch" => v.is_boolean(),
-                "autoSwitchCountdownSeconds" => v.as_u64().is_some_and(|n| (1..=300).contains(&n)),
+                "switchOnExhaustion" => cfg!(windows) && v.is_boolean(),
+                "autoSwitchCountdownSeconds" => v.as_u64().is_some_and(|n| n <= 300),
                 _ => false,
             })
         }),
@@ -394,8 +400,16 @@ fn valid(op: &str, a: &V) -> bool {
                     .is_some_and(|p| p.len() == 1 && a[1]["displayName"].is_string())
         }
         "account:reorder" => a[0].as_array().is_some_and(|p| p.iter().all(V::is_string)),
-        "account:delete" | "account:reauth" => a[0].is_string() && a[1].is_boolean(),
-        "account:switch" | "account:check-quota" | "account:import-portable" => a[0].is_string(),
+        "account:delete" => a[0].is_string() && crate::purge::confirmed(&a[1]),
+        "account:reauth" => a[0].is_string() && a[1].is_boolean(),
+        "account:switch" => {
+            a[0].is_string()
+                && a[1]["restartCodex"].is_boolean()
+                && a[1]
+                    .get("resumeTasks")
+                    .is_none_or(|v| v.is_boolean() && (v == false || a[1]["restartCodex"] == true))
+        }
+        "account:check-quota" | "account:import-portable" => a[0].is_string(),
         "account:export-portable" => {
             a[0].is_string()
                 && matches!(a[1].as_str(), Some("current" | "all" | "codex" | "gravity"))
@@ -894,7 +908,25 @@ mod tests {
         assert!(!permitted("countdown", "gravity:auth-switch"));
         assert!(!permitted("countdown", "gravity:open"));
         assert!(!permitted("widget", "account:delete"));
-        for op in ["account:reauth", "account:delete"] {
+        assert!(!valid("account:delete", &json!(["id", true])));
+        assert!(!valid(
+            "account:delete",
+            &json!(["id", {"active":true,"confirmation":""}])
+        ));
+        assert!(valid(
+            "account:delete",
+            &json!(["id", {"active":true,"confirmation":"确认清除"}])
+        ));
+        assert!(!valid(
+            "account:switch",
+            &json!(["id", {"restartCodex":false,"resumeTasks":true}])
+        ));
+        assert!(valid(
+            "account:switch",
+            &json!(["id", {"restartCodex":true,"resumeTasks":true}])
+        ));
+        {
+            let op = "account:reauth";
             assert!(valid(op, &json!(["id", true])));
             assert!(valid(op, &json!(["id", false])));
             assert!(!valid(op, &json!(["id"])));
@@ -902,9 +934,28 @@ mod tests {
         }
         assert!(!permitted("message-foo", "account:switch"));
         assert!(!valid("settings:update", &json!([{"__proto__":{}}])));
-        assert!(!valid(
-            "settings:update",
-            &json!([{"autoSwitchCountdownSeconds":0}])
-        ));
+        for value in [0, 5, 30, 300] {
+            assert!(valid(
+                "settings:update",
+                &json!([{"autoSwitchCountdownSeconds":value}])
+            ));
+        }
+        for value in [json!(-1), json!(301), json!(1.5), json!("0"), V::Null] {
+            assert!(!valid(
+                "settings:update",
+                &json!([{"autoSwitchCountdownSeconds":value}])
+            ));
+        }
+        assert!(permitted("widget", "settings:resume"));
+        assert!(!permitted("countdown", "settings:resume"));
+        assert!(valid("settings:resume", &json!([false])));
+        assert!(!valid("settings:resume", &json!([true, true])));
+        assert!(!valid("settings:resume", &json!([{"launchAtLogin":true}])));
+        assert_eq!(
+            valid("settings:update", &json!([{"switchOnExhaustion":true}])),
+            cfg!(windows)
+        );
+        assert!(valid("settings:update", &json!([{"resumeOnSwitch":true}])));
+        assert!(!valid("settings:update", &json!([{"resumeOnSwitch":1}])));
     }
 }

@@ -34,6 +34,7 @@
   "updateAccount": "account:update",
   "deleteAccount": "account:delete",
   "updateSettings": "settings:update",
+  "saveResumePreference": "settings:resume",
   "readyRecoveryCountdown": "recovery-countdown:ready",
   "cancelRecoveryCountdown": "recovery-countdown:cancel",
   "restartCodex": "codex:restart",

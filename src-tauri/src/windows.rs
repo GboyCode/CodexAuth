@@ -60,6 +60,10 @@ pub fn build(app: &AppHandle, label: &str, page: &str) -> Result<Window> {
             ) && (u.path() == expected || expected == "/index.html" && u.path() == "/")
         });
     if shell.smoke {
+        #[cfg(windows)]
+        {
+            b = b.data_directory(shell.root.join("test-webview"));
+        }
         b = b.initialization_script(include_str!("smoke.js"));
     }
     if label == "main" {

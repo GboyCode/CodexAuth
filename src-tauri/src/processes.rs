@@ -16,7 +16,30 @@ fn running(name: &str) -> Result<bool> {
     }
 }
 impl Core {
+    #[cfg(windows)]
+    pub fn check_recovery_restart(&self) -> Result<()> {
+        #[cfg(test)]
+        if let Some(desktop) = &self.recovery.desktop {
+            return if desktop.conflict.get() {
+                Err(crate::Fail::new(
+                    "RECOVERY_WAIT",
+                    crate::win_client::EXTERNAL,
+                ))
+            } else {
+                Ok(())
+            };
+        }
+        crate::win_client::check_restart()
+    }
     pub fn stopped(&self) -> Result<()> {
+        #[cfg(all(test, windows))]
+        if let Some(desktop) = &self.recovery.desktop {
+            return if desktop.running.get() {
+                Err("client running".into())
+            } else {
+                Ok(())
+            };
+        }
         if self.store.profile.isolated {
             return if cfg!(test) {
                 Ok(())
@@ -36,6 +59,18 @@ impl Core {
         Ok(())
     }
     pub fn stop_client(&mut self, _interactive: bool) -> Result<bool> {
+        #[cfg(all(test, windows))]
+        if let Some(desktop) = &self.recovery.desktop {
+            if desktop.blocked_stop.get() {
+                return Err(crate::Fail::new(
+                    "RECOVERY_WAIT",
+                    crate::win_client::EXTERNAL,
+                ));
+            }
+            desktop.events.borrow_mut().push("close".to_owned());
+            desktop.running.set(false);
+            return Ok(true);
+        }
         if self.login.busy() || self.store.profile.isolated {
             return Err("请先完成或取消面板中的账号登录，再切换或重启 Codex。".into());
         }
@@ -76,6 +111,15 @@ impl Core {
         self.stopped()
     }
     pub fn start_client(&self) -> Result<V> {
+        #[cfg(all(test, windows))]
+        if let Some(desktop) = &self.recovery.desktop {
+            desktop.events.borrow_mut().push("start".to_owned());
+            if desktop.failed_start.get() {
+                return Err("simulated launch failure".into());
+            }
+            desktop.running.set(true);
+            return Ok(json!({"ok":true}));
+        }
         if self.store.profile.isolated {
             return Err("隔离环境禁止启动 Codex。".into());
         }

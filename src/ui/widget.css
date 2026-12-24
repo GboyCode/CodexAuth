@@ -266,6 +266,9 @@ body.pinned .resize-handle {
   padding-bottom: 12px;
 }
 
+#resumeOption:not([hidden]) { display: inline-flex; gap: 4px; align-items: center; cursor: pointer; }
+#resumeOption input { width: 13px; height: 13px; margin: 0; accent-color: var(--accent); }
+#resumeOption:has(:checked) span { color: var(--accent); }
 .quota-line,
 .section-title {
   display: flex;

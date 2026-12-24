@@ -149,6 +149,7 @@ fn inherit_settings(settings: &mut V, old: &V) {
     }
     for k in [
         "restartAfterSwitch",
+        "resumeOnSwitch",
         "autoRefreshQuota",
         "tokenKeepAlive",
         "autoSwitchOnLimit",
@@ -163,7 +164,7 @@ fn inherit_settings(settings: &mut V, old: &V) {
     }
     if old["autoSwitchCountdownSeconds"]
         .as_u64()
-        .is_some_and(|v| (1..=300).contains(&v))
+        .is_some_and(|v| v <= 300)
     {
         settings["autoSwitchCountdownSeconds"] = old["autoSwitchCountdownSeconds"].clone();
     }

@@ -20,7 +20,9 @@ function installFixture(appVersion, platform = "win32") {
   const fixture = window.panelFixture = {
     snapshot: { platform, platformName: platform === "darwin" ? "macOS" : "Windows", current: { exists: true, email: "work@example.com" }, accounts,
       authPath: "C:/example/.codex/auth.json", storeRoot: "C:/example/accounts", accountLogin: { state: "idle" },
-      settings: { language: localStorage.getItem("fixture.language") || "zh-CN", autoSwitchCountdownSeconds: Number(localStorage.getItem("fixture.countdown")) || 30,
+      settings: { language: localStorage.getItem("fixture.language") || "zh-CN", autoSwitchCountdownSeconds: Number(localStorage.getItem("fixture.countdown") ?? 30),
+        resumeOnSwitch: localStorage.getItem("fixture.resume") === "true",
+        switchOnExhaustion: localStorage.getItem("fixture.exhaustion") === "true",
         restartAfterSwitch: true, autoSwitchOnLimit: false, autoResetOnWeeklyLimit: false }, autoRecovery: { state: "disabled" } },
     quota, usage, calls: [], allTotalTokens: 9999,
     gravityAuth: {
@@ -189,17 +191,28 @@ function installFixture(appVersion, platform = "win32") {
     getVersion: async () => appVersion,
     fitMacPanel: async height => { fixture.panelHeight = height; },
     checkForUpdates: async () => ({ ok: true, comparison: 0 }),
+    saveResumePreference: async (enabled) => {
+      if (fixture.failSettings) throw new Error("设置保存失败");
+      fixture.snapshot.settings.resumeOnSwitch = enabled;
+      localStorage.setItem("fixture.resume", enabled);
+      return copy(fixture.snapshot);
+    },
     updateSettings: async (patch) => {
       fixture.calls.push(["settings", patch]);
       if (fixture.failSettings) throw new Error("设置保存失败");
       Object.assign(fixture.snapshot.settings, patch);
       if (patch.language) localStorage.setItem("fixture.language", patch.language);
-      if (patch.autoSwitchCountdownSeconds) localStorage.setItem("fixture.countdown", patch.autoSwitchCountdownSeconds);
+      if ("switchOnExhaustion" in patch) localStorage.setItem("fixture.exhaustion", patch.switchOnExhaustion);
+      if ("autoSwitchCountdownSeconds" in patch) localStorage.setItem("fixture.countdown", patch.autoSwitchCountdownSeconds);
       return copy(fixture.snapshot);
     },
     updateAccount: async (id, patch) => { Object.assign(fixture.snapshot.accounts.find(a => a.id === id), patch); return copy(fixture.snapshot); },
     switchAccount: async (id, options) => { fixture.calls.push(["switch", id, options]); return fixture.cancelSwitch ? { canceled: true } : copy(fixture.snapshot); },
-    deleteAccount: async (id) => { fixture.calls.push(["delete", id]); return copy(fixture.snapshot); },
+    deleteAccount: async (id, options) => {
+      fixture.calls.push(["delete", id, options]);
+      if (fixture.rejectErase) throw new Error("登录或账号库已变化，已停止清除。请刷新后重新核对账号。");
+      return { ...copy(fixture.snapshot), purgeResult: { removed: 3, unknown: fixture.unknown || 0 } };
+    },
     reauthAccount: async (id) => { fixture.calls.push(["reauth", id]); return copy(fixture.snapshot); },
     importCurrent: async (name) => { fixture.calls.push(["save", name]); return copy(fixture.snapshot); },
     getAccountLoginLink: async () => "https://auth.openai.com/example",
@@ -399,6 +412,65 @@ async function checkBridge(init, output) {
   }
 }
 
+async function checkFallbackCountdown(output) {
+  function installCountdown() {
+    window.pendingSwitch = { provider: "codex", manual: true, fallback: true, seconds: 30, targetLabel: "备用工作账号", taskCount: 2 };
+    window.cancellations = 0;
+    window.codexAuth = {
+      onRecoveryCountdown(fn) { window.refreshCountdown = fn; },
+      onStateChanged(fn) { window.changeLanguage = fn; },
+      async readyRecoveryCountdown() { return window.pendingSwitch; },
+      async cancelRecoveryCountdown() { window.cancellations++; },
+      async getState() { return { settings: { language: window.testLanguage || "zh-CN" } }; },
+    };
+  }
+  const { page, errors, close } = await fixture(320, 112, "(" + installCountdown.toString() + ")();");
+  try {
+    await page.goto("https://ui.test/recovery-countdown.html");
+    await page.waitForSelector("#fallbackTarget", { timeout: 3000 });
+    assert.match(await page.textContent("#title"), /额度不足，继续换号/);
+    assert.match(await page.textContent("#fallbackTarget"), /备用工作账号/);
+    assert.match(await page.textContent("#fallbackCount"), /待续任务 2/);
+    assert.match(await page.getAttribute("#cancelBtn", "title"), /后续换号/);
+    await page.screenshot({ path: path.join(output, "resume-countdown.png"), animations: "disabled" });
+    await page.evaluate(() => window.refreshCountdown({ ...window.pendingSwitch, recent: true, manual: false, fallback: false, taskCount: 1, remainingPercent: 83 }));
+    assert.match(await page.textContent("#title"), /换号后继续中断任务/);
+    assert.match(await page.textContent("#fallbackCount"), /待续任务 1 · 剩余 83%/);
+    assert.equal(await page.isVisible("#fallbackTarget"), true);
+    await page.screenshot({ path: path.join(output, "resume-recent.png"), animations: "disabled" });
+    await page.evaluate(() => window.refreshCountdown({ provider: "codex", quotaFirst: true, seconds: 5 }));
+    assert.match(await page.textContent("#title"), /额度已用尽/);
+    assert.equal(await page.textContent("#seconds"), "5");
+    assert.match(await page.textContent("#fallbackTarget"), /核验备用账号/);
+    assert.match(await page.textContent("#fallbackCount"), /任务可能中断/);
+    assert.doesNotMatch(await page.textContent("main"), /undefined/);
+    assert.equal(await page.isVisible("#cancelBtn"), true);
+    await page.screenshot({ path: path.join(output, "resume-quota.png"), animations: "disabled" });
+    await page.evaluate(async () => {
+      window.testLanguage = "en";
+      await window.changeLanguage({ scope: "accounts" });
+      window.refreshCountdown({ ...window.pendingSwitch, seconds: 300, remainingPercent: 100, targetLabel: "very-long-label-".repeat(5) });
+    });
+    assert.match(await page.textContent("#title"), /Low quota/);
+    assert.match(await page.textContent("#fallbackCount"), /Tasks 2 · 100% left/);
+    assert.equal(await page.evaluate(() => {
+      const rect = selector => document.querySelector(selector).getBoundingClientRect();
+      return rect("#fallbackTarget").right <= rect("#fallbackCount").left
+        && rect("#countdownAction").right <= rect("#cancelBtn").left
+        && rect("#cancelBtn").bottom <= innerHeight && rect("#cancelBtn").right <= innerWidth;
+    }), true, "320 x 112 countdown keeps task count and cancel button visible");
+    await page.screenshot({ path: path.join(output, "resume-countdown-en.png"), animations: "disabled" });
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    assert.equal(await page.evaluate(() => window.cancellations), 1);
+    await page.evaluate(() => window.refreshCountdown({ ...window.pendingSwitch, provider: "antigravity", manual: false, fallback: false }));
+    assert.equal(await page.isVisible("#fallbackInfo"), false);
+    assert.deepEqual(errors, []);
+  } finally {
+    await close();
+  }
+}
+
 async function run() {
 
   const output = path.resolve(__dirname, "../output/playwright/panel");
@@ -408,6 +480,7 @@ async function run() {
   const gravityOnly = process.argv.includes("--gravity-only");
   if (!gravityOnly) {
     await checkBridge(init, output);
+    await checkFallbackCountdown(output);
   }
   let {page, errors, close} = await fixture(1040, 720, init);
 
@@ -493,6 +566,36 @@ async function run() {
     assert.equal(await evaluate("document.querySelector('#toast').classList.contains('show')"), false, "cancel does not show a success toast");
     assert.equal(await evaluate("document.querySelectorAll('.account-card').length"), 4, "cancel preserves the account list");
     await evaluate("panelFixture.cancelSwitch = false");
+    await click("#resumeTasks");
+    assert.match(await page.textContent("#switchEffect"), /30 分钟.*额度不足时继续换号/);
+    await click('[data-account-id="backup"] .account-action.primary');
+    assert.deepEqual(await evaluate("panelFixture.calls.filter(c => c[0] === 'switch').at(-1)"),
+      ["switch", "backup", { restartCodex: true, resumeTasks: true }]);
+    assert.equal(await page.isChecked("#resumeTasks"), true, "switching keeps the saved resume choice");
+    assert.equal(await page.isChecked("#resumeOnSwitch"), true);
+    await evaluate("panelFixture.failSettings = true");
+    await click("#resumeTasks");
+    assert.equal(await page.isChecked("#resumeTasks"), true, "failed saves restore the saved choice");
+    await evaluate("panelFixture.failSettings = false");
+    await evaluate("panelFixture.snapshot.autoRecovery = {manual:true,state:'countdown',message:'当前账号额度不足，即将切换到下一个账号。可在倒计时窗口取消。'}; panelFixture.notify({scope:'recovery'})");
+    await settle();
+    assert.match(await page.textContent("#autoRecoverySummary"), /本次续做.*即将切换/);
+    assert.match(await page.textContent("#recoveryNotice"), /下一个账号.*取消/);
+    await evaluate(`(() => {
+      const { accounts } = panelFixture.snapshot;
+      panelFixture.savedQuotas = accounts.map(a => a.quotaSnapshot);
+      for (const a of accounts.filter(a => a.quotaSnapshot)) {
+        a.quotaSnapshot = { ...a.quotaSnapshot, session: { ...a.quotaSnapshot.session, usedPercent: 100 } };
+      }
+      panelFixture.snapshot.autoRecovery = {manual:true,state:'attention',message:'当前账号额度不足，未找到已确认可用的备用账号。本次续做已停止，请检查额度。'};
+      panelFixture.notify({scope:'recovery'});
+    })()`);
+    await settle();
+    assert.equal(await page.isVisible("#recoveryNotice"), true);
+    assert.match(await page.textContent("#recoveryNotice"), /续做已停止/);
+    await capture("resume-no-backup");
+    await evaluate("panelFixture.snapshot.accounts.forEach((a,i) => a.quotaSnapshot = panelFixture.savedQuotas[i]); panelFixture.snapshot.autoRecovery = {state:'disabled'}; panelFixture.notify({scope:'recovery'})");
+    await settle();
     await click('[data-account-id="backup"] .account-more');
     await click('#renameAccountBtn');
     await evaluate("document.querySelector('#renameInput').value = '备用工作账号'");
@@ -510,10 +613,51 @@ async function run() {
     assert.equal(await evaluate("document.querySelector('[data-account-id=backup] .account-name').textContent"), "备用工作账号");
     await click('[data-account-id="current"] .account-more');
     await click('#deleteAccountBtn');
-    assert.match(await evaluate("document.querySelector('#confirmBody').textContent"), /退出当前登录、重启/);
+    assert.match(await page.textContent("#confirmBody"), /work@example.com.*关闭 Codex.*auth.json.*不创建新备份.*退出所有设备/s);
+    await capture("erase-warning");
     assert.equal(await evaluate("document.activeElement.value"), "cancel");
     await click('#confirmDialog [value="cancel"]');
     assert.equal(await evaluate("panelFixture.calls.some(call => call[0] === 'delete')"), false);
+    const openErase = async id => {
+      await click('[data-account-id="' + id + '"] .account-more');
+      await click("#deleteAccountBtn");
+      await click("#confirmOk");
+      await page.waitForSelector("#purgeDialog[open]");
+      assert.equal(await evaluate("document.activeElement.id"), "purgeCancel");
+      assert.equal(await page.isDisabled("#purgeCommit"), true);
+      assert.equal(await page.inputValue("#purgeInput"), "");
+    };
+    await openErase("current");
+    await page.fill("#purgeInput", "确认");
+    assert.equal(await page.isDisabled("#purgeCommit"), true);
+    await capture("erase-confirm");
+    await page.keyboard.press("Escape");
+    await settle();
+    assert.equal(await evaluate("panelFixture.calls.some(c => c[0] === 'delete')"), false);
+    await openErase("current");
+    await page.fill("#purgeInput", "确认清除");
+    await click("#purgeCommit");
+    assert.deepEqual(await evaluate("panelFixture.calls.filter(c => c[0] === 'delete')"),
+      [["delete","current",{active:true,confirmation:"确认清除"}]]);
+    assert.match(await page.textContent("#purgeBody"), /已删除当前 auth.json.*3 份.*退出所有设备/s);
+    assert.equal(await page.isVisible("#purgeCommit"), false);
+    await capture("erase-result");
+    await click("#purgeCancel");
+    await openErase("backup");
+    assert.match(await page.textContent("#purgeBody"), /当前账号的 auth.json 不会被删除/);
+    await evaluate("panelFixture.unknown = 1");
+    await page.fill("#purgeInput", "确认清除");
+    await click("#purgeCommit");
+    assert.match(await page.textContent("#purgeTitle"), /无法核实/);
+    assert.match(await page.textContent("#purgeBody"), /已保留当前账号/);
+    await click("#purgeCancel");
+    await openErase("current");
+    await evaluate("panelFixture.rejectErase = true");
+    await page.fill("#purgeInput", "确认清除");
+    await click("#purgeCommit");
+    assert.match(await page.textContent("#purgeTitle"), /未完成/);
+    assert.match(await page.textContent("#purgeBody"), /登录或账号库已变化/);
+    await click("#purgeCancel");
     await click('[data-account-id="reauth"] .account-action.primary');
     assert.match(await page.textContent("#confirmBody"), /不会中断当前 Codex/);
     assert.equal(await page.textContent("#confirmOk"), "重新登录");
@@ -617,6 +761,26 @@ async function run() {
     assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').disabled"), true);
     assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').value"), "30");
     await click('#autoSwitchOnLimit');
+    assert.equal(await page.isVisible("#recentResumeHelp"), true);
+    assert.match(await page.textContent("#recentResumeHelp"), /额度或登录失效.*后台任务.*手动续做.*首条/);
+    assert.match(await page.textContent("#switchOnExhaustionHelp"), /重启 Codex.*可能中断/);
+    assert.equal(await page.isChecked("#resumeOnSwitch"), true);
+    await click("#resumeOnSwitch");
+    assert.equal(await page.isChecked("#resumeTasks"), false);
+    await click("#resumeOnSwitch");
+    await click("#switchOnExhaustion");
+    assert.equal(await page.isDisabled("#autoResetOnWeeklyLimit"), true);
+    assert.equal(await evaluate("panelFixture.snapshot.settings.switchOnExhaustion"), true);
+    await page.fill("#autoSwitchCountdownSeconds", "0");
+    await click("#countdownConfirm");
+    assert.equal(await evaluate("panelFixture.snapshot.settings.autoSwitchCountdownSeconds"), 0);
+    await page.fill("#autoSwitchCountdownSeconds", "5");
+    await click("#countdownConfirm");
+    await page.locator("#recentResumeHelp").scrollIntoViewIfNeeded();
+    await capture("settings-recent");
+    await click("#switchOnExhaustion");
+    await page.fill("#autoSwitchCountdownSeconds", "30");
+    await click("#countdownConfirm");
     assert.equal(await evaluate("document.querySelector('#autoResetOnWeeklyLimit').disabled"), false);
     assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').disabled"), false);
     await click('#countdownIncrease');
@@ -644,13 +808,13 @@ async function run() {
     assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').disabled"), false);
     await evaluate("panelFixture.failSettings = false");
     const settingsCalls = await evaluate("panelFixture.calls.filter(call => call[0] === 'settings').length");
-    for (const invalid of ['', '0', '-1', '301', '1.5']) {
+    for (const invalid of ['', '-1', '301', '1.5']) {
       await evaluate(`document.querySelector('#autoSwitchCountdownSeconds').value = ${JSON.stringify(invalid)}; document.querySelector('#autoSwitchCountdownSeconds').dispatchEvent(new Event('input', {bubbles: true}))`);
       await click('#countdownConfirm');
       assert.equal(await evaluate("panelFixture.snapshot.settings.autoSwitchCountdownSeconds"), 45);
     }
     assert.equal(await evaluate("panelFixture.calls.filter(call => call[0] === 'settings').length"), settingsCalls, "invalid duration never reaches settings persistence");
-    for (const [value, control] of [[1, '#countdownDecrease'], [300, '#countdownIncrease']]) {
+    for (const [value, control] of [[0, '#countdownDecrease'], [300, '#countdownIncrease']]) {
       await evaluate(`document.querySelector('#autoSwitchCountdownSeconds').value = '${value}'; document.querySelector('#autoSwitchCountdownSeconds').dispatchEvent(new Event('input', {bubbles: true}))`);
       assert.equal(await evaluate(`document.querySelector('${control}').disabled`), true, "stepper stops at the duration boundary");
     }
@@ -663,6 +827,9 @@ async function run() {
     assert.equal(await evaluate("document.querySelector('#autoRecoverySummary').textContent"), "自动切换：开启");
     await click('#autoResetOnWeeklyLimit');
     assert.equal(await evaluate("panelFixture.snapshot.settings.autoResetOnWeeklyLimit"), true);
+    await click("#switchOnExhaustion");
+    assert.equal(await page.isChecked("#autoResetOnWeeklyLimit"), false);
+    assert.equal(await evaluate("panelFixture.snapshot.settings.autoResetOnWeeklyLimit"), true, "pausing cards preserves saved preference");
     await evaluate("panelFixture.failSettings = true"); await click('#restartAfterSwitch');
     assert.equal(await evaluate("document.querySelector('#restartAfterSwitch').checked"), true);
     assert.equal(await evaluate("document.querySelector('#settingsDialog .dialog-notice').textContent"), "设置保存失败");
@@ -806,6 +973,10 @@ async function run() {
     assert.equal(await evaluate("document.querySelector('#settingsBtn').textContent"), "Settings");
     await click('#settingsBtn');
     assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').value"), "45", "saved countdown is restored on a new renderer");
+    assert.equal(await page.isChecked("#resumeOnSwitch"), true);
+    assert.equal(await page.isChecked("#resumeTasks"), true);
+    assert.equal(await page.isChecked("#switchOnExhaustion"), true);
+    await evaluate("localStorage.removeItem('fixture.resume'); localStorage.removeItem('fixture.exhaustion')");
     }
     if (page.url() !== "about:blank") await evaluate("localStorage.setItem('fixture.language', 'zh-CN')");
     await page.setViewportSize({ width: 920, height: 620 });
@@ -1254,6 +1425,7 @@ async function run() {
     await click("#autoRecoverySummary");
     assert.equal(await evaluate("document.querySelector('#settingsDialog').open"), true);
     assert.equal(await evaluate("document.querySelector('#autoSwitchOnLimit').checkVisibility()"), true);
+    assert.equal(await page.isVisible("#recentResumeHelp"), false);
     await click("#autoSwitchOnLimit");
     assert.equal(await evaluate("panelFixture.snapshot.settings.autoSwitchOnLimit"), true);
     assert.equal(await evaluate("document.querySelector('#autoSwitchCountdownSeconds').disabled"), false);

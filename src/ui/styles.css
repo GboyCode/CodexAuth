@@ -1245,7 +1245,17 @@ code {
 .account-actions .account-action { flex: 0 0 auto; }
 .account-detail-status { color: var(--muted); font-size: 12px; margin-bottom: 12px; overflow-wrap: anywhere; }
 .account-quota-details > .account-action { margin-bottom: 12px; }
-#confirmBody { white-space: pre-line; }
+#confirmBody, #purgeBody { white-space: pre-line; overflow-wrap: anywhere; }
+#purgeTitle { color: var(--danger); }
+#purgeChallenge:not([hidden]) { display: block; margin-top: 18px; font-size: 14px; font-weight: 550; }
+#purgeDialog.purge-success #purgeTitle { color: var(--ink); }
+#purgeInput { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font-size: 16px; background: var(--surface); color: var(--ink); }
+#purgeInput:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#purgeCommit:disabled { opacity: .45; cursor: not-allowed; }
+.switch-options { display: flex; align-items: center; gap: 4px 16px; flex-wrap: wrap; justify-content: space-between; }
+.resume-option { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); cursor: pointer; }
+.resume-option input { margin: 0; width: 15px; height: 15px; min-height: 0; padding: 0; accent-color: var(--accent); cursor: pointer; }
+.resume-option:has(:checked) { color: var(--accent); }
 .action-menu[hidden] { display: none; }
 .action-menu {
   z-index: 30;

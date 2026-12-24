@@ -12,6 +12,7 @@ mod portable;
 mod preferences;
 mod processes;
 mod projects;
+mod purge;
 mod quota;
 mod recovery;
 mod schedule;

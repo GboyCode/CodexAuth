@@ -40,8 +40,9 @@ impl Core {
                 patch["autoSwitchEnabledAt"] = json!(ms())
             }
         }
-        let invalidate =
-            patch.get("autoResetOnWeeklyLimit").is_some() || patch["autoSwitchOnLimit"] == false;
+        let invalidate = patch.get("autoResetOnWeeklyLimit").is_some()
+            || patch.get("switchOnExhaustion").is_some()
+            || patch["autoSwitchOnLimit"] == false;
         let gravity_cancel = patch["autoSwitchOnLimit"] == false;
         let gravity_re_enabled =
             patch["autoSwitchOnLimit"] == true && self.store.setting("autoSwitchOnLimit") != true;

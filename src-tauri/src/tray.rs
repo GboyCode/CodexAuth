@@ -256,10 +256,19 @@ pub fn update(app: &AppHandle, a: &V) -> Result<()> {
                             return;
                         }
                         if let Some(key) = id.strip_prefix("switch-") {
-                            let restart = app.state::<Shell>().settings.lock().unwrap()
-                                ["restartAfterSwitch"]
-                                != false;
-                            action(app, "account:switch", json!([key,{"restartCodex":restart}]))
+                            let (resume, restart) = {
+                                let shell = app.state::<Shell>();
+                                let settings = shell.settings.lock().unwrap();
+                                (
+                                    settings["resumeOnSwitch"] == true,
+                                    settings["restartAfterSwitch"] != false,
+                                )
+                            };
+                            action(
+                                app,
+                                "account:switch",
+                                json!([key,{"restartCodex":resume||restart,"resumeTasks":resume}]),
+                            )
                         }
                     }
                 }

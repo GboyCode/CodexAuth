@@ -85,6 +85,7 @@ if (api.gravityAuthState) {
     codex.setAttribute("aria-pressed", String(!next));
     gravity.setAttribute("aria-pressed", String(next));
     els.accountList.hidden = next;
+    document.getElementById("resumeOption").hidden = next;
     els.gravityList.hidden = !next;
     els.currentIdentity.textContent = t("读取中");
     renderQuotaWindows(els, null, true);
@@ -118,6 +119,10 @@ api.onStateChanged(payload => {
   if (document.hidden) return;
   if (widgetState.gravity) {
     if (payload?.scope === "gravity") refreshGravityQuick();
+    return;
+  }
+  if (payload?.scope === "recovery" && payload.state === "attention" && payload.message) {
+    showToast(payload.message);
     return;
   }
   if (payload?.scope === "account-quota") {

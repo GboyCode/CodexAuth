@@ -104,7 +104,7 @@ impl Core {
         if self.card(id, q)? != *credit {
             return Err("重置卡已变化。".into());
         }
-        self.validate_batch(batch, true)?;
+        self.validate_batch(batch)?;
         let (a, active) = self.context(id)?;
         let i = self.store.pos(id)?;
         if active
