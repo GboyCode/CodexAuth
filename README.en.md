@@ -10,6 +10,8 @@
 
 ## Upgrade from CodexAuth
 
+> **Windows users** If other files share the old CodexAuth installation folder, back them up elsewhere and verify the backup. Some older uninstallers can remove the entire folder. You can upgrade without running the old uninstaller. Installing CapySwitch leaves that uninstaller in place.
+
 1. Quit CodexAuth from the tray or menu bar. Install CapySwitch separately. Existing Coding Auth installations can reuse their folder and account store.
 2. With the same computer and OS user, choose Import on first launch or later under More. Allow Keychain access on Mac when prompted.
 3. Check your saved accounts, names and active login. Valid credentials carry over. The original library and current Codex login stay in place. Retry failed entries and sign in again for expired credentials. For a different machine use password-protected Codex exports.
@@ -22,6 +24,8 @@
 Install the [official agy CLI](https://antigravity.google/docs/install/) to add Google accounts and check five-hour and weekly Gemini quotas. You can also save an existing local login. Optional switching verifies a standby account and shows a cancellable countdown. Resume Antigravity tasks manually. Codex recovery applies to eligible interruptions.
 
 ## Account storage and transfers
+
+If Windows restores the system drive on each reboot, installing on another drive still leaves the account store in the user profile. Version 0.3.3 uses a fixed data directory. Use **More → Export credentials** to save encrypted files on a persistent drive and import them after a reset. The export excludes settings, chats and recovery history. A raw copy of the account directory depends on the original Windows user's DPAPI keys.
 
 The shared data root is `%APPDATA%\coding-auth` on Windows and `~/Library/Application Support/coding-auth` on macOS. Codex uses `accounts.json`, `accounts/` and `backups/`. Antigravity uses `antigravity/vault.json` and keeps a current copy plus up to two earlier copies under `antigravity/backups/`. Windows DPAPI or a key from the macOS Keychain protects credentials. Account names, email addresses and quota metadata remain readable. Keep these folders private.
 
@@ -58,7 +62,7 @@ Codex account switcher, Codex multi account, Codex App account manager, OpenAI C
 - **Sign-in and account management**: official browser authentication from the panel, automatic encrypted import without logging out, existing-login import, account names and switching.
 - **Credential protection and migration**: Windows DPAPI / macOS Keychain snapshots, backups before changes, password-encrypted `.codexauth` import/export, and stale-credential warnings.
 - **Automatic recovery (Windows and macOS, opt-in)** verifies standby quota and resumes eligible tasks and goals. Windows also supports starting the countdown immediately when ordinary quota runs out.
-- **Account selection**: Plus, five-hour Business, then weekly-only Business; skip unreset windows with at most 2% remaining, and try Business with unknown quota last.
+- **Account selection**: Plus, five-hour Business, then weekly-only Business. Older snapshots showing at most 2% remaining are rechecked last.
 - **Quota overview** shows session and weekly balances, reset times and saved account snapshots.
 - **Widget and privacy display**: main window, tray and quick-switch widget; hide emails in the quota overview and expand credential-storage or compatibility details.
 - **Updates and project links**: checks on startup and prompts when a newer release is available, with manual checks, GitHub and developer WeChat links.
@@ -188,6 +192,8 @@ Native quota exhaustion during context compaction also triggers recovery, even w
 
 With immediate switching off, CapySwitch waits for active work and queued messages before verifying standby quota and showing a countdown. An explicit sign-in failure still follows these checks.
 
+On macOS, a persistent-mode chat waiting solely on a native `clock.sleep` timer can join a switch triggered by another chat. The switcher rechecks the timer before restart. If the same turn is interrupted, the continuation asks Codex to wait until the original wake time before resuming. A timer alone never triggers a switch. Active goals, other running tools or uncertain timer states still defer switching.
+
 Switch countdown accepts whole numbers from 0 to 300 seconds. The default is 5 seconds for new installations. Upgrades preserve saved values. Click Confirm or press Enter to save the duration for the next countdown. At 0, ordinary Codex switches have no cancellation window. Reset cards and Antigravity use 5 seconds when set to 0.
 
 The switcher skips the current account and accounts already tried in this recovery. It checks likely available accounts first, then unknown balances, then older depletion records. Within each group it keeps the existing plan order and favors more remaining quota before an earlier reset. When standby verification precedes the countdown, it shows the lowest verified remaining percentage. A failed check, missing window data or any window with 2% or less remaining causes the switcher to check another account. It rechecks before shutdown and verifies the new account in Codex before continuing. If no account is available, automatic recovery checks again in one minute.
@@ -195,6 +201,8 @@ The switcher skips the current account and accounts already tried in this recove
 After restarting, Windows recovery verifies quota, opens the saved thread ID and checks the failed turn before sending a visible continuation. Manual account operations cancel pending recovery. Uncertain sends are never replayed. A compatible desktop interface is required. Using reset credits requires separate opt-in on Windows.
 
 ### Quota Mode
+
+Standby quota checks support Windows manual proxy settings. Account details distinguish timeouts, connection failures and server errors. Expired quota windows and stale reset counts prompt a refresh instead of showing old figures.
 
 On Windows, active-account quota is read through Codex every 30 seconds, with local logs and timestamped snapshots as fallback. macOS supports both local and online checks. Requests share a one-minute cache, deduplicate concurrent reads and back off on failure. The post-countdown query bypasses the success cache. Quota sources use consistent online snapshot, local snapshot and local cache labels. Failed checks preserve the last successful snapshot and its timestamp, with an error; an old snapshot never authorizes automatic switching.
 
@@ -251,6 +259,8 @@ npm start
 3. Select the desired account on the official page and complete authentication.
 4. The encrypted account is added automatically; the active Codex login stays unchanged.
 5. Repeat to add more accounts, or choose “保存当前登录” (Save current login) in the same dialog. Credential file import is available in the panel's More menu.
+
+To use a different browser or profile on this computer, select **Don't open the default browser automatically** when adding an account. While sign-in is pending, click **Copy sign-in link** and paste it into your preferred browser. Keep the link private.
 
 If the browser selects an existing account automatically, choose the intended account on the official page. Pending sign-in can be cancelled or reopened and times out after five minutes.
 

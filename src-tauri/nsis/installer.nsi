@@ -177,6 +177,11 @@ Function ValidateDirectory
   ${OrIf} ${FileExists} "$INSTDIR\codexauth-switch.exe"
   ${OrIf} ${FileExists} "$INSTDIR\CodexAuth Switch.exe"
     SetErrors
+  ; Never replace another application's uninstaller in a shared folder.
+  ${ElseIf} ${FileExists} "$INSTDIR\uninstall.exe"
+  ${AndIfNot} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+  ${AndIf} $INSTDIR != $PreviousDir
+    SetErrors
   ${ElseIf} ${FileExists} "$INSTDIR\${PREVIOUS}.exe"
   ${AndIf} $INSTDIR != $PreviousDir
     SetErrors

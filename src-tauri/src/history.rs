@@ -167,6 +167,126 @@ fn caught_up(
     }
     Err(BUSY.into())
 }
+// Codex can persist a guardian's initial context without ever starting a turn.
+// Only accept the fully projected, metadata-only layout seen on disk.
+fn idle_guardian(db: &Connection, id: &str, path: &str) -> Result<bool> {
+    let offset = db.query_row(
+        "SELECT next_rollout_byte_offset FROM history.thread_history_projection_state WHERE thread_id=?",
+        [id], |r|r.get::<_,u64>(0),
+    )?;
+    let before = fs::metadata(path)?;
+    if offset == 0 || offset > 2 * 1024 * 1024 || before.len() != offset {
+        return Ok(false);
+    }
+    let data = tail(path, 0, offset, offset)?;
+    let mut lines = data[..data.len() - 1].split(|b| *b == b'\n');
+    let meta: V = serde_json::from_slice(lines.next().ok_or(BUSY)?)?;
+    let compact: V = serde_json::from_slice(lines.next().ok_or(BUSY)?)?;
+    let settings: V = serde_json::from_slice(lines.next().ok_or(BUSY)?)?;
+    let after = fs::metadata(path)?;
+    Ok(lines.next().is_none()
+        && meta["type"] == "session_meta"
+        && meta["payload"]["id"] == id
+        && meta["payload"]["source"]["subagent"]["other"] == "guardian"
+        && compact["type"] == "response_item"
+        && compact["payload"]["type"] == "compaction"
+        && settings["type"] == "event_msg"
+        && settings["payload"]["type"] == "thread_settings_applied"
+        && settings["payload"]["thread_id"] == id
+        && after.ino() == before.ino()
+        && after.len() == offset
+        && after.modified()? == before.modified()?)
+}
+
+// Only relax the running-task guard for a pending native clock.sleep.
+// Inspect the whole turn so another outstanding tool cannot be hidden by sleep.
+fn sleep_job(id: &str, physical: Option<&str>, path: &str, turn: &V, offset: u64) -> Option<V> {
+    let start = turn["start"].as_u64()?;
+    const MAX: u64 = 32 * 1024 * 1024;
+    if offset.checked_sub(start)? > MAX || text(&turn["id"]).is_empty() {
+        return None;
+    }
+    let before = fs::metadata(path).ok()?;
+    if before.len() != offset {
+        return None;
+    }
+    let data = tail(path, start, offset, MAX).ok()?;
+    let mut lines = data[..data.len() - 1].split(|b| *b == b'\n');
+    let first: V = serde_json::from_slice(lines.next()?).ok()?;
+    if first["type"] != "event_msg"
+        || first["payload"]["type"] != "task_started"
+        || first["payload"]["turn_id"] != turn["id"]
+    {
+        return None;
+    }
+    let mut persistent = false;
+    let mut pending = HashSet::new();
+    let mut sleep = None;
+    let mut usage = false;
+    for line in lines {
+        let event: V = serde_json::from_slice(line).ok()?;
+        let p = &event["payload"];
+        let kind = text(&p["type"]);
+        match text(&event["type"]) {
+            "turn_context" => {
+                persistent = p["turn_id"] == turn["id"] && p["effort"] == "persistent";
+                sleep = None;
+            }
+            "event_msg" if matches!(kind, "task_started" | "task_complete" | "turn_aborted") => {
+                return None
+            }
+            "response_item" if matches!(kind, "function_call" | "custom_tool_call") => {
+                let call = p["call_id"].as_str()?;
+                if call.is_empty() || !pending.insert(call.to_owned()) {
+                    return None;
+                }
+                sleep = None;
+                if persistent
+                    && kind == "function_call"
+                    && p["namespace"] == "clock"
+                    && p["name"] == "sleep"
+                {
+                    let args: V = serde_json::from_str(p["arguments"].as_str()?).ok()?;
+                    let duration = args["duration_ms"].as_i64()?;
+                    let started = time(&event["timestamp"]);
+                    if !(1..=43_200_000).contains(&duration) || started <= 0 || started > ms() {
+                        return None;
+                    }
+                    sleep = Some(started.checked_add(duration)?);
+                    usage = false;
+                }
+            }
+            "response_item"
+                if matches!(kind, "function_call_output" | "custom_tool_call_output") =>
+            {
+                if !pending.remove(p["call_id"].as_str()?) {
+                    return None;
+                }
+                sleep = None;
+            }
+            "token_usage_record"
+                if p["turn_id"] == turn["id"]
+                    && (p["thread_id"] == id || physical.is_some_and(|v| p["thread_id"] == v)) =>
+            {
+                usage = true
+            }
+            _ => sleep = None,
+        }
+    }
+    let wake = sleep?;
+    let after = fs::metadata(path).ok()?;
+    if !usage
+        || pending.len() != 1
+        || wake <= ms()
+        || before.ino() != after.ino()
+        || after.len() != offset
+        || before.modified().ok()? != after.modified().ok()?
+    {
+        return None;
+    }
+    Some(json!({"threadId":id,"turnId":turn["id"],"phase":"waiting","sleepUntil":wake}))
+}
+
 fn bundle() -> Result<PathBuf> {
     let exe = login::executable()?;
     exe.ancestors()
@@ -188,17 +308,19 @@ impl Core {
         let db = open(home)?;
         // Discovery only finds work to recover. A running task is normal
         // unless we actually have a switch to perform.
+        let mut running = HashSet::new();
         if strict {
-            let (running, queued): (bool, bool) = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM history.thread_turns WHERE status='inProgress'),
-                        EXISTS(SELECT 1 FROM queue.queued_items)",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+            let mut active = db.prepare(
+                "SELECT thread_id,turn_id FROM history.thread_turns WHERE status='inProgress'",
             )?;
-            if running {
-                return Err(waiting(RUNNING));
+            for row in
+                active.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            {
+                running.insert(row?);
             }
-            if queued {
+            if db.query_row("SELECT EXISTS(SELECT 1 FROM queue.queued_items)", [], |r| {
+                r.get::<_, bool>(0)
+            })? {
                 return Err(waiting(QUEUED));
             }
         }
@@ -214,10 +336,10 @@ impl Core {
                 .saturating_mul(1000)
                 .max(goal["updatedAt"].as_i64().unwrap_or(0))
                 < cutoff;
-            let eligible = !historical
-                && row.get::<_, String>(3)? == "vscode"
+            let desktop = row.get::<_, String>(3)? == "vscode"
                 && row.get::<_, String>(4)? == "Codex Desktop"
                 && Uuid::parse_str(&id).is_ok();
+            let eligible = desktop && !historical;
             if !strict && !eligible {
                 continue;
             }
@@ -229,6 +351,38 @@ impl Core {
                 None => turn(&db, &id)?,
             };
             let paginated = row.get::<_, String>(2)? == "paginated";
+            if strict
+                && historical
+                && paginated
+                && current.is_none()
+                && pair.is_none()
+                && goal.is_null()
+                && row.get::<_, String>(4)? == "Codex Desktop"
+                && serde_json::from_str::<V>(&row.get::<_, String>(3)?)
+                    .ok()
+                    .is_some_and(|s| s["subagent"]["other"] == "guardian")
+                && idle_guardian(&db, &id, &path).unwrap_or(false)
+            {
+                continue;
+            }
+            if strict
+                && current
+                    .as_ref()
+                    .is_some_and(|t| t["status"] == "inProgress")
+            {
+                let t = current.as_ref().ok_or(BUSY)?;
+                let key = pair.unwrap_or(&id);
+                if !paginated
+                    || !goal.is_null()
+                    || !desktop
+                    || !running.remove(&(key.to_owned(), text(&t["id"]).to_owned()))
+                {
+                    return Err(waiting(RUNNING));
+                }
+                let offset = db.query_row("SELECT next_rollout_byte_offset FROM history.thread_history_projection_state WHERE thread_id=?", [key], |r| r.get::<_,u64>(0))?;
+                found.push(sleep_job(&id, pair, &path, t, offset).ok_or_else(|| waiting(RUNNING))?);
+                continue;
+            }
             let Some(current) = current.filter(|t| {
                 paginated && matches!(text(&t["status"]), "completed" | "failed" | "interrupted")
             }) else {
@@ -253,6 +407,10 @@ impl Core {
             if let Some(job) = jobs::from_turn(&id, &current, goal, ended, cutoff) {
                 found.push(job)
             }
+        }
+        // Includes orphaned, archived and non-latest running turns.
+        if !running.is_empty() {
+            return Err(waiting(RUNNING));
         }
         Ok(found)
     }
@@ -366,6 +524,53 @@ impl Core {
             db.query_row("SELECT rollout_path FROM threads WHERE id=?", [id], |r| {
                 r.get(0)
             })?;
-        Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM history.thread_turns v JOIN history.thread_items i ON i.thread_id=v.thread_id AND i.turn_id=v.turn_id AND i.item_id=v.first_user_item_id WHERE v.thread_id IN (?,?) AND v.turn_id=? AND i.item_type='userMessage' AND json_extract(i.item_json,'$.content[0].text')=?)",[id,physical(id,&path).unwrap_or(id),text(&turn["id"]),jobs::prompt(job)],|r|r.get(0))?)
+        Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM history.thread_turns v JOIN history.thread_items i ON i.thread_id=v.thread_id AND i.turn_id=v.turn_id AND i.item_id=v.first_user_item_id WHERE v.thread_id IN (?,?) AND v.turn_id=? AND i.item_type='userMessage' AND json_extract(i.item_json,'$.content[0].text')=?)",[id,physical(id,&path).unwrap_or(id),text(&turn["id"]),&jobs::prompt(job)],|r|r.get(0))?)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn waiting_log(id: &str, at: i64) -> String {
+    let started = json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}});
+    let context = json!({"type":"turn_context","payload":{"turn_id":"turn","effort":"persistent"}});
+    let call = json!({"type":"response_item","timestamp":iso(at),"payload":{
+        "type":"function_call","namespace":"clock","name":"sleep","status":"completed",
+        "call_id":"timer","arguments":r#"{"duration_ms":600000}"#}});
+    let usage = json!({"type":"token_usage_record","payload":{"thread_id":id,"turn_id":"turn"}});
+    format!("{started}\n{context}\n{call}\n{usage}\n")
+}
+
+#[test]
+fn only_unexpired_exclusive_persistent_sleep_can_be_restarted() {
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    let path = tmp.path().to_str().unwrap();
+    let turn = json!({"id":"turn","start":0});
+    let parse = |s: &str| {
+        fs::write(path, s).unwrap();
+        sleep_job("thread", None, path, &turn, s.len() as u64)
+    };
+    let at = ms() - 1000;
+    let log = waiting_log("thread", at);
+    let job = parse(&log).unwrap();
+    assert_eq!(job["sleepUntil"], at + 600000);
+    assert!(jobs::prompt(&job).contains(
+        &chrono::DateTime::from_timestamp_millis(at + 600000)
+            .unwrap()
+            .to_rfc3339()
+    ));
+    let other =
+        json!({"type":"response_item","payload":{"type":"custom_tool_call","call_id":"other"}});
+    let returned =
+        json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"timer"}});
+    for invalid in [
+        waiting_log("thread", at - 600000),
+        waiting_log("other", at),
+        log.replace("persistent", "medium"),
+        log.replace("clock", "shell"),
+        log.replace("token_usage_record", "other"),
+        log.trim_end().to_owned(),
+        log.replacen('\n', &format!("\n{other}\n"), 1),
+        format!("{log}{returned}\n"),
+    ] {
+        assert!(parse(&invalid).is_none());
     }
 }

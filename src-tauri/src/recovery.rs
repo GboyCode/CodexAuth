@@ -132,6 +132,13 @@ fn manual_jobs(jobs: Vec<V>, handled: &V) -> Vec<V> {
         .collect()
 }
 
+fn stopped_sleep(job: &V, turn: &V, goal: Option<&V>) -> bool {
+    job["sleepUntil"].is_i64()
+        && turn["id"] == job["turnId"]
+        && turn["status"] == "interrupted"
+        && goal.is_none()
+}
+
 fn fallback_jobs(p: &V, q: &V) -> Option<V> {
     if quota_first::resume_available(p, q) != Some(false) {
         return None;
@@ -150,6 +157,12 @@ fn windows(q: &V) -> impl Iterator<Item = &V> {
         .chain(q["additional"].as_array().into_iter().flatten())
         .flat_map(|b| [&b["session"], &b["weekly"]])
         .filter(|w| w.is_object())
+}
+fn minimum_remaining(q: &V) -> Option<u8> {
+    windows(q)
+        .filter_map(|w| w["usedPercent"].as_f64())
+        .map(|used| (100. - used).floor().clamp(0., 100.) as u8)
+        .min()
 }
 fn tier(row: &V) -> u8 {
     let q = &row["quotaSnapshot"];
@@ -351,6 +364,9 @@ impl Core {
     }
     pub fn validate_batch(&self, batch: &V) -> Result<()> {
         let fresh = self.scan_jobs(self.cutoff()?, jobs::Scan::Verify(batch))?;
+        self.check_batch(batch, &fresh)
+    }
+    fn check_batch(&self, batch: &V, fresh: &[V]) -> Result<()> {
         // An active goal between turns may appear as an idle thread.
         if jobs::goals(&self.store.home)?
             .values()
@@ -358,10 +374,32 @@ impl Core {
         {
             return Err(BUSY.into());
         }
-        if !batch
-            .as_array()
-            .is_some_and(|a| !a.is_empty() && a.iter().all(|j| fresh.contains(j)))
+        let jobs = batch.as_array().filter(|a| !a.is_empty()).ok_or(BUSY)?;
+        // A new sleeper during the countdown must never be left behind.
+        if fresh
+            .iter()
+            .any(|j| j["sleepUntil"].is_number() && !jobs.contains(j))
         {
+            return Err(BUSY.into());
+        }
+        for j in jobs {
+            if fresh.contains(j) {
+                continue;
+            }
+            // On a fallback switch the first restart already stopped this sleep.
+            let p = &self.recovery.journal["pending"];
+            if j["sleepUntil"].is_number()
+                && (p["stage"] == "switched"
+                    || p["attempted"].as_array().is_some_and(|a| a.len() > 1))
+                && p["jobs"].as_array().is_some_and(|a| a.contains(j))
+                && stopped_sleep(
+                    j,
+                    &self.read_turn(text(&j["threadId"]))?,
+                    jobs::goals(&self.store.home)?.get(text(&j["threadId"])),
+                )
+            {
+                continue;
+            }
             return Err(BUSY.into());
         }
         Ok(())
@@ -423,10 +461,12 @@ impl Core {
             && cfg!(windows)
             && self.store.setting("autoResetOnWeeklyLimit") == true;
         let mut rows = vec![];
+        let mut seen = std::collections::HashSet::new();
         for (position, row) in self.store.rows().iter().enumerate() {
             let id = text(&row["id"]);
             if id.is_empty()
                 || id == source
+                || !seen.insert(id)
                 || tried(&self.recovery.journal["pending"], id)
                 || row["needsReauth"] == true
                 || self.recovery.check_after.contains_key(id)
@@ -446,7 +486,7 @@ impl Core {
             // the evidence ages, put it at the tail for a new live check:
             // credits and limits can change before the estimated reset.
             if recently_empty && record["confirmedAt"].as_i64().unwrap_or_default() > now - 300_000
-                || depleted && !allow_reset && time(&q["checkedAt"]) > now - 60_000
+                || depleted && !allow_reset && time(&q["checkedAt"]) > now - 300_000
             {
                 continue;
             }
@@ -490,10 +530,7 @@ impl Core {
                     id,
                     fingerprint,
                     credit: V::Null,
-                    remaining: windows(&q)
-                        .filter_map(|w| w["usedPercent"].as_f64())
-                        .map(|used| (100. - used).clamp(0., 100.).floor() as u8)
-                        .min(),
+                    remaining: minimum_remaining(&q),
                 }));
             }
             if unresolved {
@@ -548,10 +585,18 @@ impl Core {
         } else {
             list.truncate(1)
         }
-        let batch = V::Array(list);
+        let mut batch = V::Array(list);
+        let fresh = self.scan_jobs(self.cutoff()?, jobs::Scan::Verify(&batch))?;
+        // A timer accompanies an independently triggered switch, never starts one.
+        batch.as_array_mut().ok_or(BUSY)?.extend(
+            fresh
+                .iter()
+                .filter(|j| j["sleepUntil"].is_number())
+                .cloned(),
+        );
         // Check the whole desktop before querying accounts, then again after
         // network activity, before switching and immediately before exit.
-        self.validate_batch(&batch)?;
+        self.check_batch(&batch, &fresh)?;
         self.confirm_source(&source, &batch, false)?;
         self.warn_switch(source, batch)
     }
@@ -1076,14 +1121,15 @@ impl Core {
             "done"
         } else {
             let goal = jobs::goals(&self.store.home)?;
+            let latest = self.read_turn(thread)?;
             let fresh = jobs::from_turn(
                 thread,
-                &self.read_turn(thread)?,
+                &latest,
                 goal.get(thread).unwrap_or(&V::Null),
                 false,
                 p["enabledAt"].as_i64().ok_or(UNKNOWN)?,
             );
-            if fresh.as_ref() != Some(j) {
+            if fresh.as_ref() != Some(j) && !stopped_sleep(j, &latest, goal.get(thread)) {
                 "skipped"
             } else {
                 // After this commit, only an acknowledgement can advance the job.
@@ -1216,6 +1262,14 @@ mod tests {
     }
 
     #[test]
+    fn countdown_uses_lowest_remaining_window_without_rounding_up() {
+        let q = json!({"session":{"usedPercent":7},"weekly":{"usedPercent":40},
+            "additional":[{"session":{"usedPercent":86.3}}]});
+        assert_eq!(minimum_remaining(&q), Some(13));
+        assert_eq!(minimum_remaining(&V::Null), None);
+    }
+
+    #[test]
     fn fallback_only_retries_waiting_jobs_and_never_loops() {
         let q = json!({"allowed":false});
         let jobs = json!([
@@ -1276,6 +1330,28 @@ mod replay {
         let auth = crate::tests::auth("test");
         fs::write(home.join("auth.json"), &auth).unwrap();
         (tmp, core, auth)
+    }
+
+    #[test]
+    fn only_live_verification_can_restore_an_old_low_balance() {
+        let (_tmp, mut core, auth) = fixture();
+        let live = Auth::parse(auth).unwrap();
+        let limit =
+            json!({"session":{"usedPercent":100,"resetsAt":ms()/1000+3600},"checkedAt": now()});
+        core.store.index = json!({"accounts":[{"id":"live","identity":live.identity},
+            {"id":"old","quotaSnapshot":limit},{"id":"other"}],
+            "activeAccountId":"live","settings":{"autoSwitchOnLimit":true}});
+        core.recovery.journal = parse(None).unwrap();
+        let available = json!({"session":{"usedPercent":15,"resetsAt":ms()/1000+3600},"authFingerprint":"mock"});
+        core.recovery.quotas = Some(json!({"old":available,"other":limit}));
+        assert!(core.candidate("live").unwrap().is_none());
+        core.store.index["accounts"][1]["quotaSnapshot"]["checkedAt"] = iso(ms() - 301000);
+        core.recovery.quotas = Some(json!({"old":available,"other":available}));
+        assert_eq!(core.candidate("live").unwrap().unwrap().id, "other");
+        core.recovery.quotas = Some(json!({"old":available,"other":limit}));
+        assert_eq!(core.candidate("live").unwrap().unwrap().remaining, Some(85));
+        core.recovery.quotas = Some(json!({"old":{},"other":limit}));
+        assert!(core.candidate("live").unwrap().is_none());
     }
 
     #[test]
@@ -1391,8 +1467,72 @@ mod replay {
             assert!(core.watch().unwrap_err().message.contains("同步"));
         }
         fs::write(path, log).unwrap();
+        // An old guardian can have a fully projected context but no turn.
+        let guard = uuid();
+        let guard_path = home.join(format!("{guard}.jsonl"));
+        let source = json!({"subagent":{"other":"guardian"}});
+        let meta = json!({"type":"session_meta","payload":{"source":source,"id":guard}});
+        let compact = json!({"type":"response_item","payload":{"type":"compaction"}});
+        let applied = json!({"type":"event_msg","payload":{"type":"thread_settings_applied","thread_id":guard}});
+        let context = format!("{meta}\n{compact}\n{applied}\n");
+        state
+            .execute(
+                "INSERT INTO threads VALUES(?1,0,?2,'Codex Desktop','paginated',?3,?4)",
+                rusqlite::params![guard, source.to_string(), guard_path.to_str(), recent],
+            )
+            .unwrap();
+        history
+            .execute(
+                "INSERT INTO thread_history_projection_state VALUES(?1,?2)",
+                rusqlite::params![guard, context.len()],
+            )
+            .unwrap();
+        fs::write(&guard_path, &context).unwrap();
+        assert!(core.watch().unwrap_err().message.contains("同步"));
+        state
+            .execute(
+                "UPDATE threads SET updated_at=? WHERE id=?",
+                rusqlite::params![old, guard],
+            )
+            .unwrap();
+        for invalid in [
+            context.replace(&guard, &uuid()),
+            context.replace("compaction", "tool_start"),
+            format!("{context}{marker}\n"),
+        ] {
+            fs::write(&guard_path, invalid).unwrap();
+            assert!(core.watch().unwrap_err().message.contains("同步"));
+        }
+        fs::write(&guard_path, context).unwrap();
+        let sleeper = uuid();
+        let timer = crate::history::waiting_log(&sleeper, ms() - 1000);
+        let timer_path = add(&sleeper, &sleeper, old, "inProgress", timer.len() as i64);
+        fs::write(&timer_path, &timer).unwrap();
         core.watch().unwrap();
-        assert_eq!(core.ready_countdown().unwrap()["taskCount"], 2);
+        assert_eq!(core.ready_countdown().unwrap()["taskCount"], 3);
+        let batch = core.recovery.warning.as_ref().unwrap().batch.clone();
+        let job = &batch[2];
+        assert_eq!(job["threadId"], sleeper);
+        assert!(stopped_sleep(
+            job,
+            &json!({"id":"turn","status":"interrupted"}),
+            None
+        ));
+        assert!(!stopped_sleep(
+            job,
+            &json!({"id":"new","status":"interrupted"}),
+            None
+        ));
+        assert!(!stopped_sleep(
+            job,
+            &json!({"id":"turn","status":"completed"}),
+            None
+        ));
+        assert!(core.validate_batch(&json!([batch[0], batch[1]])).is_err());
+        fs::write(&timer_path, timer.replace("clock", "other")).unwrap();
+        assert!(core.validate_batch(&batch).is_err());
+        fs::write(&timer_path, timer).unwrap();
+        core.validate_batch(&batch).unwrap();
         assert_eq!(core.cancel_countdown().unwrap(), true);
         core.watch().unwrap();
         assert!(!core.recovery.counting());
@@ -1471,6 +1611,7 @@ mod replay {
         core.recover_tick();
         let warning = core.recovery.warning.as_ref().unwrap();
         assert_eq!(warning.target.as_ref().unwrap().id, "c");
+        assert_eq!(warning.details["remainingPercent"], 98);
         assert_eq!(warning.batch, batch);
         core.recovery.quotas.as_mut().unwrap()["b"] = available;
         assert!(core.confirm_source("b", &batch, false).is_err());

@@ -20,6 +20,7 @@
   "importCurrent": "account:import-current",
   "loginAccount": "account:login-start",
   "cancelAccountLogin": "account:login-cancel",
+  "getAccountLoginLink": "account:login-link",
   "openAccountLogin": "account:login-open",
   "exportPortable": "account:export-portable",
   "selectPortable": "account:select-portable",

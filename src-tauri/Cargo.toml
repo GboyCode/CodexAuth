@@ -1,6 +1,6 @@
 [package]
 name = "capyswitch"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2021"
 publish = false
 build = "build.rs"
@@ -51,13 +51,14 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["NSMenu
 objc2-service-management = "0.3"
 objc2-foundation = {version="0.3",default-features=false,features= ["NSAppleEventManager", "NSAppleEventDescriptor", "objc2-core-services"] }
 [target.'cfg(windows)'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["system-proxy"] }
 windows = { version = "0.62", features = [
     "ApplicationModel", "Management_Deployment", "Win32_Foundation",
     "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading",
     "Win32_System_WinRT", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell"
 ] }
 windows-sys = {version="0.61",features= ["Win32_Security_Cryptography", "Win32_Security_Credentials", "Win32_Foundation",
-    "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+    "Win32_Security_Authorization", "Win32_System_Registry", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 cogravity-core = { git = "https://github.com/keithligh/CoGravity.git", rev = "2753a89bfcf6fb0f2c5fa3d576f667a5ec1af64b" }
 winreg = "0.56"

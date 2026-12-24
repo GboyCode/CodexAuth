@@ -74,12 +74,21 @@ pub struct Login {
     dir: Option<tempfile::TempDir>,
     label: String,
     target: Option<String>,
+    manual_browser: bool,
     url: String,
     login_id: String,
     early: Vec<V>,
     step: u8,
 }
 impl Login {
+    pub fn link(&self) -> Result<V> {
+        if !self.busy() || self.status["state"] != "waiting" || ms() >= self.deadline {
+            return Err("登录链接已失效，请重新登录".into());
+        }
+        official(&self.url)?;
+        Ok(V::String(self.url.clone()))
+    }
+
     pub fn busy(&self) -> bool {
         self.dir.is_some()
     }
@@ -89,7 +98,12 @@ impl Core {
         self.worker("rpcWrite", json!([self.login.id, format!("{v}\n")]))?;
         Ok(())
     }
-    pub fn begin_login(&mut self, label: &str, target: Option<String>) -> Result<V> {
+    pub fn begin_login(
+        &mut self,
+        label: &str,
+        target: Option<String>,
+        manual_browser: bool,
+    ) -> Result<V> {
         if self.login.busy() || self.store.profile.isolated {
             return Err("已有正在进行的官方登录，或正在使用隔离环境。".into());
         }
@@ -105,6 +119,7 @@ impl Core {
         self.login = Login {
             dir: Some(dir),
             target,
+            manual_browser,
             id,
             deadline: ms() + 15000,
             label: label.trim().to_owned(),
@@ -130,8 +145,7 @@ impl Core {
         self.changed()
     }
     pub fn reopen(&self) -> Result<V> {
-        official(&self.login.url)?;
-        self.dialog("open", json!([self.login.url]))?;
+        self.dialog("open", json!([self.login.link()?]))?;
         Ok(self.login.status.clone())
     }
     pub fn login_line(&mut self, line: &str) -> Result<()> {
@@ -178,7 +192,9 @@ impl Core {
             .map(|pos| self.store.rows()[pos]["displayName"].clone());
         self.login.status =
             json!({"state":"waiting","canCancel":true,"canOpen":true,"reauthLabel":label});
-        let _ = self.reopen();
+        if !self.login.manual_browser {
+            let _ = self.reopen();
+        }
         self.changed();
         for p in std::mem::take(&mut self.login.early) {
             if p["loginId"] == self.login.login_id {
@@ -227,5 +243,30 @@ impl Core {
         };
         self.changed();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn login_link_requires_a_pending_unexpired_official_login() {
+        let mut login = Login {
+            dir: Some(tempfile::tempdir().unwrap()),
+            status: json!({"state":"waiting"}),
+            deadline: ms() + 300000,
+            url: "https://auth.openai.com/example".into(),
+            ..Default::default()
+        };
+        assert_eq!(login.link().unwrap(), login.url);
+        login.status = json!({"state":"cancelled"});
+        assert!(login.link().is_err());
+        login.status = json!({"state":"waiting"});
+        login.deadline = ms();
+        assert!(login.link().is_err());
+        login.deadline = ms() + 300000;
+        login.url = "https://example.org/".into();
+        assert!(login.link().is_err());
     }
 }

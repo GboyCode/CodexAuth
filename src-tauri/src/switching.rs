@@ -239,7 +239,7 @@ impl Core {
             return Err("当前登录已改变，已停止操作。".into());
         }
         if !active {
-            return self.begin_login("", Some(id.to_owned())).map(|_| ());
+            return self.begin_login("", Some(id.to_owned()), false).map(|_| ());
         }
         self.store.writable()?;
         self.stop_client(false)?;

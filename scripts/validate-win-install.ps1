@@ -85,6 +85,30 @@ if ($blocked.ExitCode -eq 0 -or (Get-Content -Raw -LiteralPath $originalExe) -ne
     throw 'CapySwitch did not protect the existing CodexAuth folder.'
 }
 
+$otherDir = Join-Path $env:RUNNER_TEMP 'Other application'
+New-Item -ItemType Directory -Path $otherDir | Out-Null
+$foreign = Join-Path $otherDir 'uninstall.exe'
+Set-Content -LiteralPath $foreign -Value 'another application' -NoNewline
+$blocked = Start-Process $installer -ArgumentList "/S /D=$otherDir" -Wait -PassThru
+if ($blocked.ExitCode -eq 0 -or (Get-Content -Raw -LiteralPath $foreign) -ne 'another application' -or
+    (Test-Path "$otherDir\CapySwitch.exe") -or (Test-Path $registration)) {
+    throw 'Setup replaced an unrelated uninstaller.'
+}
+
+# The chosen folder can contain unrelated files before the first installation.
+New-Item -ItemType Directory -Path "$destination\User files\Nested" -Force | Out-Null
+$keepFiles = @("$destination\keep.txt", "$destination\User files\Nested\example.dat")
+foreach ($file in $keepFiles) {
+    Set-Content -LiteralPath $file -Value 'preserve this file' -NoNewline
+}
+function Assert-UnrelatedFiles {
+    foreach ($file in $keepFiles) {
+        if ((Get-Content -LiteralPath $file -Raw) -cne 'preserve this file') {
+            throw 'Setup or removal changed an unrelated file.'
+        }
+    }
+}
+
 New-Item -ItemType Directory -Path "$store\accounts" -Force | Out-Null
 $index = "$store\accounts.json"
 $blob = "$store\accounts\sentinel.dpapi"
@@ -114,6 +138,7 @@ foreach ($lang in @('en', 'zh-CN')) {
     }
     $before = (Get-FileHash $index).Hash
     Invoke-Setup $installer $options
+    Assert-UnrelatedFiles
     if ((Get-Item $registration).GetValue('') -ne $destination -or !(Test-Path $exe)) { throw 'Lost custom path' }
     if ($lang -eq 'en') { Test-PlanCallback }
     if ((Get-FileHash $index).Hash -ne $before -or (Get-FileHash $blob).Hash -ne $original) { throw 'Setup edited account data' }
@@ -145,9 +170,11 @@ foreach ($lang in @('en', 'zh-CN')) {
 
 $before = (Get-FileHash $index).Hash
 Invoke-Setup $installer '/S'
+Assert-UnrelatedFiles
 if ((Get-Item $setup).GetValue('PendingLanguage')) { throw 'Silent update reset the language' }
 Invoke-Setup "$destination\uninstall.exe" '/S'
-if (Test-Path $exe) { throw 'Uninstall left the executable behind' }
+Assert-UnrelatedFiles
+if ((Test-Path $exe) -or (Test-Path "$destination\uninstall.exe")) { throw 'Uninstall left program files behind' }
 if ((Get-FileHash $index).Hash -ne $before -or (Get-FileHash $blob).Hash -ne $original) { throw 'Lost account data' }
 
 if (!(Test-Path "$newGravity\vault.json") -or (Get-FileHash "$oldGravity\vault.json").Hash -ne $oldHash) {
