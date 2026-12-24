@@ -1236,7 +1236,8 @@ impl Core {
             .setting("autoSwitchCountdownSeconds")
             .as_u64()
             .filter(|n| (1..=300).contains(n))
-            .unwrap_or(30);
+            // Zero disables the Codex countdown only.
+            .unwrap_or(5);
         let restart = self.store.setting("restartAfterSwitch") != false;
         let details = json!({
             "provider": "antigravity",
@@ -1267,7 +1268,7 @@ impl Core {
         let show = w.deadline.is_none();
         if show {
             w.deadline = Some(
-                Instant::now() + Duration::from_secs(w.details["seconds"].as_u64().unwrap_or(30)),
+                Instant::now() + Duration::from_secs(w.details["seconds"].as_u64().unwrap_or(5)),
             );
             w.last = ms();
         }

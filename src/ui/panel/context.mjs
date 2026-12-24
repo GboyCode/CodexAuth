@@ -81,6 +81,7 @@ export const els = {
   restartAfterSwitch: document.querySelector("#restartAfterSwitch"),
   tokenKeepAlive: document.querySelector("#tokenKeepAlive"),
   autoRefreshQuota: document.querySelector("#autoRefreshQuota"),
+  switchOnExhaustion: document.querySelector("#switchOnExhaustion"),
   autoSwitchOnLimit: document.querySelector("#autoSwitchOnLimit"),
   autoSwitchCountdownSeconds: document.querySelector("#autoSwitchCountdownSeconds"),
   countdownDecrease: document.querySelector("#countdownDecrease"),

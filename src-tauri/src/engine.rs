@@ -53,6 +53,7 @@ impl Engine {
         ) || (op == "settings:update"
             && [
                 "autoSwitchOnLimit",
+                "switchOnExhaustion",
                 "autoResetOnWeeklyLimit",
                 "restartAfterSwitch",
             ]
@@ -342,6 +343,9 @@ impl Core {
                 return Ok(V::Null);
             }
             "settings:update" => self.update_settings(a[0].clone())?,
+            "settings:resume" => {
+                self.update_settings(json!({"resumeOnSwitch":a[0].as_bool().ok_or("无效设置")?}))?
+            }
             "bounds" => {
                 self.update_settings(a[0].clone())?;
                 self.menu()?;

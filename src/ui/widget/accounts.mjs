@@ -1,3 +1,4 @@
+import { renderResume, wireResume } from "../shared/resume.mjs";
 import { api, createAccountList, identityLabel, node, q, setText, t } from "../shared/ui.mjs";
 import { els, showToast, widgetState } from "./context.mjs";
 import { queueAccountListOverflowUpdate } from "./layout.mjs";
@@ -71,6 +72,7 @@ export function patchWidgetAccount({ id, patch }) {
 
 export function renderAccounts(snapshot) {
   widgetState.snapshot = snapshot;
+  renderResume(snapshot);
   updateRows(snapshot.accounts);
   els.accountList.querySelector(".empty")?.remove();
   queueAccountListOverflowUpdate();
@@ -86,6 +88,8 @@ export function renderAccounts(snapshot) {
 }
 
 export function wireRows(refresh) {
+  const resume = document.getElementById("resumeTasks");
+  wireResume(renderAccounts, showToast);
   async function switchAccount(accountId, button) {
     destroyAccountPopover();
     const previous = button.textContent;
@@ -94,9 +98,7 @@ export function wireRows(refresh) {
     button.disabled = true;
     const restartAfterSwitch = widgetState.snapshot?.settings?.restartAfterSwitch !== false;
     try {
-      const resume = document.getElementById("resumeTasks");
       const options = resume.checked ? { restartCodex: true, resumeTasks: true } : { restartCodex: restartAfterSwitch };
-      resume.checked = false;
       const result = await api.switchAccount(accountId, options);
       if (result?.canceled) {
         button.textContent = previous;

@@ -17,8 +17,6 @@ export function wireAccountActions({ render, refresh }) {
     await withAction(button, t("切换中"), async () => {
       const resume = document.getElementById("resumeTasks");
       const options = resume.checked ? { restartCodex: true, resumeTasks: true } : { restartCodex: els.restartAfterSwitch.checked };
-      resume.checked = false;
-      resume.dispatchEvent(new Event("change"));
       const snapshot = await api.switchAccount(account.id, options);
       if (snapshot?.canceled) return;
       render(snapshot);

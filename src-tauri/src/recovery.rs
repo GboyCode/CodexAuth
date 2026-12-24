@@ -11,6 +11,7 @@ use std::{
     sync::atomic::Ordering,
     time::{Duration, Instant},
 };
+mod quota_first;
 const PATH: &str = "auto-recovery.json";
 const UNKNOWN: &str = "未能确认账号或任务状态，已暂缓自动切换。";
 const NO_BACKUP: &str =
@@ -28,7 +29,8 @@ struct Candidate {
 }
 struct Warning {
     source: String,
-    target: Candidate,
+    // A quota-first countdown starts before querying any standby account.
+    target: Option<Candidate>,
     batch: V,
     details: V,
     deadline: Option<Instant>,
@@ -44,6 +46,7 @@ pub struct Recovery {
     // An unreadable live check is not proof of depletion. Cool it down
     // briefly so a broken candidate cannot monopolize every countdown.
     check_after: std::collections::HashMap<String, i64>,
+    waiting_for_standby: Option<String>,
     #[cfg(test)]
     quotas: Option<V>,
     #[cfg(all(test, windows))]
@@ -130,7 +133,7 @@ fn manual_jobs(jobs: Vec<V>, handled: &V) -> Vec<V> {
 }
 
 fn fallback_jobs(p: &V, q: &V) -> Option<V> {
-    if quota::available(q) != Some(false) {
+    if quota_first::resume_available(p, q) != Some(false) {
         return None;
     }
     let jobs: Vec<_> = p["jobs"]
@@ -217,9 +220,15 @@ fn parse(s: Option<String>) -> Result<V> {
     if !p.is_null()
         && (!p.is_object()
             || !p["jobs"].as_array().is_some_and(|a| {
-                !a.is_empty()
-                    && a.iter()
-                        .all(|j| j["threadId"].is_string() && j["turnId"].is_string())
+                (p["quotaFirst"] == true
+                    && p["manual"] != true
+                    && a.is_empty()
+                    && p["sourceId"].is_string()
+                    && p["targetId"].is_string()
+                    && p["cutoff"].is_i64())
+                    || !a.is_empty()
+                        && a.iter()
+                            .all(|j| j["threadId"].is_string() && j["turnId"].is_string())
             }))
     {
         return Err(UNKNOWN.into());
@@ -263,6 +272,7 @@ impl Core {
             let _ = self.ui("destroy", json!([]));
         }
         self.recovery.retry = 0;
+        self.recovery.waiting_for_standby = None;
         if !self.recovery.journal["pending"].is_null() {
             self.recovery.journal["pending"] = V::Null;
             self.persist()?
@@ -279,7 +289,7 @@ impl Core {
         let show = w.deadline.is_none();
         if show {
             w.deadline = Some(
-                Instant::now() + Duration::from_secs(w.details["seconds"].as_u64().unwrap_or(30)),
+                Instant::now() + Duration::from_secs(w.details["seconds"].as_u64().unwrap_or(5)),
             );
             w.last = ms()
         }
@@ -295,6 +305,11 @@ impl Core {
         };
         let _ = self.ui("destroy", json!([]));
         remember(&mut self.recovery.journal, &w.batch)?;
+        if w.details["quotaFirst"] == true {
+            // A still-empty account must not immediately reopen the popup.
+            self.recovery.journal["dismissedLimit"] = self.limit_key(&w.source)?;
+        }
+        self.recovery.waiting_for_standby = None;
         self.recovery.journal["pending"] = V::Null;
         self.persist()?;
         self.status("watching", "已取消本次自动切换。");
@@ -403,7 +418,8 @@ impl Core {
         self.recovery.check_after.retain(|_, until| *until > now);
         // An explicit manual resume authorizes fallback for this batch only.
         // It never grants permission to spend a reset credit.
-        let allow_reset = !self.recovery.manual()
+        let allow_reset = !self.quota_first_enabled()
+            && !self.recovery.manual()
             && cfg!(windows)
             && self.store.setting("autoResetOnWeeklyLimit") == true;
         let mut rows = vec![];
@@ -503,7 +519,15 @@ impl Core {
         if source.is_empty() {
             return Ok(());
         }
+        if self.quota_first_enabled() && self.watch_quota(&source)? {
+            return Ok(());
+        }
         let mut list = self.scan_jobs(self.cutoff()?, jobs::Scan::Automatic)?;
+        if self.quota_first_enabled() {
+            // Only explicit sign-in failures use the protected task-based
+            // path. A near-empty estimate is not a confirmed exhaustion.
+            list.retain(|job| job["authRevoked"] == true);
+        }
         list.retain(|j| {
             !self.recovery.journal["handled"]
                 .as_array()
@@ -564,12 +588,7 @@ impl Core {
         };
         self.assert_active(&source)?;
         self.validate_batch(&batch)?;
-        let seconds = self
-            .store
-            .setting("autoSwitchCountdownSeconds")
-            .as_u64()
-            .filter(|n| (1..=300).contains(n))
-            .unwrap_or(30);
+        let seconds = self.countdown_seconds(!target.credit.is_null());
         if self.gravity_auto.counting() {
             return Ok(());
         }
@@ -581,15 +600,19 @@ impl Core {
             "usesReset":!target.credit.is_null(), "authRevoked":revoked, "seconds":seconds,
             "fallback":fallback, "manual":self.recovery.manual(), "recent":cfg!(windows)
         });
-        self.ui("countdown", json!([]))?;
-        self.recovery.warning = Some(Warning {
+        let warning = Warning {
             source,
-            target,
+            target: Some(target),
             batch,
             details,
             deadline: None,
             last: ms(),
-        });
+        };
+        if seconds == 0 {
+            return self.finish_warning(warning);
+        }
+        self.ui("countdown", json!([]))?;
+        self.recovery.warning = Some(warning);
         self.status(
             "countdown",
             if fallback {
@@ -659,13 +682,23 @@ impl Core {
             )?;
             return Ok(());
         }
+        let warning = self.recovery.warning.take().ok_or(UNKNOWN)?;
+        self.ui("destroy", json!([]))?;
+        self.finish_warning(warning)
+    }
+
+    fn finish_warning(&mut self, warning: Warning) -> Result<()> {
         let Warning {
             source,
             target,
             batch,
+            details,
             ..
-        } = self.recovery.warning.take().ok_or(UNKNOWN)?;
-        self.ui("destroy", json!([]))?;
+        } = warning;
+        if details["quotaFirst"] == true {
+            return self.finish_quota_switch(&source, batch);
+        }
+        let target = target.ok_or(UNKNOWN)?;
         self.confirm_source(&source, &batch, !target.credit.is_null())?;
         self.validate_batch(&batch)?;
         let id = &target.id;
@@ -710,20 +743,36 @@ impl Core {
         self.assert_active(&source)?;
         self.validate_batch(&batch)?;
         let retry = retry_at(&self.store.rows()[self.store.pos(&source)?]["quotaSnapshot"]);
+        self.commit_recovery(&source, id, &batch, retry, use_reset, false)
+    }
+
+    fn commit_recovery(
+        &mut self,
+        source: &str,
+        id: &str,
+        batch: &V,
+        retry: i64,
+        use_reset: bool,
+        quota_first: bool,
+    ) -> Result<()> {
         let cutoff = self.cutoff()?;
         let previous = self.recovery.journal.clone();
         let j = &mut self.recovery.journal;
         j["pending"] = pending_switch(
             &j["pending"],
-            &source,
+            source,
             id,
-            &batch,
+            batch,
             self.store.setting("autoSwitchEnabledAt"),
             cutoff,
             use_reset,
         );
-        remember(j, &batch)?;
-        j["excluded"][&source] = json!({"confirmedAt":ms(),"retryAt":retry});
+        if quota_first {
+            j["pending"]["quotaFirst"] = json!(true);
+            j["pending"]["closedAt"] = previous["pending"]["closedAt"].clone();
+        }
+        remember(j, batch)?;
+        j["excluded"][source] = json!({"confirmedAt":ms(),"retryAt":retry});
         self.persist()?;
         if let Err(e) = self.restart_for_recovery(id) {
             // A conflict can appear after the countdown. If closing has not
@@ -754,6 +803,12 @@ impl Core {
         let p = &mut self.recovery.journal["pending"];
         p["stage"] = json!("switched");
         p["createdAt"] = json!(ms());
+        if p["quotaFirst"] == true && p["closedAt"].is_null() {
+            // Bound post-restart discovery to the previous login, even
+            // through further switches when a standby also proves empty.
+            let i = self.store.pos(target)?;
+            p["closedAt"] = json!(time(&self.store.rows()[i]["lastSwitchedAt"]));
+        }
         if retry {
             p["retryLaunch"] = json!(true);
         }
@@ -909,6 +964,9 @@ impl Core {
             return Err(crate::Fail::new("RECOVERY_WAIT", OPEN_CLIENT));
         }
         let list = p["jobs"].as_array().ok_or(UNKNOWN)?;
+        if p["quotaFirst"] == true && list.is_empty() {
+            return self.after_quota_switch(&p);
+        }
         let Some(i) = list
             .iter()
             .position(|j| !matches!(text(&j["phase"]), "done" | "skipped" | "uncertain"))
@@ -925,7 +983,7 @@ impl Core {
         let thread = text(&j["threadId"]);
         let phase = text(&j["phase"]);
         if phase == "waiting" {
-            let q = self.recovery_quota(id)?;
+            let q = self.resume_limits(id, &p)?;
             self.assert_active(id)?;
             if let Some(batch) = fallback_jobs(&p, &q) {
                 if !excluded(
@@ -936,9 +994,12 @@ impl Core {
                         json!({"confirmedAt":ms(),"retryAt":retry_at(&q)});
                     self.persist()?;
                 }
+                if p["quotaFirst"] == true && self.quota_first_enabled() {
+                    return self.begin_quota_switch(id, batch);
+                }
                 return self.warn_switch(id.to_owned(), batch);
             }
-            if quota::available(&q) != Some(true) {
+            if quota_first::resume_available(&p, &q) != Some(true) {
                 return Err(UNKNOWN.into());
             }
             #[cfg(windows)]
@@ -980,9 +1041,9 @@ impl Core {
                 "skipped"
             } else if matches!(text(&turn["status"]), "failed" | "interrupted") {
                 if let Some(retry) = self.quota_rejection(j, &turn)? {
-                    let q = self.recovery_quota(id)?;
+                    let q = self.resume_limits(id, &p)?;
                     self.assert_active(id)?;
-                    if quota::available(&q) == Some(false) {
+                    if quota_first::resume_available(&p, &q) == Some(false) {
                         let mut updated = self.recovery.journal.clone();
                         remember(&mut updated, &json!([retry]))?;
                         updated["pending"]["rejectedTurn"] = json!(jobs::id(&retry));
@@ -1076,13 +1137,16 @@ impl Core {
             self.recovery.retry = ms()
                 + if pending {
                     5000
+                } else if self.quota_first_enabled() {
+                    3000
                 } else if waiting {
                     10000
                 } else {
                     60000
                 };
             let starting = self.recovery.journal["pending"]["stage"] == "switched"
-                && self.recovery.journal["pending"]["jobs"][0]["phase"] == "waiting";
+                && (self.recovery.journal["pending"]["jobs"][0]["phase"] == "waiting"
+                    || self.recovery.journal["pending"]["quotaFirst"] == true);
             let message = if waiting {
                 &e.message
             } else if starting {
@@ -1406,7 +1470,7 @@ mod replay {
         core.recovery.retry = 0;
         core.recover_tick();
         let warning = core.recovery.warning.as_ref().unwrap();
-        assert_eq!(warning.target.id, "c");
+        assert_eq!(warning.target.as_ref().unwrap().id, "c");
         assert_eq!(warning.batch, batch);
         core.recovery.quotas.as_mut().unwrap()["b"] = available;
         assert!(core.confirm_source("b", &batch, false).is_err());
@@ -1458,12 +1522,12 @@ mod replay {
         assert_eq!(fs::read_to_string(home.join("auth.json")).unwrap(), auth);
         core.recovery.warning = Some(Warning {
             source: "dest".into(),
-            target: Candidate {
+            target: Some(Candidate {
                 id: "alt".into(),
                 fingerprint: "synthetic".into(),
                 remaining: None,
                 credit: V::Null,
-            },
+            }),
             batch: json!([{"threadId":"t","turnId":"second"}]),
             details: json!({"seconds":10}),
             deadline: None,
@@ -1483,6 +1547,7 @@ mod replay {
 #[cfg(all(test, windows))]
 mod manual_replay {
     mod background;
+    mod quick;
     mod recent;
     use super::*;
     use crate::{engine::Profile, tests::auth, windows_bridge::SimulatedDesktop};
@@ -1622,7 +1687,7 @@ mod manual_replay {
 
     fn expire(core: &mut Core, target: &str) {
         let warning = core.recovery.warning.as_ref().expect("countdown");
-        assert_eq!(warning.target.id, target);
+        assert_eq!(warning.target.as_ref().unwrap().id, target);
         let details = core.ready_countdown().unwrap();
         assert_eq!(details["taskCount"], 1);
         assert_eq!(details["usesReset"], false);

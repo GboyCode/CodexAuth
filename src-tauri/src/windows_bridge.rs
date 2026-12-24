@@ -251,8 +251,12 @@ impl Core {
         let (anchor, mut unseen) = metadata(self, strict)?;
         let bridge = Bridge::connect(self)?;
         let list = bridge.call("list_threads", json!({"limit":50}), &anchor, None)?;
-        if matches!(scan, jobs::Scan::Automatic) {
-            return interruptions::discover(&bridge, &list, &anchor, cutoff);
+        if let jobs::Scan::Automatic | jobs::Scan::ClosedAt(_) = scan {
+            let until = match scan {
+                jobs::Scan::ClosedAt(t) => t,
+                _ => i64::MAX,
+            };
+            return interruptions::discover(&bridge, &list, &anchor, cutoff, until);
         }
         check_list(&list, &mut unseen)?;
         let pending = &self.recovery.journal["pending"];
@@ -320,7 +324,17 @@ impl Core {
         Ok(turn)
     }
     pub fn automatic_stop(&mut self, source: &str) -> Result<()> {
-        self.validate_batch(&self.recovery.journal["pending"]["jobs"])?;
+        let pending = &self.recovery.journal["pending"];
+        if pending["quotaFirst"] == true {
+            if !self.quota_first_enabled()
+                || pending["manual"] == true
+                || pending["stage"] != "switching"
+            {
+                return Err(BUSY.into());
+            }
+        } else {
+            self.validate_batch(&pending["jobs"])?;
+        }
         self.assert_active(source)?;
         self.check_recovery_restart()?;
         self.assert_active(source)?;

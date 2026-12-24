@@ -11,9 +11,12 @@ function render(state) {
   lastState = state;
   seconds.textContent = state.seconds;
   const recent = state.provider === "codex" && state.recent && state.taskCount === 1;
-  const showTarget = state.provider === "codex" && (state.fallback || recent);
+  const showTarget = state.provider === "codex" && (state.quotaFirst || state.fallback || recent);
   document.querySelector("#fallbackInfo").hidden = !showTarget;
-  if (showTarget) {
+  if (state.quotaFirst) {
+    document.querySelector("#fallbackTarget").textContent = t("将核验备用账号");
+    document.querySelector("#fallbackCount").textContent = t("任务可能中断");
+  } else if (showTarget) {
     document.querySelector("#fallbackTarget").textContent = t("下一账号 {0}", state.targetLabel);
     const left = state.remainingPercent;
     document.querySelector("#fallbackCount").textContent = Number.isInteger(left) && left >= 0 && left <= 100
@@ -33,6 +36,12 @@ function render(state) {
     return;
   }
   if (badge) badge.textContent = t("重启 Codex");
+  if (state.quotaFirst) {
+    title.textContent = state.fallback ? t("额度不足，继续换号") : t("额度已用尽，准备换号");
+    document.querySelector("#countdownAction").textContent = t("秒后检查并换号");
+    card.title = t("核实有可用账号后重启 Codex，不等待其他任务结束。运行中的任务可能中断。");
+    return;
+  }
   title.textContent = state.usesReset
     ? t("将使用 1 张重置卡")
     : state.authRevoked

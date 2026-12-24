@@ -73,7 +73,7 @@ pub fn config(s: &str) -> Result<String> {
     }
 }
 pub fn defaults() -> V {
-    json!({"language":"zh-CN","quotaMode":"local","trayQuotaMode":"follow","lastProvider":"codex","launchAtLogin":false,"restartAfterSwitch":true,"autoRefreshQuota":true,"tokenKeepAlive":true,"autoSwitchOnLimit":false,"autoSwitchCountdownSeconds":30,"autoResetOnWeeklyLimit":false,"autoSwitchEnabledAt":null,"widgetBounds":null,"recoveryCountdownPosition":null})
+    json!({"language":"zh-CN","quotaMode":"local","trayQuotaMode":"follow","lastProvider":"codex","launchAtLogin":false,"restartAfterSwitch":true,"autoRefreshQuota":true,"tokenKeepAlive":true,"autoSwitchOnLimit":false,"switchOnExhaustion":false,"resumeOnSwitch":false,"autoSwitchCountdownSeconds":5,"autoResetOnWeeklyLimit":false,"autoSwitchEnabledAt":null,"widgetBounds":null,"recoveryCountdownPosition":null})
 }
 pub struct Store {
     pub profile: Profile,
@@ -256,9 +256,9 @@ impl Store {
             }
             if !settings["autoSwitchCountdownSeconds"]
                 .as_u64()
-                .is_some_and(|x| (1..=300).contains(&x))
+                .is_some_and(|x| x <= 300)
             {
-                settings["autoSwitchCountdownSeconds"] = json!(30)
+                settings["autoSwitchCountdownSeconds"] = json!(5)
             }
             if settings["autoSwitchOnLimit"] == true
                 && !settings["autoSwitchEnabledAt"]

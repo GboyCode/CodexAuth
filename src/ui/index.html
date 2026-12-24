@@ -119,9 +119,9 @@
         </section>
         <div class="action-hint switch-options">
           <span id="switchEffect" data-i18n="切换账号将重启 Codex">切换账号将重启 Codex</span>
-          <label class="resume-option" data-i18n-title="仅本次。重启 Codex，继续最近 30 分钟内因额度用尽或登录失效中断的任务。若额度不足，将倒计时切换到其他可用账号。" title="仅本次。重启 Codex，继续最近 30 分钟内因额度用尽或登录失效中断的任务。若额度不足，将倒计时切换到其他可用账号。">
+          <label class="resume-option" data-i18n-title="记住此选择。手动换号时重启 Codex，仅续做最近 30 分钟内因额度耗尽或登录失效而中断的任务。" title="记住此选择。手动换号时重启 Codex，仅续做最近 30 分钟内因额度耗尽或登录失效而中断的任务。">
             <input type="checkbox" id="resumeTasks" autocomplete="off" />
-            <span data-i18n="本次换号后续任务">本次换号后续任务</span>
+            <span data-i18n="换号后自动续做">换号后自动续做</span>
           </label>
         </div>
         <div class="account-list scrolling-cards" id="accountList" role="region" aria-labelledby="savedAccountsTitle" tabindex="0"></div>
@@ -372,28 +372,31 @@
             <p id="loginItemStatus" class="small-copy" role="status"></p>
           </div>
           <label class="toggle-row"><span><span data-i18n="额度用尽时自动切换">额度用尽时自动切换</span><small class="setting-note" data-i18n="Codex 自动切号并续任务；Antigravity 额度归零时核验备用账号，倒计时后切换（不续任务）">Codex 自动切号并续任务；Antigravity 额度归零时核验备用账号，倒计时后切换（不续任务）</small></span><input id="autoSwitchOnLimit" type="checkbox" aria-describedby="recentResumeHelp autoSwitchHelp" /></label>
-          <p id="recentResumeHelp" data-windows-only class="small-copy" data-i18n="Windows 自动查找最近因额度或登录失效中断的本机任务，包含后台任务。等其他任务结束，核实备用账号额度后再重启 Codex，回到原会话继续。手动续做只检查“最近”首条。">Windows 自动查找最近因额度或登录失效中断的本机任务，包含后台任务。等其他任务结束，核实备用账号额度后再重启 Codex，回到原会话继续。手动续做只检查“最近”首条。</p>
+          <label data-windows-only class="toggle-row"><span><span data-i18n="额度耗尽即换号">额度耗尽即换号</span><small class="setting-note" id="switchOnExhaustionHelp" data-i18n="核实有可用账号后重启 Codex，不等待其他任务结束。运行中的任务可能中断。">核实有可用账号后重启 Codex，不等待其他任务结束。运行中的任务可能中断。</small></span><input id="switchOnExhaustion" type="checkbox" aria-describedby="switchOnExhaustionHelp" /></label>
+          <label class="toggle-row"><span><span data-i18n="手动换号后自动续做">手动换号后自动续做</span><small class="setting-note" data-i18n="记住选择，主窗口、悬浮窗和托盘同步生效。">记住选择，主窗口、悬浮窗和托盘同步生效。</small></span><input id="resumeOnSwitch" type="checkbox" aria-describedby="recentResumeHelp" /></label>
+          <p id="recentResumeHelp" data-windows-only class="small-copy" data-i18n="自动续做只处理最近一次因额度或登录失效中断的本机任务，包含后台任务。手动续做只检查“最近”首条。">自动续做只处理最近一次因额度或登录失效中断的本机任务，包含后台任务。手动续做只检查“最近”首条。</p>
           <div class="countdown-setting">
             <label for="autoSwitchCountdownSeconds" data-i18n="切换倒计时">切换倒计时</label>
             <div class="countdown-controls">
               <div class="countdown-input">
                 <button id="countdownDecrease" type="button" data-i18n-aria-label="减少 1 秒" aria-label="减少 1 秒">−</button>
-                <input id="autoSwitchCountdownSeconds" type="number" inputmode="numeric" min="1" max="300" step="1" value="30" required title="1–300 秒" data-i18n-title="1–300 秒" aria-describedby="countdownHelp" />
+                <input id="autoSwitchCountdownSeconds" type="number" inputmode="numeric" min="0" max="300" step="1" value="5" required title="0–300 秒" data-i18n-title="0–300 秒" aria-describedby="countdownRule countdownHelp" />
                 <span data-i18n="秒">秒</span>
                 <button id="countdownIncrease" type="button" data-i18n-aria-label="增加 1 秒" aria-label="增加 1 秒">+</button>
               </div>
               <button id="countdownConfirm" class="countdown-confirm" type="button" data-i18n="确定">确定</button>
             </div>
           </div>
+          <p id="countdownRule" class="small-copy" data-i18n="0–300 秒。设为 0 时 Codex 直接换号，无法取消。使用重置卡或切换 Antigravity 时，0 按 5 秒处理。">0–300 秒。设为 0 时 Codex 直接换号，无法取消。使用重置卡或切换 Antigravity 时，0 按 5 秒处理。</p>
           <p id="countdownHelp" class="small-copy countdown-help" role="status" hidden></p>
           <label data-windows-only class="toggle-row reset-card-setting"><span><span data-i18n="自动使用重置卡">自动使用重置卡</span><span data-windows-only class="codex-only-tag" data-i18n="仅 Codex">仅 Codex</span><small id="autoResetHelp" class="setting-note" data-i18n="无可用账号时，消耗一张卡">无可用账号时，消耗一张卡</small></span><input id="autoResetOnWeeklyLimit" type="checkbox" /></label>
           <p id="autoRecoveryStatus" class="small-copy" role="status"></p>
           <details class="local-diagnostics settings-rules">
             <summary data-i18n="切换规则">切换规则</summary>
-            <p id="autoSwitchHelp" class="small-copy" data-i18n="倒计时内可取消。Codex 切换后重启并继续原任务。Antigravity 切换前会核验备用账号的额度，切换后需手动继续任务。">倒计时内可取消。Codex 切换后重启并继续原任务。Antigravity 切换前会核验备用账号的额度，切换后需手动继续任务。</p>
+            <p id="autoSwitchHelp" class="small-copy" data-i18n="倒计时内可取消。关闭“额度耗尽即换号”时会等待其他任务结束。Antigravity 只换号，任务需手动继续。">倒计时内可取消。关闭“额度耗尽即换号”时会等待其他任务结束。Antigravity 只换号，任务需手动继续。</p>
             <p class="small-copy" data-i18n="Codex 优先顺序：Plus → 有五小时限制的 Business → 仅周额度的 Business → 限制不明确的 Business → 其他套餐。同类优先重置更近、剩余额度更多的账号；无记录账号在同类有重置记录的账号之后尝试。">Codex 优先顺序：Plus → 有五小时限制的 Business → 仅周额度的 Business → 限制不明确的 Business → 其他套餐。同类优先重置更近、剩余额度更多的账号；无记录账号在同类有重置记录的账号之后尝试。</p>
             <p class="small-copy" data-i18n="Antigravity 优先顺序：跳过缓存已耗尽的账号，优先选择有可用额度缓存且剩余更高的备用号，其次尝试尚无缓存的备用号。">Antigravity 优先顺序：跳过缓存已耗尽的账号，优先选择有可用额度缓存且剩余更高的备用号，其次尝试尚无缓存的备用号。</p>
-            <p class="small-copy" data-i18n="未重置且剩余不超过 2%，或已确认耗尽的账号会跳过；Codex 切换后会核验实际额度，其他本地任务运行时暂缓切换。手动暂停、目标预算用完或任务完成后不自动继续；取消后不重试同一次中断。">未重置且剩余不超过 2%，或已确认耗尽的账号会跳过；Codex 切换后会核验实际额度，其他本地任务运行时暂缓切换。手动暂停、目标预算用完或任务完成后不自动继续；取消后不重试同一次中断。</p>
+            <p class="small-copy" data-i18n="跳过剩余额度不超过 2% 的备用账号。换号后再次核实额度，若已耗尽则继续查找。已暂停、已完成或预算用完的任务不会续做。">跳过剩余额度不超过 2% 的备用账号。换号后再次核实额度，若已耗尽则继续查找。已暂停、已完成或预算用完的任务不会续做。</p>
             <p data-windows-only class="small-copy" data-i18n="用卡仅适用于 Codex 且需开启自动切换。所有账号均不可用时，为周额度耗尽的备用账号用卡，用卡前可取消。优先 Plus → 有五小时限制的 Business → 仅周额度的 Business；同类优先最早到期的卡。仅五小时额度用尽不用卡，结果未确认时暂停用卡。">用卡仅适用于 Codex 且需开启自动切换。所有账号均不可用时，为周额度耗尽的备用账号用卡，用卡前可取消。优先 Plus → 有五小时限制的 Business → 仅周额度的 Business；同类优先最早到期的卡。仅五小时额度用尽不用卡，结果未确认时暂停用卡。</p>
           </details>
         </section>

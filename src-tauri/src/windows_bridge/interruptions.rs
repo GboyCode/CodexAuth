@@ -61,7 +61,13 @@ fn index(home: &Path, cutoff: i64) -> Result<HashMap<String, IndexEntry>> {
     Ok(entries)
 }
 
-pub(super) fn discover(bridge: &Bridge<'_>, list: &V, anchor: &str, cutoff: i64) -> Result<Vec<V>> {
+pub(super) fn discover(
+    bridge: &Bridge<'_>,
+    list: &V,
+    anchor: &str,
+    cutoff: i64,
+    until: i64,
+) -> Result<Vec<V>> {
     if !list["threads"].is_array() {
         return Err(BUSY.into());
     }
@@ -119,7 +125,11 @@ pub(super) fn discover(bridge: &Bridge<'_>, list: &V, anchor: &str, cutoff: i64)
             } else {
                 (turn["completedAt"].as_f64().unwrap_or_default() * 1000.) as i64
             };
-            jobs.push((at, job));
+            // Ignore failures from the next login. Codex turn timestamps
+            // have second precision. Never replay an ambiguous boundary.
+            if until == i64::MAX || at < until / 1000 * 1000 {
+                jobs.push((at, job));
+            }
         }
     }
     // Stable ordering preserves the sidebar order for simultaneous failures.

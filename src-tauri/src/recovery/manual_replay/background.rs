@@ -1,7 +1,7 @@
 //! Regressions for background interruptions and live quota selection.
 use super::*;
 
-fn desktop(core: &Core) -> &SimulatedDesktop {
+pub(super) fn desktop(core: &Core) -> &SimulatedDesktop {
     core.recovery.desktop.as_ref().unwrap()
 }
 
@@ -9,12 +9,12 @@ fn local(id: &str) -> V {
     json!({"kind":"codex","id":id,"hostId":"local","status":"idle","updatedAt":ms()/1000})
 }
 
-fn failed(id: &str, seconds_ago: i64) -> V {
+pub(super) fn failed(id: &str, seconds_ago: i64) -> V {
     json!({"id":id,"status":"failed","completedAt":ms()/1000-seconds_ago,
         "error":{"message":"You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at 8:00 PM."}})
 }
 
-fn enable(core: &mut Core, target: &str, active_first: bool) {
+pub(super) fn enable(core: &mut Core, target: &str, active_first: bool) {
     let source = text(&core.store.index["activeAccountId"]).to_string();
     core.store
         .edit(|index| {
@@ -32,7 +32,7 @@ fn enable(core: &mut Core, target: &str, active_first: bool) {
     q[target]["authFingerprint"] = json!(hash(&auth("standby")));
 }
 
-fn behind(core: &Core) {
+pub(super) fn behind(core: &Core) {
     *desktop(core).recent.borrow_mut() = json!({"threads":[local("front"),local("demo")]});
     *desktop(core).turns.borrow_mut() = json!({
         "front":{"id":"finished","status":"completed","completedAt":ms()/1000-30},
@@ -40,7 +40,7 @@ fn behind(core: &Core) {
     });
 }
 
-fn retry(core: &mut Core) {
+pub(super) fn retry(core: &mut Core) {
     core.recovery.retry = 0;
     core.recover_tick();
 }

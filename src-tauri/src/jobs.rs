@@ -17,6 +17,8 @@ pub const BUSY: &str = "其他任务仍在运行、排队或状态未确认，�
 #[derive(Clone, Copy)]
 pub enum Scan<'a> {
     Automatic,
+    #[cfg(windows)]
+    ClosedAt(i64),
     Manual,
     Verify(&'a V),
 }

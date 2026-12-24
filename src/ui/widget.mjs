@@ -86,7 +86,6 @@ if (api.gravityAuthState) {
     gravity.setAttribute("aria-pressed", String(next));
     els.accountList.hidden = next;
     document.getElementById("resumeOption").hidden = next;
-    document.getElementById("resumeTasks").checked = false;
     els.gravityList.hidden = !next;
     els.currentIdentity.textContent = t("读取中");
     renderQuotaWindows(els, null, true);

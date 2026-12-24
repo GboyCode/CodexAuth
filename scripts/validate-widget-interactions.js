@@ -17,7 +17,7 @@ function installFixture() {
     },
   }));
   window.widgetFixture = {
-    snapshot: { accounts, current: { exists: true, email: "user5@example.com" } },
+    snapshot: { accounts, settings: { resumeOnSwitch: false }, current: { exists: true, email: "user5@example.com" } },
     orders: [],
     switches: [],
     logins: [],
@@ -27,6 +27,10 @@ function installFixture() {
     platform: "win32",
     gravityAuthState: async () => { throw new Error("Unexpected Antigravity lookup in Codex mode"); },
     getState: async () => fixture.snapshot,
+    saveResumePreference: async (enabled) => {
+      fixture.snapshot.settings.resumeOnSwitch = enabled;
+      return fixture.snapshot;
+    },
     getQuota: async options => { if (options?.online) fixture.onlineReads = (fixture.onlineReads || 0) + 1; return { quota: {} }; },
     getVersion: async () => "test",
     getWidgetTopmost: async () => ({ pinned: false }),
@@ -232,11 +236,13 @@ async function run() {
       const previousLabel = canceledButton.textContent;
       const resume = document.querySelector('#resumeTasks');
       resume.click();
+      await new Promise(resolve => setTimeout(resolve, 0));
       canceledButton.click();
-      check(!resume.checked && widgetFixture.options.resumeTasks && widgetFixture.options.restartCodex,
-        'resume is a one-shot option and requires restart');
+      check(resume.checked && widgetFixture.options.resumeTasks && widgetFixture.options.restartCodex,
+        'resume is remembered and requires restart');
       widgetFixture.finishSwitch({ canceled: true });
       await new Promise(resolve => setTimeout(resolve, 0));
+      check(resume.checked && widgetFixture.snapshot.settings.resumeOnSwitch, 'cancellation keeps the saved resume preference');
       check(!canceledButton.disabled && !canceledButton.hasAttribute('aria-busy') && canceledButton.textContent === previousLabel,
         'cancel must restore the switch button');
       check(!document.querySelector('#toast').classList.contains('show'), 'cancel must not show a success toast');
