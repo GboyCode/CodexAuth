@@ -1201,6 +1201,7 @@ code {
 .window-controls #windowClose:hover { background: #c42b1c; color: white; }
 .custom-titlebar body { padding-top: 32px; }
 .custom-titlebar .window-titlebar {
+  touch-action: none;
   position: fixed;
   z-index: 40;
   top: 0;

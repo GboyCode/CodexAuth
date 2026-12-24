@@ -82,12 +82,26 @@
       });
     };
     const toggle = () => invoke("window:toggle-maximize").then(sync);
-    bar.addEventListener("mousedown", (event) => {
-      if (event.button !== 0) return;
+    // Native dragging sends a caption press to Windows. Keep clicks entirely
+    // in the webview until the pointer actually moves with the button held.
+    let press = null;
+    bar.addEventListener("pointerdown", (event) => {
+      if (!event.isPrimary || event.button !== 0) return;
       event.preventDefault();
-      if (event.detail === 2) toggle();
-      else invoke("window:drag");
+      bar.setPointerCapture(event.pointerId);
+      press = { id: event.pointerId, x: event.clientX, y: event.clientY };
     });
+    bar.addEventListener("pointermove", (event) => {
+      if (press?.id !== event.pointerId || !(event.buttons & 1)) return;
+      if (Math.hypot(event.clientX - press.x, event.clientY - press.y) < 4) return;
+      press = null;
+      bar.releasePointerCapture(event.pointerId);
+      invoke("window:drag");
+    });
+    bar.addEventListener("lostpointercapture", (event) => {
+      if (press?.id === event.pointerId) press = null;
+    });
+    bar.addEventListener("dblclick", (event) => event.preventDefault());
     document.getElementById("windowMinimize").onclick = () => invoke("window:minimize");
     document.getElementById("windowClose").onclick = () => invoke("window:hide-main");
     maximize.onclick = restore.onclick = toggle;

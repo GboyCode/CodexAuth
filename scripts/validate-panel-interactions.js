@@ -320,7 +320,29 @@ async function checkBridge(init, output) {
       timeout: 30_000,
     });
     await bar.dblclick();
+    assert.deepEqual(await page.evaluate(() => ops), [], "title bar double-click must not drag or maximize");
+    await page.mouse.move(150, 16);
+    await page.mouse.down();
+    await page.mouse.move(151, 17);
+    await page.mouse.up();
+    assert.deepEqual(await page.evaluate(() => ops), [], "a slight wobble while clicking must not drag");
+    // Re-entering with the button down must not reuse the previous press.
+    await page.mouse.move(150, 42);
+    await page.mouse.down();
+    await page.mouse.move(180, 16);
+    await page.mouse.up();
+    assert.deepEqual(await page.evaluate(() => ops), [], "drag must start inside the title bar");
+    await page.mouse.down();
+    await page.mouse.move(200, 45);
+    await page.mouse.move(220, 16);
+    await page.mouse.up();
+    assert.deepEqual(await page.evaluate(() => ops), ["window:drag"], "one native drag per gesture");
+    await page.click("#windowMaximize");
+    await page.waitForSelector("#windowRestore");
+    await bar.locator("span").dblclick();
+    assert.equal(await page.evaluate(() => window.maximized), true, "double-click must not restore a maximized window");
     await page.click("#windowRestore");
+    await page.waitForSelector("#windowMaximize");
     await page.click("#windowMaximize");
     await page.waitForSelector("#windowRestore");
     await page.evaluate(() => { window.maximized = false; window.dispatchEvent(new Event("resize")); });
