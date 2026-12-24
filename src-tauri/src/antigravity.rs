@@ -3,7 +3,7 @@
 //!   swap via Windows Credential Manager or macOS Keychain, encrypted vault, and silent
 //!   `agy usage` quota reading).
 //!
-//! On Windows, legacy CoGravity profiles are read only to exclude their windows from main-app restarts.
+//! Windows restarts exclude custom user-data directories, including legacy CoGravity spaces.
 pub mod auth_flow;
 pub mod auto;
 pub mod cli;
@@ -12,8 +12,8 @@ pub mod tier;
 #[cfg(all(test, target_os = "macos"))]
 mod usage_tests;
 pub mod vault;
-#[cfg(windows)]
-use crate::store;
+#[cfg(any(windows, test))]
+mod win_desktop;
 use crate::{
     auth::{ms, text},
     crypto::Vault,
@@ -26,8 +26,6 @@ pub use auto::GravityAuto;
 use cogravity_core as co;
 #[cfg(target_os = "macos")]
 use security_framework::os::macos::keychain::{KeychainUserInteractionLock, SecKeychain};
-#[cfg(windows)]
-use serde::Deserialize;
 use serde_json::{json, Value as V};
 #[cfg(windows)]
 use std::{
@@ -46,18 +44,6 @@ use std::{
     time::{Duration, Instant},
 };
 #[cfg(windows)]
-use uuid::Uuid;
-
-#[cfg(windows)]
-#[derive(Deserialize, Debug)]
-pub struct Space {
-    pub id: Uuid,
-    pub name: String,
-    #[serde(default)]
-    pub archived: bool,
-}
-
-#[cfg(windows)]
 fn legacy_gravity_dir() -> Result<PathBuf> {
     let local = env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -66,36 +52,12 @@ fn legacy_gravity_dir() -> Result<PathBuf> {
     Ok(local.join("Coding Auth").join("Antigravity"))
 }
 
-#[cfg(windows)]
-fn load(root: &Path) -> Result<Vec<Space>> {
-    let data = store::read(&root.join("spaces.json"))?;
-    Ok(serde_json::from_str(data.as_deref().unwrap_or("[]"))?)
-}
-
 fn label(dir: &Path) -> Option<String> {
     let data = fs::read_to_string(dir.join("app_storage.json")).ok()?;
     let obj: V = serde_json::from_str(&data).ok()?;
     let name = obj["agy.onboarding.lastLoginUsername"].as_str()?.trim();
     (!name.is_empty() && name.len() <= 320 && !name.chars().any(char::is_control))
         .then(|| name.to_owned())
-}
-
-#[cfg(windows)]
-fn scan(root: &Path, spaces: &[Space], exe: &Path) -> co::ProcessScanSnapshot {
-    let profiles = spaces
-        .iter()
-        .filter(|s| !s.archived)
-        .map(|s| co::SpaceConfig {
-            id: s.id.to_string(),
-            name: s.name.clone(),
-            theme_id: String::new(),
-            share_skills_and_plugins: false,
-            has_desktop_shortcut: false,
-            last_healed_fingerprint: None,
-            created_at_epoch_s: 0,
-        })
-        .collect::<Vec<_>>();
-    co::scan_antigravity_processes(root, &profiles, Some(exe))
 }
 
 #[cfg(windows)]
@@ -119,12 +81,10 @@ fn launch_primary(app: &Path) -> Result<()> {
     Ok(())
 }
 
-fn is_primary_running(_root: &Path, exe: &Path) -> Result<bool> {
+fn is_primary_running(exe: &Path) -> Result<bool> {
     #[cfg(windows)]
     {
-        let legacy = legacy_gravity_dir()?;
-        let spaces = load(&legacy)?;
-        Ok(scan(&legacy, &spaces, exe).main_running)
+        win_desktop::running(exe)
     }
     #[cfg(target_os = "macos")]
     {
@@ -132,12 +92,10 @@ fn is_primary_running(_root: &Path, exe: &Path) -> Result<bool> {
     }
 }
 
-fn stop_primary(_root: &Path, exe: &Path) -> Result<()> {
+fn stop_primary(exe: &Path) -> Result<()> {
     #[cfg(windows)]
     {
-        let legacy = legacy_gravity_dir()?;
-        let spaces = load(&legacy)?;
-        auth_flow::stop_primary_antigravity(&legacy, &spaces, exe)
+        win_desktop::stop(exe)
     }
     #[cfg(target_os = "macos")]
     {
@@ -786,12 +744,9 @@ impl Core {
         }
         let cli_info = self.ensure_cli(force_cli);
         let exe = Self::resolve_gravity_exe();
-        // A corrupt legacy Space list prevents safe process control but
+        // An inconclusive process scan prevents safe restarts but
         // must not hide accounts or disable isolated quota checks.
-        let main_running = exe
-            .as_ref()
-            .map(|p| is_primary_running(&root, p))
-            .transpose();
+        let main_running = exe.as_ref().map(|p| is_primary_running(p)).transpose();
 
         let mut vault = vault::load(&root)?;
         if check_login {
@@ -959,7 +914,7 @@ impl Core {
             "gravity:restart" => {
                 let _ = self.cancel_gravity_countdown(false);
                 let exe = Self::resolve_gravity_exe().ok_or("未找到 Antigravity 桌面版。")?;
-                stop_primary(&root, &exe)?;
+                stop_primary(&exe)?;
                 launch_primary(&exe)?;
                 self.emit_gravity_changed();
                 Ok(json!({"ok": true}))
@@ -1005,7 +960,7 @@ impl Core {
         let exe = Self::resolve_gravity_exe();
         if restart {
             if let Some(ref exe_path) = exe {
-                stop_primary(&root, exe_path)?;
+                stop_primary(exe_path)?;
             }
         }
 

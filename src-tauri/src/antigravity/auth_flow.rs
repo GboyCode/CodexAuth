@@ -1,6 +1,4 @@
 //! Asynchronous `agy acp --login` paste-code sign-in manager and main-window restart helper.
-#[cfg(windows)]
-use super::Space;
 use super::{
     cli::{self, CliInfo},
     cred::{self, NativeCredential},
@@ -11,11 +9,9 @@ use crate::{
     engine::{Event, Sender},
     Result,
 };
-#[cfg(windows)]
-use cogravity_core as co;
 use serde_json::{json, Value as V};
 #[cfg(windows)]
-use std::{collections::HashSet, os::windows::process::CommandExt};
+use std::os::windows::process::CommandExt;
 use std::{
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
@@ -26,23 +22,6 @@ use std::{
     },
     thread,
     time::Duration,
-};
-#[cfg(windows)]
-use windows::{
-    core::{Owned, PWSTR},
-    Win32::{
-        Foundation::ERROR_NO_MORE_FILES,
-        System::{
-            Diagnostics::ToolHelp::{
-                CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
-                TH32CS_SNAPPROCESS,
-            },
-            Threading::{
-                OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-                PROCESS_QUERY_LIMITED_INFORMATION,
-            },
-        },
-    },
 };
 use zeroize::Zeroizing;
 
@@ -444,103 +423,6 @@ fn finish_login_background(
         usage: None,
         previous,
     })
-}
-
-#[cfg(windows)]
-fn process_image_path(pid: u32) -> Option<String> {
-    unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let owned = Owned::new(handle);
-        let mut buf = vec![0u16; 4096];
-        let mut size = buf.len() as u32;
-        QueryFullProcessImageNameW(
-            *owned,
-            PROCESS_NAME_WIN32,
-            PWSTR(buf.as_mut_ptr()),
-            &mut size,
-        )
-        .ok()?;
-        String::from_utf16(&buf[..size as usize]).ok()
-    }
-}
-
-/// Stops only the primary (non-isolated) Antigravity Desktop process tree(s),
-/// never touching isolated CoGravity space windows.
-#[cfg(windows)]
-pub fn stop_primary_antigravity(root: &Path, spaces: &[Space], exe: &Path) -> Result<()> {
-    let profiles = spaces
-        .iter()
-        .filter(|s| !s.archived)
-        .map(|s| co::SpaceConfig {
-            id: s.id.to_string(),
-            name: s.name.clone(),
-            theme_id: String::new(),
-            share_skills_and_plugins: false,
-            has_desktop_shortcut: false,
-            last_healed_fingerprint: None,
-            created_at_epoch_s: 0,
-        })
-        .collect::<Vec<_>>();
-    let live = co::scan_antigravity_processes(root, &profiles, Some(exe));
-    if !live.main_running {
-        return Ok(());
-    }
-    let isolated_roots: HashSet<u32> = live.spaces.values().map(|m| m.root_pid).collect();
-    let target_exe = exe.to_string_lossy().to_ascii_lowercase();
-
-    let mut all_matching: Vec<(u32, u32)> = Vec::new();
-    let mut matching_pids: HashSet<u32> = HashSet::new();
-    unsafe {
-        let snap = Owned::new(
-            CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
-                .map_err(|_| "无法检查 Antigravity 进程状态。")?,
-        );
-        let mut entry = PROCESSENTRY32W {
-            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        if Process32FirstW(*snap, &mut entry).is_ok() {
-            loop {
-                let end = entry
-                    .szExeFile
-                    .iter()
-                    .position(|&c| c == 0)
-                    .unwrap_or(entry.szExeFile.len());
-                let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
-                if name.eq_ignore_ascii_case("Antigravity.exe") {
-                    let matches_exe = process_image_path(entry.th32ProcessID)
-                        .is_some_and(|p| p.to_ascii_lowercase() == target_exe);
-                    if matches_exe {
-                        matching_pids.insert(entry.th32ProcessID);
-                        all_matching.push((entry.th32ProcessID, entry.th32ParentProcessID));
-                    }
-                }
-                match Process32NextW(*snap, &mut entry) {
-                    Ok(()) => {}
-                    Err(e) if e.code() == ERROR_NO_MORE_FILES.to_hresult() => break,
-                    Err(_) => break,
-                }
-            }
-        }
-    }
-
-    let primary_roots: Vec<u32> = all_matching
-        .into_iter()
-        .filter(|(pid, parent)| !matching_pids.contains(parent) && !isolated_roots.contains(pid))
-        .map(|(pid, _)| pid)
-        .collect();
-
-    // Do not stop every matching executable when independent profiles
-    // make the primary ambiguous. Confirm shutdown before changing login.
-    let failed = "无法关闭 Antigravity 主窗口，请手动退出后重试。";
-    let [pid] = primary_roots.as_slice() else {
-        return Err(failed.into());
-    };
-    co::stop_space_gracefully(*pid).map_err(|_| failed)?;
-    if co::scan_antigravity_processes(root, &profiles, Some(exe)).main_running {
-        return Err(failed.into());
-    }
-    Ok(())
 }
 
 #[cfg(target_os = "macos")]

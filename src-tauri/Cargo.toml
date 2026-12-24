@@ -60,6 +60,8 @@ windows = { version = "0.62", features = [
 windows-sys = {version="0.61",features= ["Win32_Security_Cryptography", "Win32_Security_Credentials", "Win32_Foundation",
     "Win32_Security_Authorization", "Win32_System_Registry", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
+directories = "6"
+sysinfo = "0.33"
 cogravity-core = { git = "https://github.com/keithligh/CoGravity.git", rev = "2753a89bfcf6fb0f2c5fa3d576f667a5ec1af64b" }
 winreg = "0.56"
 tauri-plugin-autostart = "2"

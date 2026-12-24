@@ -136,7 +136,7 @@ pub fn start() -> Result<()> {
     Err("未找到 Codex 桌面版，请检查安装或应用执行别名。".into())
 }
 
-fn inspect(handle: HANDLE) -> Option<(String, u64)> {
+pub(crate) fn inspect(handle: HANDLE) -> Option<(String, u64)> {
     let mut path = vec![0u16; 32768];
     let mut size = path.len() as u32;
     let [mut start, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
@@ -155,7 +155,7 @@ fn inspect(handle: HANDLE) -> Option<(String, u64)> {
         ((start.dwHighDateTime as u64) << 32) | start.dwLowDateTime as u64,
     ))
 }
-fn entries() -> Result<HashMap<u32, (u32, String)>> {
+pub(crate) fn entries() -> Result<HashMap<u32, (u32, String)>> {
     let snap = unsafe {
         Owned::new(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map_err(|_| CHANGED)?)
     };
