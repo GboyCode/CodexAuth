@@ -720,7 +720,10 @@ pub fn launch() {
             if smoke {
                 let handle = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(Duration::from_secs(25)).await;
+                    // This single watchdog covers a cold WebView2 start plus
+                    // all three sequential smoke checks on Windows runners.
+                    let timeout = if cfg!(windows) { 60 } else { 25 };
+                    tokio::time::sleep(Duration::from_secs(timeout)).await;
                     eprintln!("WebView timed out");
                     exit(&handle, 2);
                 });

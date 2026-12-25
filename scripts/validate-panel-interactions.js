@@ -296,7 +296,9 @@ async function checkBridge(init, output) {
     '\nwindow.initialLanguage = localStorage.getItem("codexauth.language");');
   try {
     page.setDefaultTimeout(5000);
-    await page.goto("https://ui.test/index.html");
+    // Allow for a cold Chromium launch on hosted runners. Keep the shorter
+    // timeout for controls after the page has loaded.
+    await page.goto("https://ui.test/index.html", { timeout: 30_000 });
     await page.waitForSelector('#overviewPrivacyBtn[aria-pressed="true"]', { state: "attached" });
     await page.waitForSelector('#gravityTab[aria-pressed="true"]');
     assert.equal(await page.evaluate(() => localStorage.getItem("__initialProvider")), null, "initial provider must not persist to localStorage");
