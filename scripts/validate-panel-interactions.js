@@ -923,8 +923,16 @@ async function run() {
     await click("#usageTab");
     assert.equal(await page.isVisible("#gravityUsagePage"), true);
     assert.equal(await page.isVisible("#usagePage"), false);
+    await evaluate("panelFixture.gravityAuth.accounts[0].usageError='stale'; panelFixture.notify({scope:'gravity'})");
+    await settle();
+    assert.equal(await page.textContent("#gravityQuotaSource"), "刷新失败 · 缓存");
+    assert.match(await page.textContent("#gravityAllAccountsGrid"), /刷新失败 · 缓存/);
+    assert.doesNotMatch(await page.textContent("#gravityUsagePage"), /需重新登录/);
     assert.equal(await page.textContent("#gravitySessionPercent"), "剩余 90%");
     assert.equal(await page.textContent("#gravityWeeklyPercent"), "剩余 97%");
+    await evaluate("delete panelFixture.gravityAuth.accounts[0].usageError; panelFixture.notify({scope:'gravity'})");
+    await settle();
+    assert.match(await page.textContent("#gravityQuotaSource"), /最近查询/);
     assert.equal(await page.locator("#gravityAllAccountsGrid .all-account-card").count(), 2);
     assert.equal(await page.locator("#gravityAllAccountsGrid .all-account-card").last().locator(".all-account-meter-head strong").first().textContent(), "--");
     if (await page.getAttribute("#gravityOverviewPrivacyBtn", "aria-pressed") === "true") await click("#gravityOverviewPrivacyBtn");

@@ -34,6 +34,25 @@ pub struct UsageSnapshot {
     pub summary: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageError {
+    InvalidGrant,
+    // Older "reauth" entries included generic CLI prompts. Let the
+    // scheduler recheck those entries instead of suppressing them forever.
+    #[serde(other)]
+    Stale,
+}
+
+impl UsageError {
+    pub fn status(self) -> &'static str {
+        match self {
+            Self::InvalidGrant => "reauth",
+            Self::Stale => "stale",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultAccount {
@@ -66,7 +85,7 @@ pub struct VaultAccount {
     #[serde(default)]
     pub usage: Option<UsageSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub usage_error: Option<String>,
+    pub usage_error: Option<UsageError>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -367,7 +386,7 @@ pub fn account_view(account: &VaultAccount, active_id: Option<&str>) -> V {
         "createdAt": account.created_at,
         "updatedAt": account.updated_at,
         "usage": account.usage,
-        "usageError": account.usage_error,
+        "usageError": account.usage_error.map(UsageError::status),
     })
 }
 

@@ -197,7 +197,10 @@ fn locked_or_failed_probe_keeps_quota_without_native_fallback() {
         old.accounts[0].credentials_enc,
         failed.accounts[0].credentials_enc
     );
-    assert_eq!(failed.accounts[0].usage_error.as_deref(), Some("stale"));
+    assert_eq!(
+        failed.accounts[0].usage_error,
+        Some(vault::UsageError::Stale)
+    );
     let prior = fs::read(f.root.join("vault.json")).unwrap();
     f.core.gravity_auto.reset_backoff();
     f.core.gravity_auto.next_refresh = 0;
@@ -207,6 +210,81 @@ fn locked_or_failed_probe_keeps_quota_without_native_fallback() {
     assert!(f.core.gravity_auto.backoff_until > ms());
     assert!(f.core.store.profile.vault.is_none());
     assert_eq!(fs::read(f.root.join("vault.json")).unwrap(), prior);
+}
+
+#[test]
+fn generic_sign_in_prompt_keeps_cache_and_retries_after_backoff() {
+    let mut f = Fixture::new();
+    f.core.gravity_tick(0);
+    f.finish();
+    let before = vault::load(&f.root).unwrap();
+    let exe = f.core.gravity_cli.as_ref().unwrap().path.clone().unwrap();
+    let script = fs::read_to_string(&exe).unwrap();
+    fs::write(
+        &exe,
+        "#!/bin/sh\necho 'Error: Please sign in to view account usage.' >&2\nexit 1\n",
+    )
+    .unwrap();
+    f.core.gravity_auto.next_refresh = 0;
+    f.core.gravity_tick(0);
+    f.finish();
+
+    let failed = vault::load(&f.root).unwrap();
+    let row = &failed.accounts[0];
+    assert_eq!(row.usage, before.accounts[0].usage);
+    assert_eq!(row.credentials_enc, before.accounts[0].credentials_enc);
+    assert_eq!(vault::account_view(row, None)["usageError"], "stale");
+    assert_eq!(f.core.gravity_menu().unwrap()["issue"], "stale");
+    assert!(!auto::verified_candidate(row, ms(), 60_000));
+    assert!(f.core.gravity_auto.backoff_until > ms());
+    f.core.gravity_tick(0);
+    assert!(f.core.gravity_usage_job.is_none());
+
+    fs::write(&exe, script).unwrap();
+    f.core.gravity_auto.backoff_until = 0;
+    f.core.gravity_auto.next_refresh = 0;
+    f.core.gravity_tick(0);
+    f.finish();
+    assert!(f.core.gravity_menu().unwrap()["issue"].is_null());
+    assert_eq!(f.core.gravity_auto.fail_streak, 0);
+}
+
+#[test]
+fn old_unconfirmed_reauth_is_rechecked_without_relogin() {
+    let mut f = Fixture::new();
+    let path = f.root.join("vault.json");
+    let mut legacy: V = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    legacy["accounts"][0]["usageError"] = json!("reauth");
+    fs::write(&path, legacy.to_string()).unwrap();
+    assert_eq!(f.core.gravity_menu().unwrap()["issue"], "stale");
+    f.core.gravity_tick(0);
+    f.finish();
+    let accounts = vault::load(&f.root).unwrap();
+    assert!(accounts.accounts[0].usage_error.is_none());
+    assert!(accounts.accounts[0].usage.is_some());
+}
+
+#[test]
+fn manual_network_failure_cannot_clear_a_confirmed_grant_rejection() {
+    let mut f = Fixture::new();
+    let mut accounts = vault::load(&f.root).unwrap();
+    accounts.accounts[0].usage_error = Some(vault::UsageError::InvalidGrant);
+    vault::save(&f.root, &accounts).unwrap();
+    let exe = f.core.gravity_cli.as_ref().unwrap().path.clone().unwrap();
+    let script = fs::read_to_string(&exe).unwrap();
+    fs::write(&exe, "#!/bin/sh\necho 'connection reset' >&2\nexit 1\n").unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    f.core.gravity_usage_async(&json!([f.id]), Some(tx));
+    f.finish();
+    assert!(rx.blocking_recv().unwrap().is_err());
+    assert_eq!(f.core.gravity_menu().unwrap()["issue"], "reauth");
+
+    fs::write(&exe, script).unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    f.core.gravity_usage_async(&json!([f.id]), Some(tx));
+    f.finish();
+    assert!(rx.blocking_recv().unwrap().is_ok());
+    assert!(f.core.gravity_menu().unwrap()["issue"].is_null());
 }
 
 #[test]
@@ -224,7 +302,9 @@ fn failed_usage_still_commits_a_verified_rotation() {
     let accounts = vault::load(&f.root).unwrap();
     let row = &accounts.accounts[0];
     assert!(row.usage.is_none());
-    assert_eq!(row.usage_error.as_deref(), Some("reauth"));
+    assert_eq!(row.usage_error, Some(vault::UsageError::InvalidGrant));
+    assert_eq!(vault::account_view(row, None)["usageError"], "reauth");
+    assert_eq!(f.core.gravity_menu().unwrap()["issue"], "reauth");
     assert_eq!(
         vault::decrypt_credentials(row, &f.cipher)
             .unwrap()

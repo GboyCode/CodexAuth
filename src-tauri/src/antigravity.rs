@@ -578,15 +578,18 @@ impl Core {
                 .filter(|current| current["signedIn"] == true)
                 .and_then(|current| current["email"].as_str())
         });
-        let issue = active.and_then(|a| a.usage_error.as_deref()).or_else(|| {
-            if login.is_some_and(|c| c["error"].is_string()) {
-                Some("access")
-            } else if active.is_none() && name.is_some() {
-                Some("unsaved")
-            } else {
-                None
-            }
-        });
+        let issue = active
+            .and_then(|a| a.usage_error)
+            .map(vault::UsageError::status)
+            .or_else(|| {
+                if login.is_some_and(|c| c["error"].is_string()) {
+                    Some("access")
+                } else if active.is_none() && name.is_some() {
+                    Some("unsaved")
+                } else {
+                    None
+                }
+            });
 
         for account in &vault.accounts {
             items.push(json!({
@@ -1116,7 +1119,7 @@ impl Core {
         let cached_usage = account.usage.as_ref();
         self.gravity_auto.cached_usage = cached_usage.cloned();
         self.gravity_auto.next_refresh = auto::next_refresh_at(cached_usage, t, auto::jitter);
-        if account.usage_error.as_deref() != Some("reauth") {
+        if account.usage_error != Some(vault::UsageError::InvalidGrant) {
             self.spawn_gravity_usage_refresh(cli_info, account.id.clone());
         }
     }
@@ -1444,14 +1447,13 @@ impl Core {
             Ok(usage) => usage,
             Err(error) => {
                 // Persist only a coarse failure state, never raw CLI output.
-                row.usage_error = Some(
-                    if error.code == "AGY_AUTH" {
-                        "reauth"
-                    } else {
-                        "stale"
-                    }
-                    .into(),
-                );
+                if error.code == "AGY_AUTH" {
+                    row.usage_error = Some(vault::UsageError::InvalidGrant);
+                } else {
+                    // A failed manual retry cannot disprove an earlier rejection.
+                    // A credential change above or a successful probe clears it.
+                    row.usage_error.get_or_insert(vault::UsageError::Stale);
+                }
                 vault::save(&root, &vault)?;
                 return Ok(());
             }

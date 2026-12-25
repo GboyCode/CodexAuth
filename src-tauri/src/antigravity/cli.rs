@@ -639,13 +639,12 @@ fn usage_cli_args(cli: &CliInfo) -> &'static [&'static str] {
 }
 
 fn classify_usage_error(code: i32, out: &str, err: &str) -> crate::Fail {
-    let combined = format!("{out}\n{err}").to_ascii_lowercase();
-    if combined.contains("not signed in")
-        || combined.contains("sign in")
-        || combined.contains("invalid_token")
-        || combined.contains("unauthenticated")
-        || combined.contains("invalid_grant")
-    {
+    // A sign-in prompt or rejected access token does not establish that
+    // the refresh grant is invalid. Only a grant rejection stops retries.
+    if [out, err].iter().any(|text| {
+        text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|word| word.eq_ignore_ascii_case("invalid_grant"))
+    }) {
         return crate::Fail::new("AGY_AUTH", "该账号登录凭证已失效，请重新登录。");
     }
     if code != 0 {
@@ -746,6 +745,29 @@ pub fn fetch_usage_for_credential(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_requires_explicit_grant_rejection_for_reauth() {
+        for message in [
+            "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.",
+            "not signed in: token refresh failed: connection reset by peer",
+            "rpc error: code = Unauthenticated",
+            r#"{"error":"invalid_token","error_description":"access token expired"}"#,
+            "sign in failed: context deadline exceeded",
+            "not_invalid_grant",
+        ] {
+            assert_ne!(classify_usage_error(1, "", message).code, "AGY_AUTH", "{message}");
+        }
+        for (out, err) in [
+            (r#"{"error":"invalid_grant"}"#, ""),
+            (
+                "",
+                r#"oauth2: "INVALID_GRANT" "Token has been expired or revoked.""#,
+            ),
+        ] {
+            assert_eq!(classify_usage_error(1, out, err).code, "AGY_AUTH");
+        }
+    }
 
     #[test]
     fn validates_google_oauth_links_and_pasted_answers() {

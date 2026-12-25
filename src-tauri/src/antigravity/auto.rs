@@ -1,6 +1,6 @@
 //! Background quota scheduling and depletion-triggered countdown auto-switch
 //! for the shared Windows Antigravity account vault.
-use super::vault::{UsageBucket, UsageSnapshot, VaultAccount};
+use super::vault::{UsageBucket, UsageError, UsageSnapshot, VaultAccount};
 use crate::auth::ms;
 use serde_json::Value as V;
 use std::{
@@ -263,7 +263,7 @@ impl GravityAuto {
         accounts
             .iter()
             .filter(|a| {
-                Some(a.id.as_str()) != active_id && a.usage_error.as_deref() != Some("reauth")
+                Some(a.id.as_str()) != active_id && a.usage_error != Some(UsageError::InvalidGrant)
             })
             .filter_map(|a| {
                 self.backup_due
@@ -505,7 +505,7 @@ pub fn select_candidate<'a>(
     for (index, account) in accounts.iter().enumerate() {
         if account.id == round.source
             || round.tried.contains(&account.id)
-            || account.usage_error.as_deref() == Some("reauth")
+            || account.usage_error == Some(UsageError::InvalidGrant)
             || is_candidate_depleted(account, now_ms)
         {
             continue;
@@ -726,14 +726,14 @@ mod tests {
         round.tried.insert("higher".into());
         assert_eq!(select_candidate(&all, &round, now).unwrap().id, "lower");
         let mut stale = all.clone();
-        stale[4].usage_error = Some("stale".into());
+        stale[4].usage_error = Some(UsageError::Stale);
         assert_eq!(
             select_candidate(&stale, &Verification::new("src"), now)
                 .unwrap()
                 .id,
             "lower"
         );
-        stale[3].usage_error = Some("reauth".into());
+        stale[3].usage_error = Some(UsageError::InvalidGrant);
         assert_eq!(
             select_candidate(&stale, &round, now).unwrap().id,
             "unchecked"
@@ -934,6 +934,22 @@ mod tests {
         auto.record_success(t0 + 4_100_000);
         assert_eq!(auto.fail_streak, 0);
         assert_eq!(auto.backoff_until, 0);
+    }
+
+    #[test]
+    fn standby_retries_stale_usage_but_skips_rejected_grants() {
+        let mut auto = GravityAuto::new();
+        let mut rejected = account("rejected", None);
+        rejected.usage_error = Some(UsageError::InvalidGrant);
+        let mut stale = account("stale", None);
+        stale.usage_error = Some(UsageError::Stale);
+        auto.backup_due.insert(rejected.id.clone(), 1);
+        auto.backup_due.insert(stale.id.clone(), 2);
+        assert_eq!(
+            auto.next_due_backup(&[rejected, stale], None, 3, |_| 0)
+                .as_deref(),
+            Some("stale")
+        );
     }
 
     #[test]
