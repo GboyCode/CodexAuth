@@ -36,7 +36,7 @@ Windows 使用 `%APPDATA%\coding-auth`，macOS 使用 `~/Library/Application Sup
 
 ## 安全边界
 
-账号库在本机加密保存。切换会改变对应客户端的实际登录，启用重启后可能关闭客户端，请先保存工作。登录和额度查询会连接相应服务商。请使用自己的账号并遵守[服务条款](https://antigravity.google/terms/)。独立开源项目，与 OpenAI 和 Google 无官方关联。
+账号库在本机加密保存。切换会改变对应客户端的实际登录，启用重启后可能关闭客户端，请先保存工作。登录和额度查询会连接相应服务商。请使用自己的账号并遵守[服务条款](https://antigravity.google/terms/)。独立源码公开项目，与 OpenAI 和 Google 无官方关联。
 
 ## 开发
 
@@ -327,7 +327,7 @@ Windows 安装包以及 Intel / Apple Silicon macOS DMG 会随 GitHub Release �
 
 ## License
 
-MIT License. See [LICENSE](LICENSE).
+[MITNC-1.0](LICENSE)（源码可用，非 OSI 开源许可证）。第三方贡献与依赖保留原许可，详见 [许可范围](LICENSE-SCOPE.md)。
 
 ## 使用提醒
 

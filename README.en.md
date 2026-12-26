@@ -314,7 +314,7 @@ Windows installers and Intel / Apple Silicon macOS DMGs are uploaded through Git
 
 ## License
 
-MIT License. See [LICENSE](LICENSE).
+[MITNC-1.0](LICENSE) (source-available, not OSI-approved open source). Third-party contributions and dependencies retain their original terms; see [license scope](LICENSE-SCOPE.md).
 
 ## Responsible Use
 
