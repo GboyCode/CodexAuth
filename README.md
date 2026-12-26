@@ -327,7 +327,7 @@ Windows 安装包以及 Intel / Apple Silicon macOS DMG 会随 GitHub Release �
 
 ## License
 
-[MITNC-1.0](LICENSE)（源码可用，非 OSI 开源许可证）。第三方贡献与依赖保留原许可，详见 [许可范围](LICENSE-SCOPE.md)。
+[MITNC-1.1](LICENSE)（源码可用，非 OSI 开源许可证）。第三方贡献与依赖保留原许可，详见 [许可范围](LICENSE-SCOPE.md)。
 
 ## 使用提醒
 
