@@ -60,20 +60,22 @@ Codex account switcher, Codex multi account, Codex App account manager, OpenAI C
 ## Features
 
 - **Sign-in and account management**: official browser authentication from the panel, automatic encrypted import without logging out, existing-login import, account names and switching.
-- **Credential protection and migration**: Windows DPAPI / macOS Keychain snapshots, backups before changes, password-encrypted `.codexauth` import/export, and stale-credential warnings.
+- **Credential protection and migration** uses Windows DPAPI or macOS Keychain to protect local snapshots. CapySwitch backs up credentials before changes and exports password-protected `.codingauth` files. It also imports older `.codexauth` files.
 - **Automatic recovery (Windows and macOS, opt-in)**: native quota-failure detection, a customizable cancellable countdown (30 seconds by default), idle-task and live-quota checks, and continuation of eligible tasks and goals.
 - **Account selection**: Plus, five-hour Business, then weekly-only Business. Older snapshots showing at most 2% remaining are rechecked last.
 - **Quota overview** shows session and weekly balances, reset times and saved account snapshots.
 - **Widget and privacy display**: main window, tray and quick-switch widget; hide emails in the quota overview and expand credential-storage or compatibility details.
 - **Updates and project links**: checks on startup and prompts when a newer release is available, with manual checks, GitHub and developer WeChat links.
 
-Windows keeps its desktop widget. On macOS the outer menu bar ring shows the remaining session quota and the inner ring shows the remaining weekly quota. Hover for percentages, account and snapshot time, or click to open the account panel. Both platforms support optional automatic recovery. Enabling it watches paginated Codex turns for quota failures. A compatible desktop with thread queue support is required. The cancellable countdown defaults to 30 seconds. Recovery reopens the original chat and brings it forward after queueing the continuation. If a completed turn uses the last of the five-hour or weekly allowance, a live quota check precedes the countdown. The switcher then returns to the completed chat without submitting another message. The macOS menu bar refreshes the current account’s local snapshot every minute with immediate manual refresh; when SQLite has no quota snapshot, at most five recent session files are read. Native macOS sign-in, Keychain, Tahoe icons and menu bar interactions still require end-to-end testing.
+Windows has a desktop widget. On macOS, the menu bar shows the remaining 5-hour quota above the 7-day quota beside the capybara. A dash marks a missing value. If both are unavailable, only the capybara appears. Hover for the provider, account and quota status. Click to open the quick panel, or right-click to follow the panel or pin a provider’s quota.
+
+Both platforms support optional automatic recovery. Enabling it watches paginated Codex turns for quota failures. A compatible desktop with thread queue support is required. The cancellable countdown defaults to 30 seconds. Recovery reopens the original chat and brings it forward after queueing the continuation. If a completed turn uses the last of the five-hour or weekly allowance, a live quota check precedes the countdown. The switcher then returns to the completed chat without submitting another message. The macOS menu bar refreshes the current account’s local snapshot every minute with immediate manual refresh; when SQLite has no quota snapshot, at most five recent session files are read. Native macOS sign-in, Keychain, Tahoe icons and menu bar interactions still require end-to-end testing.
 
 ## Screenshots
 
-| Main Window | Floating Quick View |
+| Main window | macOS menu bar panel |
 | --- | --- |
-| ![CodexAuth Switch main window screenshot](docs/assets/screenshot-dashboard.png) | ![CodexAuth Switch floating widget screenshot](docs/assets/screenshot-widget.png) |
+| ![Three sample accounts in CapySwitch](docs/assets/screenshot-dashboard-en.png) | ![Remaining quotas and account switching in the quick panel](docs/assets/screenshot-widget-en.png) |
 
 ## Safety Boundary
 
@@ -216,6 +218,8 @@ The quota page shows the active and saved accounts, snapshot times and reset tim
 ### Network Isolation
 
 Tauri checks commands and parameters against the native window label. The system WebView loads local assets and its content security policy allows local resources and IPC. Rust handles requests to approved HTTPS endpoints. Account tokens stay outside the UI.
+
+Select **Feedback** at the bottom of the main panel to see the WeChat group QR code. When the list reaches the bottom of the window, the button collapses into a small handle at the center of the bottom edge. Hover over the handle or press Tab to focus it and reveal the button. CapySwitch loads the image from `cos-mrgpc.mrgrl.com` only when you open the QR code and caches it in memory for five minutes. The request includes no account details, credentials or diagnostics.
 
 The app checks for updates once, three seconds after startup; manual checks remain available in Settings. These main-process HTTPS requests use this repository's fixed public GitHub endpoint without reading GitHub login data or Codex credentials. Startup checks only prompt for a newer release; current or older releases and network failures stay silent. Only matching OS and architecture installer links within this repository are accepted. Download opens the browser after a click; installation remains manual.
 
