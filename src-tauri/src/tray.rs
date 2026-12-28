@@ -497,6 +497,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn menu_symbols_have_visible_distinct_unclipped_shapes() {
+        let mut shapes = std::collections::HashSet::new();
+        for icon in [
+            symbol!("window"),
+            symbol!("settings"),
+            symbol!("widget"),
+            symbol!("codex"),
+            symbol!("gravity"),
+            symbol!("quota"),
+            symbol!("restart"),
+            symbol!("startup"),
+            symbol!("update"),
+            symbol!("exit"),
+        ] {
+            let side = icon.width() as usize;
+            let alpha: Vec<_> = icon
+                .rgba()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| p[3])
+                .collect();
+            assert_eq!(alpha.len(), side * side);
+            assert!(alpha.iter().filter(|&&a| a >= 128).count() > side * side / 10);
+            for (i, &a) in alpha.iter().enumerate() {
+                if i < side || i >= side * (side - 1) || i % side == 0 || i % side == side - 1 {
+                    assert!(a < 128, "clipped menu symbol");
+                }
+            }
+            assert!(shapes.insert(alpha), "duplicate menu symbol");
+        }
+    }
+
+    #[test]
+    fn both_quota_rows_have_distinct_visible_values_and_a_placeholder() {
+        let atlas =
+            Image::from_bytes(include_bytes!("../../src/ui/assets/quota-rows@2x.png")).unwrap();
+        assert_eq!((atlas.width(), atlas.height()), (120, 40 * 102));
+        let rows = atlas.rgba().as_chunks::<480>().0;
+        for half in [0, 1] {
+            let mut values = std::collections::HashSet::new();
+            for (tile, frame) in rows.as_chunks::<40>().0.iter().enumerate() {
+                // Only compare the percentage field. Template images use alpha alone.
+                let mask: Vec<_> = frame
+                    .iter()
+                    .skip(half * 20)
+                    .take(20)
+                    .flat_map(|row| row.as_chunks::<4>().0[68..].iter().map(|p| p[3] >= 128))
+                    .collect();
+                assert!(mask.contains(&true), "empty quota field {half}/{tile}");
+                assert!(values.insert(mask), "duplicate quota field {half}/{tile}");
+            }
+        }
+    }
+
+    #[test]
     fn tooltip_and_icon_use_only_unexpired_quota_windows() {
         let quota = json!({"session":{"usedPercent":0,"resetsAt":4102444800_i64},"weekly":{"usedPercent":16.2}});
         let values = quota_values(&quota);

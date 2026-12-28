@@ -17,13 +17,14 @@ if [[ -n "${TAURI_TARGET:-}" ]]; then
 fi
 app="$out/release/bundle/macos/CapySwitch.app"
 image="release/CapySwitch-$version-$arch.dmg"
+node scripts/validate-icon-assets.js
 if [[ "${1:-}" != --bundle-only ]]; then
   npm run build:tauri -- "${target[@]}" -- --locked
 fi
 plist="$app/Contents/Info.plist"
 test "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "$version"
 plutil -replace LSUIElement -bool true "$plist"
-# Ship the tracked CapySwitch icon. A local Electron Assets.car can override it.
+test "$(plutil -extract CFBundleIconFile raw "$plist")" = icon.icns
 cmp src-tauri/icons/icon.icns "$app/Contents/Resources/icon.icns"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
@@ -32,14 +33,48 @@ if [[ "$arch" == "$(node -p 'process.arch')" ]]; then
   "$app/Contents/MacOS/$exe" --smoke-test
 fi
 mkdir -p release
-stage=$(mktemp -d)
-trap 'rm -f "$stage/Applications" "$stage/.VolumeIcon.icns" "$stage/Upgrade.txt"; rm -r "$stage/CapySwitch.app"; rmdir "$stage"' EXIT
+work=$(mktemp -d)
+stage="$work/stage"
+volume="$work/volume"
+mounted=0
+cleanup() {
+  if [[ "$mounted" == 1 ]]; then
+    hdiutil detach -quiet "$volume" || return 1
+  fi
+  rm -rf "$stage"
+  rm -f "$work/writable.dmg" "$work/ready.dmg"
+  if [[ -d "$volume" ]]; then rmdir "$volume"; fi
+  rmdir "$work"
+}
+trap cleanup EXIT
+mkdir "$stage" "$volume"
 ditto "$app" "$stage/CapySwitch.app"
 ln -s /Applications "$stage/Applications"
 cp docs/releases/upgrade.txt "$stage/Upgrade.txt"
 cp src-tauri/icons/icon.icns "$stage/.VolumeIcon.icns"
-if command -v SetFile >/dev/null; then SetFile -a C "$stage"; fi
-hdiutil create -ov -volname "CapySwitch" -srcfolder "$stage" -format UDZO "$image"
-hdiutil verify "$image" >/dev/null
+# hdiutil copies .VolumeIcon.icns but drops the source directory's Finder flags.
+# Set the custom icon bit on the writable volume before compressing it.
+hdiutil create -quiet -volname "CapySwitch" -srcfolder "$stage" -format UDRW "$work/writable.dmg"
+hdiutil attach -quiet -nobrowse -mountpoint "$volume" "$work/writable.dmg"
+mounted=1
+SetFile -a C "$volume"
+hdiutil detach -quiet "$volume"
+mounted=0
+hdiutil convert -quiet "$work/writable.dmg" -format UDZO -o "$work/ready.dmg"
+hdiutil verify "$work/ready.dmg" >/dev/null
+
+mkdir -p "$volume"
+hdiutil attach -quiet -readonly -nobrowse -mountpoint "$volume" "$work/ready.dmg"
+mounted=1
+if [[ "$(GetFileInfo -aC "$volume")" != 1 ]]; then
+  echo "Missing Finder custom icon flag on the compressed volume" >&2
+  exit 1
+fi
+cmp src-tauri/icons/icon.icns "$volume/.VolumeIcon.icns"
+cmp src-tauri/icons/icon.icns "$volume/CapySwitch.app/Contents/Resources/icon.icns"
+codesign --verify --deep --strict "$volume/CapySwitch.app"
+hdiutil detach -quiet "$volume"
+mounted=0
+mv "$work/ready.dmg" "$image"
 node scripts/compat-installer.js "$image"
 echo "Verified $image"

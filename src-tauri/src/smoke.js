@@ -6,6 +6,12 @@
   window.addEventListener("unhandledrejection", (e) => report(false, String(e.reason)));
   window.addEventListener("load", async () => {
     try {
+      // Check the packaged WebView, including icons in initially hidden dialogs.
+      // Images loaded on demand, such as the feedback QR code, have no src yet.
+      for (const image of document.querySelectorAll("img[src]")) {
+        if (!image.naturalWidth || !image.naturalHeight)
+          throw Error(`Failed to load bundled image: ${image.getAttribute("src")}`);
+      }
       if (location.pathname.endsWith("/message-dialog.html")) {
         for (let i = 0; i < 60 && !document.querySelector("#actions button.primary-btn"); i++) await sleep();
         document.querySelector("#actions button.primary-btn").click();
