@@ -237,6 +237,27 @@
       </section>
     </main>
 
+    <footer class="feedback-footer">
+      <button id="feedbackBtn" type="button" popovertarget="feedbackPopover" aria-expanded="false" aria-controls="feedbackPopover">
+        <span class="feedback-pill">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M2.3 10.9A5.8 5.8 0 0 1 1.35 7.7c0-3.42 2.98-6.15 6.65-6.15s6.65 2.73 6.65 6.15S11.67 13.85 8 13.85a7.18 7.18 0 0 1-2.65-.51l-3.03 1.04a.4.4 0 0 1-.52-.45Z"/>
+            <path d="M5.34 8.61a3.28 3.28 0 0 0 5.32 0"/>
+          </svg>
+          <span data-i18n="问题反馈">问题反馈</span>
+        </span>
+      </button>
+      <section id="feedbackPopover" popover aria-labelledby="feedbackBtn" aria-live="polite">
+        <img id="feedbackQr" alt="微信交流群二维码" hidden />
+        <p id="feedbackHint" data-i18n="扫码进群反馈问题" hidden>扫码进群反馈问题</p>
+        <span id="feedbackLoading" data-i18n="正在加载二维码…">正在加载二维码…</span>
+        <div id="feedbackError" hidden>
+          <span data-i18n="二维码加载失败">二维码加载失败</span>
+          <button id="feedbackRetry" type="button" class="ghost-btn" data-i18n="重试">重试</button>
+        </div>
+      </section>
+    </footer>
+
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
     <div id="transferMenu" class="action-menu" popover aria-label="账号迁移" data-i18n-aria-label="账号迁移">
       <button id="importCodexAuthBtn" type="button" hidden data-i18n="从本机 CodexAuth 导入">从本机 CodexAuth 导入</button>

@@ -256,6 +256,10 @@ async function run() {
     assert.equal(await evaluate("document.querySelector('#refreshBtn').textContent"), "Refresh");
     assert.equal(await evaluate("document.querySelector('#sessionReset').textContent"), "No data");
     assert.equal(await evaluate("document.documentElement.scrollWidth > innerWidth"), false, "English widget does not overflow");
+    const plan = page.locator('#accountList [aria-current="true"] .account-label small');
+    assert.match(await plan.textContent(), /Business/);
+    assert.ok(await plan.evaluate(el => el.scrollWidth <= el.clientWidth),
+      "the active plan must fit inside its row at the minimum widget width");
     await evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
     const englishPreview = path.resolve(__dirname, "../output/playwright/widget-en.png");
     await fs.mkdir(path.dirname(englishPreview), {recursive: true});

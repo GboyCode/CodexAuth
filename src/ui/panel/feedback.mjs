@@ -1,5 +1,50 @@
-import { q, t } from "../shared/ui.mjs";
+import { api, q, t } from "../shared/ui.mjs";
 import { els } from "./context.mjs";
+import { menuOpen } from "./menus.mjs";
+
+export function wireFeedback() {
+  const button = document.querySelector("#feedbackBtn");
+  const panel = document.querySelector("#feedbackPopover");
+  const qr = document.querySelector("#feedbackQr");
+  const hint = document.querySelector("#feedbackHint");
+  const loading = document.querySelector("#feedbackLoading");
+  const error = document.querySelector("#feedbackError");
+  const retry = document.querySelector("#feedbackRetry");
+  let expiresAt = 0;
+  let pending = false;
+
+  async function loadQr() {
+    if (pending || Date.now() < expiresAt) return;
+    pending = true;
+    qr.hidden = hint.hidden = error.hidden = true;
+    loading.hidden = false;
+    try {
+      qr.src = await api.getFeedbackQr();
+      await qr.decode();
+      expiresAt = Date.now() + 5 * 60_000;
+      qr.hidden = hint.hidden = false;
+    } catch {
+      qr.removeAttribute("src");
+      error.hidden = false;
+    } finally {
+      loading.hidden = true;
+      pending = false;
+    }
+  }
+
+  panel.addEventListener("toggle", () => {
+    const open = menuOpen(panel);
+    button.setAttribute("aria-expanded", String(open));
+    if (open) {
+      qr.alt = t("微信交流群二维码");
+      loadQr();
+    }
+  });
+  retry.addEventListener("click", () => {
+    button.focus({ preventScroll: true });
+    loadQr();
+  });
+}
 
 export function formatDate(value) {
   if (!value) return t("从未切换");

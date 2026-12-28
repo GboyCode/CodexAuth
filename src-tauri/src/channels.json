@@ -1,6 +1,7 @@
 {
   "getVersion": "app:version",
   "checkForUpdates": "updates:check",
+  "getFeedbackQr": "app:feedback-qr",
   "openAppLink": "app:open-link",
   "selectProvider": "provider:select",
   "getState": "state:get",

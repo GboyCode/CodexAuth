@@ -47,11 +47,133 @@ button {
 
 .shell {
   display: flex;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   flex-direction: column;
   min-height: 0;
   width: min(1280px, calc(100vw - 40px));
-  margin: 12px auto 20px;
+  margin: 12px auto 0;
+}
+
+/* Only measure spare space. The dock itself never changes the list's height. */
+.feedback-footer {
+  --feedback-height: 26px;
+  --feedback-bottom: 14px;
+  flex: 1 0 0;
+  container: feedback / size;
+  position: relative;
+  pointer-events: none;
+}
+#feedbackBtn {
+  position: absolute;
+  inset: auto 0 0;
+  margin: auto;
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+  width: max-content;
+  height: calc(var(--feedback-height) + var(--feedback-bottom));
+  padding: 0;
+  color: var(--muted);
+  background: transparent;
+  pointer-events: auto;
+}
+#feedbackBtn:focus-visible { outline: 0; }
+#feedbackBtn:focus-visible .feedback-pill { outline: 2px solid var(--accent); outline-offset: 3px; }
+.feedback-pill {
+  position: relative;
+  bottom: var(--feedback-bottom);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: max-content;
+  height: var(--feedback-height);
+  padding: 0 10px;
+  border-radius: 999px;
+  background: linear-gradient(var(--surface), #fbfbfc);
+  box-shadow: 0 0 0 0.75px #18181b1c, 0 1px 2px #18181b0a, 0 3px 9px #18181b06;
+  font-size: 12px;
+  line-height: 16px;
+  letter-spacing: 0.25px;
+  pointer-events: none;
+  transition: opacity 150ms var(--ease-out), transform 270ms var(--spring-pop), box-shadow 160ms var(--ease-out);
+}
+#feedbackBtn svg {
+  width: 14px; height: 14px; fill: none; stroke: currentColor;
+  stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round;
+  transition: transform 200ms var(--ease-out);
+}
+#feedbackBtn:is(:hover, :focus-visible, [aria-expanded="true"]) { color: var(--ink); }
+#feedbackBtn:is(:hover, [aria-expanded="true"]) .feedback-pill {
+  box-shadow: 0 0 0 0.75px #18181b42, 0 2px 5px #18181b10, 0 4px 12px #18181b0c;
+}
+#feedbackBtn:active .feedback-pill { background: var(--soft); box-shadow: inset 0 1px 3px #18181b14; }
+/* Keep the pointer over the same button from the bottom edge up to the revealed pill. */
+#feedbackBtn::before, #feedbackBtn::after {
+  content: "";
+  position: absolute;
+  opacity: 0;
+  transition: opacity 140ms var(--ease-out);
+}
+#feedbackBtn::before {
+  bottom: 0; width: 52px; height: 11px;
+  background: var(--surface); border-radius: 11px 11px 0 0;
+  box-shadow: 0 0 0 0.75px #18181b20, 0 -2px 6px #18181b08;
+}
+#feedbackBtn::after { bottom: 4px; width: 22px; height: 3px; border-radius: 3px; background: #a1a1aa; }
+@container feedback (max-height: 40px) {
+  #feedbackBtn, #feedbackPopover { --feedback-bottom: 6px; }
+  #feedbackBtn:not(:hover, :focus-visible, [aria-expanded="true"]) {
+    width: 64px;
+    height: 16px;
+  }
+  #feedbackBtn:not(:hover, :focus-visible, [aria-expanded="true"]) .feedback-pill {
+    position: absolute;
+    opacity: 0;
+    transform: translateY(6px) scale(0.84);
+  }
+  #feedbackBtn:not(:hover, :focus-visible, [aria-expanded="true"])::before,
+  #feedbackBtn:not(:hover, :focus-visible, [aria-expanded="true"])::after { opacity: 1; }
+}
+#feedbackPopover {
+  --qr-size: 154px;
+  --hint-gap: 5px;
+  position: fixed;
+  pointer-events: auto;
+  inset: auto 0 calc(var(--feedback-bottom) + var(--feedback-height) + 12px);
+  z-index: 30;
+  box-sizing: content-box;
+  width: var(--qr-size);
+  margin: 0 auto;
+  padding: 10px;
+  overflow: visible;
+  border: 0;
+  border-radius: 13px;
+  background: var(--surface);
+  color: var(--muted);
+  box-shadow: 0 0 0 0.75px #18181b1c, 0 3px 8px #18181b0a, 0 12px 32px #18181b1a;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.5;
+  transform-origin: center bottom;
+}
+#feedbackPopover::after {
+  content: ""; position: absolute; bottom: -5px; left: 50%;
+  width: 11px; height: 11px; border-radius: 0 0 2px;
+  transform: translateX(-50%) rotate(45deg);
+  background: var(--surface); box-shadow: 1px 1px 0 -0.25px #18181b1c;
+}
+#feedbackQr { display: block; width: 100%; height: var(--qr-size); background: #fff; object-fit: contain; }
+#feedbackHint { margin: var(--hint-gap) 0 0; }
+#feedbackLoading, #feedbackError {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  height: calc(var(--qr-size) + var(--hint-gap) + 1.5em);
+}
+@media (prefers-reduced-motion: no-preference) {
+  #feedbackBtn:is(:hover, [aria-expanded="true"]) svg { transform: rotate(-7deg) scale(1.05); }
+  #feedbackPopover { animation: surface-in 220ms var(--spring-pop); }
 }
 
 .topbar {
@@ -289,7 +411,7 @@ h3 {
   min-height: 0;
   align-content: start;
   margin: -4px -4px 0;
-  padding: 4px;
+  padding: 4px 4px 12px;
   overflow: auto;
   overscroll-behavior-y: contain;
   scrollbar-width: thin;
@@ -843,7 +965,6 @@ code {
 @media (max-width: 640px) {
   .shell {
     width: calc(100vw - 24px);
-    margin: 12px auto;
   }
 
   .quota-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -2,7 +2,7 @@ import { patchAccount, renderAccounts } from "./panel/accounts.mjs";
 import { wireAccountActions } from "./panel/actions.mjs";
 import { els, state } from "./panel/context.mjs";
 import { loadDashboard, syncDashboardPoll, wireDashboard } from "./panel/dashboard.mjs";
-import { showToast } from "./panel/feedback.mjs";
+import { showToast, wireFeedback } from "./panel/feedback.mjs";
 import { refreshGravity, wireGravity } from "./panel/gravity.mjs";
 import { renderAccountLogin, wireLogin } from "./panel/login.mjs";
 import { paintOverview, patchOverview, wireOverview } from "./panel/overview.mjs";
@@ -58,6 +58,7 @@ wireOverview();
 wireLogin(render);
 wireTransfer(render);
 wireAccountActions({ render, refresh });
+wireFeedback();
 
 document.querySelectorAll("[data-close-dialog]").forEach((button) => {
   button.addEventListener("click", () => document.getElementById(button.dataset.closeDialog).close());

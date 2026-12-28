@@ -41,6 +41,42 @@ fn valid(url: &str, method: &str) -> bool {
         _ => false,
     }
 }
+fn https_client(timeout_secs: u64) -> reqwest::Result<reqwest::blocking::Client> {
+    reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .https_only(true)
+        .timeout(Duration::from_secs(timeout_secs))
+        .build()
+}
+
+// Public image only. Keep the webview offline and never accept a caller URL or headers.
+pub fn feedback_qr() -> Result<V> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let response = https_client(8)
+        .and_then(|client| {
+            client
+                .get("https://cos-mrgpc.mrgrl.com/CapySwitch.jpg")
+                .send()
+        })
+        .map_err(|_| "二维码加载失败")?;
+    if response.status() != reqwest::StatusCode::OK {
+        return Err("二维码加载失败".into());
+    }
+    let image = limited(response, 2 * 1024 * 1024)?;
+    let mime = if image.starts_with(b"\xff\xd8\xff") {
+        "image/jpeg"
+    } else if image.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else {
+        return Err("二维码图片格式无效".into());
+    };
+    Ok(V::String(format!(
+        "data:{mime};base64,{}",
+        STANDARD.encode(image)
+    )))
+}
+
 pub fn http(a: &V) -> Result<V> {
     let (url, method) = (string(&a[0])?, string(&a[1])?);
     if !valid(url, method) {
@@ -56,13 +92,7 @@ pub fn http(a: &V) -> Result<V> {
             Fail::new("NETWORK", "无法连接官方接口，请检查网络或代理设置。")
         }
     };
-    let client = reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .https_only(true)
-        .timeout(Duration::from_secs(if url == TOKEN { 30 } else { 15 }))
-        .build()
-        .map_err(network)?;
+    let client = https_client(if url == TOKEN { 30 } else { 15 }).map_err(network)?;
     let mut req = if method == "GET" {
         client.get(url)
     } else {

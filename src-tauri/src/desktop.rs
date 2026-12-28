@@ -329,7 +329,8 @@ fn permitted(label: &str, op: &str) -> bool {
         | "window:collapse-widget-dock"
         | "window:widget-pointer-enter"
         | "window:widget-pointer-leave" => label == "widget",
-        "path:open"
+        "app:feedback-qr"
+        | "path:open"
         | "settings:update"
         | "account:import-current"
         | "account:login-start"
@@ -353,7 +354,7 @@ fn valid(op: &str, a: &V) -> bool {
         return false;
     }
     match op {
-        "updates:check" => a.as_array().is_some_and(Vec::is_empty),
+        "updates:check" | "app:feedback-qr" => a.as_array().is_some_and(Vec::is_empty),
         "provider:select" => matches!(a[0].as_str(), Some("codex" | "gravity")) && a[1].is_null(),
         "gravity:auth-state" => {
             (a[0].is_null() || a[0].is_boolean()) && (a[1].is_null() || a[1].is_boolean())
@@ -447,6 +448,11 @@ async fn handle(w: &WebviewWindow, op: &str, a: V) -> Result<V> {
     }
     match op {
         "app:version" => return Ok(json!(env!("CARGO_PKG_VERSION"))),
+        "app:feedback-qr" => {
+            return tauri::async_runtime::spawn_blocking(crate::services::feedback_qr)
+                .await
+                .map_err(|_| "二维码加载失败")?;
+        }
         "app:open-link" | "path:open" => {
             let app = app.clone();
             if op == "app:open-link" && label == "main" && a[0] == "startup-settings" {
@@ -867,6 +873,12 @@ mod tests {
         assert!(!permitted("countdown", "updates:check"));
         assert!(valid("updates:check", &json!([])));
         assert!(!valid("updates:check", &json!(["url"])));
+        assert!(permitted("main", "app:feedback-qr"));
+        for label in ["widget", "countdown", "message-foo", "other"] {
+            assert!(!permitted(label, "app:feedback-qr"));
+        }
+        assert!(valid("app:feedback-qr", &json!([])));
+        assert!(!valid("app:feedback-qr", &json!(["url"])));
         assert!(!permitted("countdown", "provider:select"));
         assert!(permitted("main", "account:login-link"));
         assert!(!permitted("widget", "account:login-link"));

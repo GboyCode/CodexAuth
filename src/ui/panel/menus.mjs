@@ -31,17 +31,20 @@ function place(menu) {
 }
 
 export function wireMenus() {
-  for (const menu of document.querySelectorAll(".action-menu[popover]")) {
+  const popovers = new Set(document.querySelectorAll("[popover]"));
+  for (const menu of popovers) {
     if (!native) {
       menu.removeAttribute("popover");
       menu.hidden = true;
     }
-    menu.addEventListener("toggle", () => { if (menuOpen(menu)) place(menu); });
+    if (menu.classList.contains("action-menu")) {
+      menu.addEventListener("toggle", () => { if (menuOpen(menu)) place(menu); });
+    }
   }
   document.addEventListener("click", event => {
     const trigger = event.target.closest("button[popovertarget]");
     const menu = trigger && document.getElementById(trigger.getAttribute("popovertarget"));
-    if (!menu?.classList.contains("action-menu")) return;
+    if (!popovers.has(menu)) return;
     triggers.set(menu, trigger);
     if (native) return;
     const closing = fallback === menu;

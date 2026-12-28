@@ -187,6 +187,11 @@ function installFixture(appVersion, platform = "win32") {
     checkAccountQuota: async (id) => { fixture.calls.push(["quota", id]); if (fixture.failQuota) throw new Error("quota unavailable"); return { refreshed: !fixture.refreshError, reason: fixture.refreshError || "已刷新" }; },
     onStateChanged: (listener) => { fixture.notify = listener; },
     getVersion: async () => appVersion,
+    getFeedbackQr: async () => {
+      fixture.calls.push(["feedback-qr"]);
+      if (fixture.qrOffline) throw new Error("offline");
+      return document.createElement("canvas").toDataURL();
+    },
     fitMacPanel: async height => { fixture.panelHeight = height; },
     checkForUpdates: async () => ({ ok: true, comparison: 0 }),
     updateSettings: async (patch) => {
@@ -267,6 +272,85 @@ async function runBatchFixture(count) {
   } finally {
     Object.assign(codexAuth, { getAllAccountsQuota, checkAccountQuota, getState });
   }
+}
+
+async function checkFeedback(page) {
+  const button = page.locator("#feedbackBtn");
+  const panel = page.locator("#feedbackPopover");
+  const qr = page.locator("#feedbackQr");
+  const reads = () => page.evaluate(() => panelFixture.calls.filter(([name]) => name === "feedback-qr").length);
+  assert.equal(await reads(), 0, "no feedback request at startup");
+  assert.equal((await button.textContent()).trim(), "Feedback");
+  await page.evaluate(() => { panelFixture.qrOffline = true; });
+  await button.click();
+  await page.waitForSelector("#feedbackRetry");
+  assert.equal(await qr.isVisible(), false);
+  await page.evaluate(() => { panelFixture.qrOffline = false; });
+  await page.click("#feedbackRetry");
+  await qr.waitFor();
+  await panel.evaluate(element => Promise.all(element.getAnimations().map(a => a.finished)));
+  const trigger = await button.boundingBox();
+  const box = await panel.boundingBox();
+  const image = await qr.boundingBox();
+  const insets = [image.x - box.x, image.y - box.y, box.x + box.width - image.x - image.width];
+  assert.ok(insets.every(gap => Math.abs(gap - 10) < 0.5), "feedback QR has equal 10px left, top and right insets");
+  assert.ok((await page.locator("#feedbackHint").boundingBox()).height <= 19, "feedback caption fits on one line");
+  const center = page.viewportSize().width / 2;
+  assert.ok(Math.abs(trigger.x + trigger.width / 2 - center) < 1);
+  assert.ok(Math.abs(box.x + box.width / 2 - center) < 1);
+  assert.ok(box.y + box.height < trigger.y, "feedback opens above the button");
+  assert.equal(await panel.locator("h1,h2,h3").count(), 0);
+  assert.equal(await qr.evaluate(img => img.width === 154 && img.height === 154 && img.naturalWidth > 0), true);
+  assert.equal(await button.evaluate(el => getComputedStyle(el.querySelector("svg")).stroke === getComputedStyle(el).color), true);
+  await page.keyboard.press("Escape");
+  await panel.waitFor({ state: "hidden" });
+  await button.click();
+  await qr.waitFor();
+  assert.equal(await reads(), 2, "successful retries are cached");
+  await page.click("#accountsTab");
+  await panel.waitFor({ state: "hidden" });
+  await page.clock.setFixedTime(new Date(await page.evaluate(() => Date.now() + 6 * 60_000)));
+  await button.click();
+  await page.waitForFunction(() => panelFixture.calls.filter(([name]) => name === "feedback-qr").length === 3);
+  await qr.waitFor();
+  await button.click();
+  await panel.waitFor({ state: "hidden" });
+}
+
+async function checkFeedbackDock(page) {
+  const button = page.locator("#feedbackBtn");
+  const list = page.locator("#accountList");
+  const waitForPill = visible => page.waitForFunction(show =>
+    getComputedStyle(document.querySelector(".feedback-pill")).opacity === (show ? "1" : "0"),
+    visible, { timeout: 3000 });
+  await page.mouse.move(10, 10);
+  await page.setViewportSize({ width: 1040, height: 696 });
+  await waitForPill(false);
+  const initial = await list.boundingBox();
+  assert.equal(await list.evaluate(el => el.scrollHeight - el.clientHeight), 0, "four rows fit without a footer gutter");
+  const grip = await button.boundingBox();
+  assert.ok(grip.width <= 70 && grip.height <= 18 && grip.y + grip.height === 696);
+  await page.mouse.move(520, 693);
+  await waitForPill(true);
+  await page.mouse.move(520, 675);
+  assert.ok(await button.evaluate(el => el.matches(":hover")), "no gap between handle and button");
+  assert.equal(await page.evaluate(() => panelFixture.calls.some(([op]) => op === "feedback-qr")), false);
+  await page.mouse.click(520, 675);
+  await page.waitForSelector("#feedbackQr");
+  await page.mouse.move(20, 20);
+  await waitForPill(true);
+  assert.deepEqual(await list.boundingBox(), initial, "the open popover never shifts the list");
+  await page.mouse.click(20, 20);
+  await waitForPill(false);
+  await page.locator("#accountList .account-more").last().focus();
+  await page.keyboard.press("Tab");
+  assert.equal(await button.evaluate(el => el === document.activeElement), true);
+  await waitForPill(true);
+  await page.keyboard.press("Shift+Tab");
+  await waitForPill(false);
+  await page.setViewportSize({ width: 1040, height: 760 });
+  await waitForPill(true);
+  await page.setViewportSize({ width: 860, height: 620 });
 }
 
 // Exercise the actual Tauri initialization script before the first UI module.
@@ -354,6 +438,7 @@ async function checkBridge(init, output) {
     assert.deepEqual(await page.evaluate(() => ops), ["window:drag", "window:toggle-maximize",
       "window:toggle-maximize", "window:toggle-maximize", "window:minimize", "window:hide-main"]);
     await page.evaluate(() => document.querySelector("#overviewPrivacyBtn").click());
+    await checkFeedback(page);
     await page.reload();
     assert.equal(await page.evaluate(() => localStorage.getItem("codexauth.overview.hideEmails")), "false");
     await page.goto("https://ui.test/widget.html");
@@ -394,6 +479,7 @@ async function checkBridge(init, output) {
     await page.waitForSelector("#transferMenu");
     await page.click("#accountsTab");
     await page.waitForSelector("#transferMenu", { state: "hidden" });
+    await checkFeedback(page);
     assert.deepEqual(errors, []);
     console.log("Bridge validation passed for window controls, preferences, widget updates and legacy WebKit menu fallback.");
   } finally {
@@ -1213,7 +1299,7 @@ async function run() {
       }`));
     await page.goto("https://ui.test/index.html");
     await settle();
-    await page.setViewportSize({width: 860, height: 620});
+    await checkFeedbackDock(page);
     assert.equal(await page.isVisible(".window-titlebar"), false, "macOS keeps the system title bar");
     assert.equal(await page.isVisible(".topbar h1"), false, "the main panel has no duplicate title");
     assert.equal(await evaluate("getComputedStyle(document.querySelector('.provider-tabs')).width"), "308px");
@@ -1240,15 +1326,19 @@ async function run() {
           topbarY: document.querySelector('.topbar').getBoundingClientRect().top,
           summaryY: document.querySelector('${summary}').getBoundingClientRect().top,
           pageOverflow: document.documentElement.scrollHeight - innerHeight,
+          bottom: list.getBoundingClientRect().bottom,
+          feedbackHeight: document.querySelector("#feedbackBtn").offsetHeight,
           height: list.clientHeight, contentHeight: list.scrollHeight, scrollTop: list.scrollTop,
         };
       })()`);
       await showAccounts(3);
       const short = await layout();
       assert.equal(short.height, short.contentHeight, `${tab}: three accounts fit naturally`);
+      assert.ok(short.feedbackHeight >= 26, `${tab}: feedback visible in spare space`);
       await showAccounts(24);
       const before = await layout();
       assert.ok(before.height > short.height && before.height < before.contentHeight, `${tab}: many accounts fill the available height and scroll`);
+      assert.ok(before.feedbackHeight <= 18 && before.bottom === 620, `${tab}: the dock leaves the full scroll area available`);
       if (tab === '#accountsTab') await click('[data-account-id=layout-0] .account-more');
       await evaluate(`document.querySelector('${list}').scrollTop = document.querySelector('${list}').scrollHeight`);
       await settle();
